@@ -19,6 +19,7 @@ const ent = PLANS.find((p) => p.id === "enterprise")!;
 
 const faq = [
   FAQ_COST,
+  { q: "Is RevenueDot Pro live today?", a: `Yes. RevenueDot Pro billing is live now. RevenueDot has two plans: Pro ($0 until your apps make ${usd(CLOUD_FREE_UP_TO)} a month, then 0.5% of revenue above ${usd(CLOUD_FREE_UP_TO)}, capped at ${usd(CLOUD_CAP)} a month) and Enterprise (custom, from $50,000 a year).` },
   { q: "Do I need a card to use RevenueDot?", a: `${CARD_RULE} You add the card in Stripe Checkout when your app makes its first live sale, and it is charged $0 that day.` },
   { q: "What counts as tracked revenue?", a: "Tracked revenue is the money your apps' production purchases and renewals earn in a calendar month, before store fees and taxes. Sandbox and Test Store purchases, free trials and refunds do not count. Purchase history imported from RevenueCat or copied in when you move a project does not count either." },
   { q: "What happens at my first live sale?", a: `Your first live sale is the first production purchase that earns money in any of your apps. We email you, and the dashboard shows a banner with a date ${GRACE_DAYS} days later. Start Pro on the Billing page before that date. Checkout asks for a card and charges $0 today.` },
