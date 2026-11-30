@@ -791,17 +791,17 @@ const VS_SUPERWALL: ComparePage = {
   columns: ["RevenueDot", "Superwall"],
   title: "RevenueDot vs Superwall: a purchase backend with paywalls vs a paywall platform",
   metaTitle: "RevenueDot vs Superwall: Price, Paywalls, Open Source",
-  metaDescription: "RevenueDot vs Superwall compared: free infrastructure vs paywall fees, stores, paywall editor and A/B tests. Sourced and checked October 2026.",
-  card: "Superwall bills only on paywall revenue. RevenueDot is open source and free until $10K a month.",
+  metaDescription: "RevenueDot vs Superwall compared: free infrastructure vs paywall fees, stores, paywall editor and A/B tests. Sourced and checked November 2026.",
+  card: "Superwall bills 1% on paywall revenue with no cap. RevenueDot Pro is open source, free until $10K a month, and capped at $999.",
   answer:
-    "Superwall is a paywall platform whose subscription infrastructure is free, and it bills 1% only on revenue that flows through its own paywalls, once that passes $10K a month. RevenueDot is a full open-source backend with paywalls included, for apps that use the RevenueCat SDK. Choose Superwall for paywall experiments and web checkout. Choose RevenueDot to keep the RevenueCat SDK and cap your bill at $999 a month.",
+    "Superwall is a paywall platform whose subscription infrastructure is free, and it bills 1% on all revenue that flows through its paywalls once that passes $10K a month, with no cap (plus $49/month on Startup or $199/month on Scale). RevenueDot Pro is live now: an open-source backend with paywalls, experiments, 43 charts and webhooks included, free until $10K a month, then 0.5% above $10K, capped at $999 a month. Choose Superwall if you only want free entitlements without its paywalls, or want its paywall builder and App-to-Web checkout. Choose RevenueDot to keep the RevenueCat SDK, run paywalls and backend in one open-source stack, and cap your bill at $999 a month.",
   choose: [
     {
       name: "RevenueDot",
       reasons: [
         "You want to keep the RevenueCat SDK and change one URL, not adopt a new SDK.",
-        "You want to keep the RevenueCat SDK and cap your bill at $999 a month.",
-        "You want a bill that does not depend on which paywall a purchase came through.",
+        "You want a bill capped at $999 a month across all revenue, including purchases through your paywalls.",
+        "You want paywalls, experiments, 43 charts, webhooks and SSO included in one open-source backend.",
         "You need Amazon Appstore, in-app currency or ad revenue reporting, which Superwall says it does not cover.",
       ],
     },
@@ -925,16 +925,16 @@ const VS_SUPERWALL: ComparePage = {
         "RevenueDot's importer reads RevenueCat projects, not Superwall ones. If you use Superwall paywalls on top of the RevenueCat SDK, RevenueDot's own paywall editor replaces them. If Superwall is your purchase backend, the move is an SDK swap.",
       ],
       steps: [
-        { name: "Set up the project", text: "Create a free Cloud account, add your store credentials, and recreate products, entitlements and offerings. Point App Store and Google Play notifications at RevenueDot." },
+        { name: "Set up the project", text: "Start for free on RevenueDot Cloud, add your store credentials, and recreate products, entitlements and offerings. Point App Store and Google Play notifications at RevenueDot." },
         { name: "Rebuild the paywalls", text: "Pick a gallery template or generate one with the AI generator, then publish it. It renders in the RevenueCat SDK's paywall view without an app release." },
         { name: "Swap the SDK", text: "Replace the Superwall SDK with the RevenueCat SDK, or a RevenueDot fork, set the proxy URL to `https://api.revenuedot.app`, and run both in parallel before you cut over." },
       ],
     },
     {
-      h2: "Two different pricing ideas",
+      h2: "Superwall's free subscription layer vs paywall-attributed billing",
       paras: [
-        "Superwall's October 2025 change made subscription infrastructure free and bills only paywall-attributed revenue. If you barely use its paywalls, you may pay nothing. If most of your revenue converts through them, you pay 1% of that revenue from $10K.",
-        "RevenueDot bills nothing up to $10K and plans 0.5% above that with a $999 cap, whichever paywall a purchase came through.",
+        "Superwall's October 2025 pricing makes its subscription infrastructure (entitlements, purchase APIs, webhooks and SQL access) free at any scale, and charges 1% on all revenue attributed to a Superwall paywall once that exceeds $10K a month, with no cap. Startup adds $49 a month and Scale adds $199 a month. If you never show a Superwall paywall, you pay $0. If most of your app's revenue converts through Superwall paywalls, you pay $1,000 a month at $100K and $10,000 a month at $1M (plus any plan fee).",
+        "RevenueDot Pro is live today with one capped price across everything: $0 until your apps make $10K a month, then 0.5% of tracked revenue above $10K, capped at $999 a month ($450 at $100K, $999 at $250K or $1M). Paywalls, experiments, 43 charts, web checkout, in-app currencies, 36 integrations, hosted MCP and SSO are all included, whichever paywall a purchase came through.",
       ],
     },
     {
@@ -949,7 +949,7 @@ const VS_SUPERWALL: ComparePage = {
   faq: [
     {
       q: "Is Superwall free?",
-      a: "Partly. Superwall says its subscription infrastructure, meaning entitlements, purchase APIs, webhooks and SQL access, is free at any scale. Its paywall product is free up to $10K a month of paywall-attributed revenue, then 1% of that revenue. Startup and Scale plans add $49 and $199 a month.",
+      a: "Partly. Superwall says its subscription infrastructure, meaning entitlements, purchase APIs, webhooks and SQL access, is free at any scale. Its paywall product is free up to $10K a month of paywall-attributed revenue, then 1% of all paywall-attributed revenue with no cap ($1,000 at $100K, $2,500 at $250K), plus $49/month on Startup or $199/month on Scale. RevenueDot Pro includes paywalls and the backend for $0 up to $10K a month, then 0.5% above $10K, capped at $999 a month.",
     },
     {
       q: "Is Superwall cheaper than RevenueCat?",
