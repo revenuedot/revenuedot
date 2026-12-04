@@ -492,7 +492,10 @@ describe("Apple Search Ads", () => {
     campaigns: Record<string, { id: number; name: string; deleted?: boolean }[]>;
     adGroups: Record<string, { id: number; name: string; deleted?: boolean }[]>;
     fail?: (url: string) => Response | undefined;
+    /** "data": answer in the envelope the live API used for errors on 2026-12-04 (`data` instead of `result`). */
+    envelope?: "result" | "data";
   }) {
+    const key = o.envelope ?? "result";
     const seen: Seen[] = [];
     const page = (rows: { deleted?: boolean }[], body: any) => {
       const deletedFilter = (body?.filters ?? []).find((f: any) => f.field === "deleted");
@@ -500,7 +503,7 @@ describe("Apple Search Ads", () => {
       const matching = rows.filter((r) => wanted.includes(!!r.deleted));
       const { offset = 0, pageSize = 20, fetchTotalCount = false } = body?.pagination ?? {};
       const slice = matching.slice(offset, offset + pageSize);
-      return Response.json({ result: slice, pagination: { offset, pageSize: slice.length, ...(fetchTotalCount ? { totalCount: matching.length } : {}) } });
+      return Response.json({ [key]: slice, pagination: { offset, pageSize: slice.length, ...(fetchTotalCount ? { totalCount: matching.length } : {}) } });
     };
     const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -516,7 +519,7 @@ describe("Apple Search Ads", () => {
       expect(headers.get("authorization")).toBe("Bearer asa-token");
       if (url === "https://api.ads.apple.com/v1/acls" && (init?.method ?? "GET") === "GET") {
         expect(headers.get("x-ap-context")).toBeNull();
-        return Response.json({ result: { acls: o.acls.map((a) => ({ adAccount: { id: a.id, name: `Account ${a.id}`, orgId: a.orgId }, roles: ["Read Only"] })) } });
+        return Response.json({ [key]: { acls: o.acls.map((a) => ({ adAccount: { id: a.id, name: `Account ${a.id}`, orgId: a.orgId }, roles: ["Read Only"] })) } });
       }
       const account = headers.get("x-ap-context")?.match(/^adAccountId=(\d+)$/)?.[1];
       if (!account) return Response.json({ error: { code: "INVALID_ARGUMENT", message: "X-AP-Context is required.", details: [] } }, { status: 400 });
@@ -626,6 +629,16 @@ describe("Apple Search Ads", () => {
     // Without details, the request-level message is used.
     const limited = fakeApple({ ...ok, fail: (url) => url.endsWith("/acls") ? Response.json({ error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many requests", details: [] } }, { status: 429 }) : undefined });
     await expect(sync(limited.fetch)).rejects.toThrow("Apple answered HTTP 429: Too many requests.");
+    // The live API's answer to a bad token (api.ads.apple.com/v1/acls, 2026-12-04).
+    const live = fakeApple({ ...ok, fail: (url) => url.endsWith("/acls") ? Response.json({ data: null, pagination: null, error: { errors: [{ messageCode: "UNAUTHORIZED", message: "Invalid token: 264a961a-c4c0-4b34-a538-31b715543253", field: "" }] } }, { status: 401 }) : undefined });
+    await expect(sync(live.fetch)).rejects.toThrow("Apple answered HTTP 401: Invalid token: 264a961a-c4c0-4b34-a538-31b715543253.");
+  });
+
+  it("reads answers in the `data` envelope too", async () => {
+    await connect("123456789");
+    const apple = fakeApple({ envelope: "data", acls: [{ id: 123456789, orgId: 40669820 }], campaigns: { "123456789": [{ id: 1, name: "Brand" }, { id: 2, name: "Generic" }] }, adGroups: { "123456789": [{ id: 11, name: "Exact" }] } });
+    expect(await sync(apple.fetch)).toBe(2);
+    expect((await storedSettings()).names).toEqual({ campaigns: { "1": "Brand", "2": "Generic" }, ad_groups: { "11": "Exact" } });
   });
 });
 
