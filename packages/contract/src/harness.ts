@@ -66,11 +66,16 @@ export async function harness(opts: HarnessOptions = {}): Promise<Harness> {
     { packageId: "pkg_m", productId: "p1" }, { packageId: "pkg_a", productId: "p2" }, { packageId: "pkg_m", productId: "p3" }, { packageId: "pkg_m", productId: "p4" },
   ]);
   ids.secretKey = (await createSecretKey(db, ids.project, "test")).key;
+  // Vitest does not stop a test that timed out: its body keeps calling the server after afterEach closed the harness,
+  // and on real Postgres the next test (same database, emptied) would see its writes. Closed means no more requests.
+  let closed = false;
   return {
-    db, ids, close,
+    db, ids,
+    close: async () => { closed = true; await close(); },
     setNow: (d) => { clock = d; },
     now: () => clock,
     fetch: (path, init = {}) => {
+      if (closed) return Promise.reject(new Error(`harness closed: ${path} was called after the test ended (did it time out?)`));
       const headers = new Headers(init.headers);
       if (init.key !== "") headers.set("Authorization", `Bearer ${init.key ?? ids.iosKey}`);
       let body = init.body;

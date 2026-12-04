@@ -32,6 +32,13 @@ async function offering(key: string) {
 }
 const create = (json: unknown) => call("POST", EXP, {}, ext(json));
 const act = (id: string, a: "start" | "pause" | "stop") => call("POST", `${ONE}/actions/${a}`, { experiment_id: id }, ext());
+/**
+ * Runs f(0..n-1), 10 customers at a time. Different customers never share state, and on a remote Postgres (about 40 ms
+ * a round trip) hundreds of requests in a row take minutes.
+ */
+async function inBatches(n: number, f: (i: number) => Promise<unknown>) {
+  for (let i = 0; i < n; i += 10) await Promise.all(Array.from({ length: Math.min(10, n - i) }, (_, k) => f(i + k)));
+}
 const enrollments = async (id: string) => h.db.select().from(schema.experimentEnrollments).where(eq(schema.experimentEnrollments.experimentId, id));
 
 describe("creating experiments", () => {
@@ -144,7 +151,7 @@ describe("enrollment", () => {
     await act(id, "start");
     later(1);
     const seen: Record<string, any> = {};
-    for (let i = 0; i < 200; i++) { await newCustomer(`m${i}`); seen[`m${i}`] = await sdk(`m${i}`); }
+    await inBatches(200, async (i) => { await newCustomer(`m${i}`); seen[`m${i}`] = await sdk(`m${i}`); });
     const byOffering: Record<string, number> = {};
     for (const s of Object.values(seen)) byOffering[s.current_offering_id] = (byOffering[s.current_offering_id] ?? 0) + 1;
     expect(Object.keys(byOffering).sort()).toEqual(["default", "o2", "o3", "o4"]);
@@ -155,7 +162,7 @@ describe("enrollment", () => {
     expect(one("default").placements.offering_ids_by_placement).toEqual({ settings: "rule_pl", onboarding: "rule_pl" });
     // Sticky across requests and after the enrollment share drops.
     await call("POST", ONE, { experiment_id: id }, ext({ enrollment_percent: 1 }));
-    for (let i = 0; i < 40; i++) expect((await sdk(`m${i}`)).current_offering_id).toBe(seen[`m${i}`].current_offering_id);
+    await inBatches(40, async (i) => expect((await sdk(`m${i}`)).current_offering_id).toBe(seen[`m${i}`].current_offering_id));
     const rows = await enrollments(id);
     expect(rows.length).toBe(200);
     expect(new Set(rows.map((r) => r.variant))).toEqual(new Set(["a", "b", "c", "d"]));
@@ -179,17 +186,17 @@ describe("enrollment", () => {
     const second = (await create({ name: "Second", variants: [{ offering_id: "ofr_default" }, { offering_id: o3 }] })).body.id;
     const draft = (await create({ name: "Draft", variants: [{ offering_id: "ofr_default" }, { offering_id: o3 }] })).body.id;
     await act(second, "start"); later(1); await act(first, "start"); later(1);
-    for (let i = 0; i < 12; i++) { await newCustomer(`p${i}`); await sdk(`p${i}`); }
+    await inBatches(12, async (i) => { await newCustomer(`p${i}`); await sdk(`p${i}`); });
     expect((await enrollments(first)).length).toBe(12);
     expect((await enrollments(second)).length).toBe(0);
     const bad = await call("POST", `${EXP}/actions/reorder`, {}, ext({ experiment_ids: [second, first] }));
     expect(bad.status).toBe(400);
     const re = await call("POST", `${EXP}/actions/reorder`, {}, ext({ experiment_ids: [second, draft, first] }));
     expect(re.body.items.map((x: any) => [x.name, x.priority])).toEqual([["Second", 1], ["Draft", 2], ["First", 3]]);
-    for (let i = 0; i < 12; i++) { await newCustomer(`q${i}`); await sdk(`q${i}`); }
+    await inBatches(12, async (i) => { await newCustomer(`q${i}`); await sdk(`q${i}`); });
     expect((await enrollments(second)).length).toBe(12);
     // Customers already in First stay there.
-    for (let i = 0; i < 12; i++) await sdk(`p${i}`);
+    await inBatches(12, (i) => sdk(`p${i}`));
     expect((await enrollments(first)).length).toBe(12);
     expect((await enrollments(second)).length).toBe(12);
     const audit = await h.db.select().from(schema.auditLogs).where(eq(schema.auditLogs.actionType, "experiment_reorder"));
@@ -232,21 +239,21 @@ describe("enrollment", () => {
     await act(id, "start"); later(1);
     const login = async (anon: string, user: string) => h.fetch("/v1/subscribers/identify", { method: "POST", key: h.ids.testKey, json: { app_user_id: anon, new_app_user_id: user } });
     // A new app user id becomes an alias of the anonymous customer.
-    for (let i = 0; i < 6; i++) {
+    await inBatches(6, async (i) => {
       const anon = `$RCAnonymousID:${"a".repeat(31)}${i}`;
       const shown = (await sdk(anon)).current_offering_id;
       expect((await login(anon, `fresh${i}`)).status).toBeLessThan(300);
       expect((await sdk(`fresh${i}`)).current_offering_id).toBe(shown);
-    }
+    });
     // An existing identified customer who was never enrolled: the anonymous customer is merged in with their variant.
-    for (let i = 0; i < 6; i++) {
+    await inBatches(6, async (i) => {
       await newCustomer(`known${i}`);
       const anon = `$RCAnonymousID:${"b".repeat(31)}${i}`;
       const shown = (await sdk(anon)).current_offering_id;
       expect((await login(anon, `known${i}`)).status).toBeLessThan(300);
       expect((await sdk(`known${i}`)).current_offering_id).toBe(shown);
       expect((await sdk(anon)).current_offering_id).toBe(shown);
-    }
+    });
     const rows = await enrollments(id);
     expect(rows.length).toBe(12);
     expect(new Set(rows.map((r) => r.customerId)).size).toBe(12);
