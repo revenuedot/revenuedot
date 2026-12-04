@@ -34,7 +34,7 @@ export const CONNECTION_PARTNERS: PartnerDef[] = [
       kind: "apple_search_ads", name: "Apple Search Ads", category: "attribution", text: "Match purchases to Apple Search Ads campaigns: attribution from the AdServices token, campaign names and revenue by campaign.",
       environment: "both", eventNames: false, docs: "https://revenuedot.app/docs/guides/integrations#apple-search-ads", api: "documented", connection: true,
       fields: [
-        { key: "org_id", label: "Organization ID", type: "text", placeholder: "1234567", hint: "Optional: only for campaign names. Apple Search Ads › Account settings." },
+        { key: "org_id", label: "Organization or ad account ID", type: "text", placeholder: "1234567", hint: "Optional: limits campaign names to one organization or ad account. Empty reads every ad account the API user can see." },
         { key: "client_id", label: "Client ID", type: "text", placeholder: "SEARCHADS.…", hint: "From the API user's API tab after you upload the public key." },
         { key: "team_id", label: "Team ID", type: "text", placeholder: "SEARCHADS.…" },
         { key: "key_id", label: "Key ID", type: "text" },
