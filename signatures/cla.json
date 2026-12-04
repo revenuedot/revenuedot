@@ -1,12 +1,3 @@
 {
-  "signedContributors": [
-    {
-      "name": "kaijiabo",
-      "id": 7563362,
-      "comment_id": 7406874280,
-      "created_at": "2026-12-04T09:07:39Z",
-      "repoId": 1397342121,
-      "pullRequestNo": 177
-    }
-  ]
+  "signedContributors": []
 }
