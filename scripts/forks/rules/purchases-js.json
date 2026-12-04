@@ -3,6 +3,7 @@
   "upstream": "https://github.com/RevenueCat/purchases-js",
   "publishes": ["npm @revenuedot/purchases-js", "npm @revenuedot/purchases-js-vega"],
   "rules": [
+    { "type": "include", "group": "dependabot", "files": [".github/dependabot.yml"] },
     {
       "type": "context7",
       "file": "context7.json",
