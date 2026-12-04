@@ -10,14 +10,20 @@ import { resyncAppleAdsNames } from "../../repo/attribution.js";
  * This adds campaign reporting:
  * - `appleAdsReport`: customers first seen in a period, grouped by their Apple Search Ads campaign, with paying
  *   customers and revenue (USD, production) to date.
- * - `syncAppleAdsNames`: campaign and ad group names from the Apple Search Ads Campaign Management API
- *   (https://developer.apple.com/documentation/apple_search_ads/implementing_oauth_for_the_apple_search_ads_api),
- *   signed in with the API user's ES256 client secret, kept on the project's `apple_search_ads` connection.
+ * - `syncAppleAdsNames`: campaign and ad group names from the Apple Ads Platform API
+ *   (https://developer.apple.com/documentation/apple-ads-platform-api), signed in with the API user's ES256 client
+ *   secret, kept on the project's `apple_search_ads` connection. It replaced the Campaign Management API v5, which
+ *   Apple turns off on January 26, 2027. The OAuth flow and `searchadsorg` scope are the same, so stored credentials
+ *   keep working. Requests are scoped to an ad account, found with `GET /v1/acls`; the stored `org_id` (an
+ *   organization ID under v5) may be an ad account ID or the organization ID that owns the ad accounts.
  */
 
 export const APPLE_TOKEN_URL = "https://appleid.apple.com/auth/oauth2/token";
-export const APPLE_ADS_API = "https://api.searchads.apple.com/api/v5";
-const MAX_CAMPAIGNS = 200;
+export const APPLE_ADS_API = "https://api.ads.apple.com/v1";
+/** Query endpoints cap `pageSize` at 1000 (QueryPagination). */
+const PAGE_SIZE = 1000;
+/** At most this many pages per query, so a broken pagination answer can't loop forever. */
+const MAX_PAGES = 50;
 
 const I = schema.integrations;
 
@@ -70,8 +76,45 @@ async function appleJson(fetchFn: typeof fetch, url: string, init: RequestInit):
   const text = await res.text().catch(() => "");
   let j: any = null;
   try { j = text ? JSON.parse(text) : null; } catch { j = null; }
-  if (!res.ok) throw new AppleAdsError(`Apple answered HTTP ${res.status}${j?.error_description ? `: ${j.error_description}` : j?.error?.errors?.[0]?.message ? `: ${j.error.errors[0].message}` : ""}.`);
+  // Token errors are OAuth `{ error, error_description }`; API errors are `{ error: { code, message, details[] } }`.
+  const err = j?.error && typeof j.error === "object" ? j.error : null;
+  const raw = j?.error_description ?? err?.details?.[0]?.message ?? err?.message ?? err?.code;
+  const why = typeof raw === "string" ? raw.trim().replace(/\.+$/, "") : "";
+  if (!res.ok) throw new AppleAdsError(`Apple answered HTTP ${res.status}${why ? `: ${why}` : ""}.`);
+  if (err?.code) throw new AppleAdsError(`Apple answered ${err.code}${why && why !== err.code ? `: ${why}` : ""}.`);
   return j;
+}
+
+/** Every row of a `POST …/query` endpoint, page by page (QueryRequest, QueryPaginationResult). */
+async function queryAll(fetchFn: typeof fetch, url: string, headers: Record<string, string>, filters: unknown[]): Promise<{ id?: number | string; name?: string }[]> {
+  const rows: { id?: number | string; name?: string }[] = [];
+  for (let page = 0, offset = 0; page < MAX_PAGES; page++) {
+    const body = { filters, pagination: { offset, pageSize: PAGE_SIZE, fetchTotalCount: true } };
+    const j = await appleJson(fetchFn, url, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const result = Array.isArray(j?.result) ? j.result : [];
+    rows.push(...result);
+    // `pagination.pageSize` is the number of rows returned; Apple says to compare offset + pageSize with totalCount.
+    const got = typeof j?.pagination?.pageSize === "number" ? j.pagination.pageSize : result.length;
+    const total = j?.pagination?.totalCount;
+    offset += got;
+    if (!result.length || got <= 0 || (typeof total === "number" ? offset >= total : result.length < PAGE_SIZE)) break;
+  }
+  return rows;
+}
+
+/** The ad accounts to read: those whose ID or organization ID is the stored ID, or every one when none is stored. */
+async function adAccountIds(fetchFn: typeof fetch, auth: Record<string, string>, stored: string | undefined): Promise<string[]> {
+  const j = await appleJson(fetchFn, `${APPLE_ADS_API}/acls`, { headers: auth });
+  const accounts = ((j?.result?.acls ?? []) as { adAccount?: { id?: number | string; orgId?: number | string } }[])
+    .map((a) => a.adAccount).filter((a): a is { id: number | string; orgId?: number | string } => a?.id !== undefined && a?.id !== null);
+  if (!accounts.length) throw new AppleAdsError("This Apple Ads API user has no ad accounts.");
+  const want = stored?.trim();
+  if (!want) return accounts.map((a) => String(a.id));
+  const own = accounts.filter((a) => String(a.id) === want);
+  const inOrg = accounts.filter((a) => String(a.orgId) === want);
+  const pick = own.length ? own : inOrg;
+  if (!pick.length) throw new AppleAdsError(`Apple Ads ID ${want} is neither an ad account nor an organization this API user can read. Its ad accounts: ${accounts.map((a) => a.id).join(", ")}.`);
+  return pick.map((a) => String(a.id));
 }
 
 /** Loads campaign and ad group names into the connection. Returns how many campaigns were named. */
@@ -80,21 +123,22 @@ export async function syncAppleAdsNames(d: { db: DB; fetch: typeof fetch; now: (
   if (!row) throw new AppleAdsError("Apple Search Ads is not set up for this project.");
   const s = row.settings as Record<string, any>;
   const secrets = await unseal(row.secrets, d.secretKey);
-  if (!s.org_id || !s.client_id || !s.team_id || !s.key_id || !secrets.private_key) throw new AppleAdsError("Enter the organization ID, client ID, team ID, key ID and private key of an Apple Search Ads API user to load campaign names.");
+  if (!s.client_id || !s.team_id || !s.key_id || !secrets.private_key) throw new AppleAdsError("Enter the client ID, team ID, key ID and private key of an Apple Ads API user to load campaign names.");
   const now = d.now();
   try {
     const clientSecret = await appleAdsClientSecret({ clientId: s.client_id, teamId: s.team_id, keyId: s.key_id, privateKeyPem: secrets.private_key, nowMs: now.getTime() });
     const q = new URLSearchParams({ grant_type: "client_credentials", client_id: s.client_id, client_secret: clientSecret, scope: "searchadsorg" });
     const tok = await appleJson(d.fetch, `${APPLE_TOKEN_URL}?${q}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" } });
     if (typeof tok?.access_token !== "string") throw new AppleAdsError("Apple returned no access token.");
-    const headers = { authorization: `Bearer ${tok.access_token}`, "x-ap-context": `orgId=${s.org_id}`, accept: "application/json" };
+    const auth = { authorization: `Bearer ${tok.access_token}`, accept: "application/json" };
     const campaigns: Record<string, string> = {}, adGroups: Record<string, string> = {};
-    const list = await appleJson(d.fetch, `${APPLE_ADS_API}/campaigns?limit=1000&offset=0`, { headers });
-    for (const c of ((list?.data ?? []) as { id?: number; name?: string }[]).slice(0, MAX_CAMPAIGNS)) {
-      if (c.id === undefined || !c.name) continue;
-      campaigns[String(c.id)] = c.name;
-      const groups = await appleJson(d.fetch, `${APPLE_ADS_API}/campaigns/${c.id}/adgroups?limit=1000&offset=0`, { headers });
-      for (const g of (groups?.data ?? []) as { id?: number; name?: string }[]) if (g.id !== undefined && g.name) adGroups[String(g.id)] = g.name;
+    const keep = (into: Record<string, string>) => (r: { id?: number | string; name?: string }) => { if (r.id !== undefined && r.id !== null && r.name) into[String(r.id)] = r.name; };
+    for (const account of await adAccountIds(d.fetch, auth, s.org_id === undefined || s.org_id === null ? undefined : String(s.org_id))) {
+      const headers = { ...auth, "x-ap-context": `adAccountId=${account}` };
+      // Deleted campaigns and ad groups come back only when a filter asks for them; customers may still be attributed to them.
+      (await queryAll(d.fetch, `${APPLE_ADS_API}/campaigns/query`, headers, [{ field: "deleted", operator: "IN", value: [false, true] }])).forEach(keep(campaigns));
+      (await queryAll(d.fetch, `${APPLE_ADS_API}/adgroups/query`, headers, [])).forEach(keep(adGroups));
+      (await queryAll(d.fetch, `${APPLE_ADS_API}/adgroups/query`, headers, [{ field: "deleted", operator: "EQUALS", value: true }])).forEach(keep(adGroups));
     }
     await d.db.update(I).set({ settings: { ...row.settings, names: { campaigns, ad_groups: adGroups }, last_sync_at: now.getTime(), last_sync_error: null }, lastError: null, consecutiveFailures: 0, lastDeliveredAt: now }).where(eq(I.id, row.id));
     // Customers attributed to these campaigns now carry the names (customer_attribution, charts, audiences).
