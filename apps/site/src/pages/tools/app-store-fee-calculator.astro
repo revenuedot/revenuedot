@@ -4,7 +4,7 @@ import ToolPage from "../../templates/ToolPage.astro";
 import { STORE_SOURCES } from "../../lib/vendor-pricing";
 const faq = [
   { q: "How much does Apple take from in-app subscriptions?", a: "Apple keeps 30% of the subscription price in a subscriber's first year and 15% after one year of paid service. Developers in the App Store Small Business Program, for those who earned under $1 million in the previous calendar year, pay 15% from the first day. See [Apple's subscriptions page](https://developer.apple.com/app-store/subscriptions/) and the [Small Business Program](https://developer.apple.com/app-store/small-business-program/)." },
-  { q: "How much does Google Play take from subscriptions?", a: "Google Play's service fee for auto-renewing subscriptions is 15%, regardless of how much the developer earns, in the markets where the updated fee structure has not rolled out yet. Google is rolling out new fee tiers by market, so check [Google's service fee page](https://support.google.com/googleplay/android-developer/answer/112622?hl=en) for your countries." },
+  { q: "How much does Google Play take from subscriptions?", a: "15% of auto-renewing subscriptions, regardless of how much the developer earns. In the US, the UK and the EEA from June 30, 2026, and in Australia and Japan from September 30, 2026, that 15% is a 10% service fee plus a 5% billing fee; in other markets it is a single 15% fee. Other Google Play purchases cost 15% to 30%, depending on earnings, market and install date. See [Google's service fee page](https://support.google.com/googleplay/android-developer/answer/112622?hl=en), checked November 2026." },
   { q: "Does the backend fee apply before or after the store's cut?", a: "RevenueCat, Adapty and Qonversion measure tracked revenue before the store's commission, so their percentage applies to the gross price. That makes RevenueCat's 1% about 1.2% of your proceeds at a 15% commission." },
   { q: "What is the Small Business Program?", a: "Apple's program lowers the commission to 15% for developers who earned up to $1 million in proceeds in the previous calendar year. You must enroll; it is not automatic. If you pass $1 million in a year, the standard rate applies for the rest of that year." },
   { q: "Are taxes included?", a: "No. Apple and Google deduct applicable taxes before paying proceeds in many countries. This calculator shows commission and backend fees only." },
@@ -47,7 +47,7 @@ const faq = [
         <div class="row"><span class="name">Backend fee</span><span class="bar" id="b-backend"></span><span class="amt" id="a-backend"></span></div>
         <div class="row us"><span class="name">You keep</span><span class="bar" id="b-keep"></span><span class="amt" id="a-keep"></span></div>
       </div>
-      <p class="tiny">Per year, before taxes. Sources: {STORE_SOURCES.map((s, i) => <>{i > 0 && " · "}<a href={s.url} rel="noopener">{s.label}</a></>)} · <a href="https://www.revenuecat.com/pricing" rel="noopener">RevenueCat pricing</a> · <a href="/pricing">RevenueDot pricing</a>. Google is rolling out new fee tiers by market.</p>
+      <p class="tiny">Per year, before taxes. Sources: {STORE_SOURCES.map((s, i) => <>{i > 0 && " · "}<a href={s.url} rel="noopener">{s.label}</a></>)} · <a href="https://www.revenuecat.com/pricing" rel="noopener">RevenueCat pricing</a> · <a href="/pricing">RevenueDot pricing</a>. In the US, UK and EEA, Google's 15% on subscriptions is a 10% service fee plus a 5% billing fee.</p>
     </div>
   </div>
 </ToolPage>
