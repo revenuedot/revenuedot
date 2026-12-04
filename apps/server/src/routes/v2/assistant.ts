@@ -9,8 +9,8 @@ import { loadAssistantContext, runAssistantTurn, titleFrom, toolNamesFor, type A
 import { DEFAULT_CAPS, startTurn, usageToday } from "../../services/assistant/limits.js";
 import { displayInsights, generateInsights, InsightsError, weekOf } from "../../services/insights/generate.js";
 import {
-  activeStream, appendChunks, conversationShape, createConversation, deleteConversation, dropStream, findConversation, finishStream, lastStream, listConversations,
-  loadMessages, readChunks, saveMessages, startStream, streamStatus, touchConversation,
+  activeStream, appendChunks, conversationShape, createConversation, deleteConversation, dropStream, endStream, findConversation, finishStream, lastStream,
+  listConversations, loadMessages, readChunks, saveMessages, startStream, streamOf, streamStatus, touchConversation,
 } from "../../services/assistant/store.js";
 import { firstSaleCard } from "../../services/assistant/first-sale.js";
 import { allows, body, notFound, paramError, scope as needs, V2Error, type V2Context, type V2Router } from "./common.js";
@@ -29,7 +29,8 @@ import { SESSION_COOKIE } from "../../services/sessions.js";
  *   POST   /v2/projects/{id}/ai/conversations/{cid}               rename { title }
  *   DELETE /v2/projects/{id}/ai/conversations/{cid}
  *   POST   /v2/projects/{id}/ai/conversations/{cid}/chat          { message, trigger } → UI message stream (SSE)
- *   GET    /v2/projects/{id}/ai/conversations/{cid}/stream        resume the answer being written (204 when none)
+ *   GET    /v2/projects/{id}/ai/conversations/{cid}/stream        resume the answer being written (204 when none);
+ *                                                                  ?stream_id= replays that answer even if it ended since
  *   POST   /v2/projects/{id}/ai/conversations/{cid}/stop
  *   POST   /v2/projects/{id}/ai/files?name=                       raw body: an image or a .storekit file
  *   GET    /v2/projects/{id}/ai/files/{fid}[?format=text|storekit]
@@ -197,10 +198,18 @@ export function assistantRoutes(r: V2Router, deps: Deps) {
 
   r.get(`${A}/conversations/:conversation_id`, async (c) => {
     const { conv } = await conversation(c);
-    const messages = conv.runtime === "postgres" ? await loadMessages(db, conv.id) : [];
-    const streaming = conv.runtime === "postgres" ? !!(await activeStream(db, conv.id, deps.now())) : false;
-    const last = conv.runtime === "postgres" ? await lastStream(db, conv.id) : null;
-    return c.json({ ...conversationShape(conv), messages, streaming, last_stream: last && !streaming ? { status: last.status, error: last.error } : null });
+    if (conv.runtime !== "postgres") return c.json({ ...conversationShape(conv), messages: [], streaming: false, stream_id: null, last_stream: null });
+    // `messages` and `streaming` describe one moment. An answer's end saves its transcript and marks its stream ended in one
+    // transaction (endStream), so: when the stream is still running after the transcript was read, the transcript lacks
+    // its answer and the page replays the stream (stream_id) onto it; when it ended meanwhile, read the saved transcript.
+    let active = await activeStream(db, conv.id, deps.now());
+    let messages = await loadMessages(db, conv.id);
+    if (active && (await streamStatus(db, active.id)) !== "streaming") {
+      active = null;
+      messages = await loadMessages(db, conv.id);
+    }
+    const last = active ? null : await lastStream(db, conv.id);
+    return c.json({ ...conversationShape(conv), messages, streaming: !!active, stream_id: active?.id ?? null, last_stream: last ? { status: last.status, error: last.error } : null });
   });
 
   r.post(`${A}/conversations/:conversation_id`, async (c) => {
@@ -278,6 +287,10 @@ export function assistantRoutes(r: V2Router, deps: Deps) {
     }
     running.set(conv.id, abort);
 
+    // The persist branch below ends the answer, after it stored the last chunks: it saves this transcript and marks the
+    // stream ended in one transaction (endStream). Ending it here instead would let a resuming reader see "done" while the
+    // last chunks are still on their way, and a reloaded page see "streaming" next to a transcript that has the answer.
+    let final = null as { messages: UIMessage[]; isAborted: boolean } | null;
     let saved: () => void = () => {};
     const savedP = new Promise<void>((res) => { saved = res; });
     const ui = turn.result.toUIMessageStream({
@@ -285,13 +298,7 @@ export function assistantRoutes(r: V2Router, deps: Deps) {
       generateMessageId: () => newId("msg", 16),
       sendReasoning: false,
       onError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-      onFinish: async ({ messages: final, isAborted }: { messages: UIMessage[]; isAborted: boolean }) => {
-        try {
-          await saveMessages(db, conv.id, final, deps.now());
-          await touchConversation(db, conv.id, deps.now());
-          await finishStream(db, streamId, isAborted ? "stopped" : "done", deps.now());
-        } catch (e) { console.error("assistant: save answer", e); } finally { saved(); }
-      },
+      onFinish: ({ messages, isAborted }: { messages: UIMessage[]; isAborted: boolean }) => { final = { messages, isAborted }; saved(); },
     } as never) as ReadableStream<UIMessageChunk>;
     const [toClient, toStore] = ui.tee();
 
@@ -323,12 +330,15 @@ export function assistantRoutes(r: V2Router, deps: Deps) {
         }
         await flush();
         await Promise.race([savedP, sleep(10_000)]);
-        await finishStream(db, streamId, "done", deps.now());
+        await endStream(db, conv.id, streamId, final?.messages ?? null, final?.isAborted ? "stopped" : "done", deps.now());
       } catch (e) {
         abort.abort();
         await flush().catch(() => {});
-        await finishStream(db, streamId, "error", deps.now(), e instanceof Error ? e.message : String(e)).catch(() => {});
         await reader.cancel().catch(() => {});
+        // The browser's branch still finishes the answer (or its cancel ends it): keep what was written.
+        await Promise.race([savedP, sleep(10_000)]);
+        await endStream(db, conv.id, streamId, final?.messages ?? null, "error", deps.now(), e instanceof Error ? e.message : String(e))
+          .catch((err) => console.error("assistant: save answer", err));
       } finally {
         if (running.get(conv.id) === abort) running.delete(conv.id);
       }
@@ -340,7 +350,10 @@ export function assistantRoutes(r: V2Router, deps: Deps) {
   r.get(`${A}/conversations/:conversation_id/stream`, async (c) => {
     const { conv } = await conversation(c);
     if (conv.runtime !== "postgres") return c.body(null, 204);
-    const s = await activeStream(db, conv.id, deps.now());
+    // A reloaded page asks for the stream GET …/conversations/{cid} named (stream_id): it may have ended since, and its
+    // transcript then still lacks the answer, so the whole stream is replayed. Without stream_id: the running one.
+    const wanted = c.req.query("stream_id");
+    const s = wanted ? await streamOf(db, conv.id, wanted) : await activeStream(db, conv.id, deps.now());
     if (!s) return c.body(null, 204);
     let seq = -1, cancelled = false;
     const started = Date.now();

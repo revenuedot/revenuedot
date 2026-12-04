@@ -82,6 +82,28 @@ export async function finishStream(db: DB, streamId: string, status: "done" | "e
 }
 
 /**
+ * Ends an answer in one transaction: saves its transcript (when there is one) and marks its stream ended. Readers rely on
+ * it: a stream still "streaming" means the transcript does not have its answer yet, and an ended stream has every chunk
+ * stored (the caller stores the last ones first).
+ */
+export async function endStream(db: DB, conversationId: string, streamId: string, messages: UIMessage[] | null, status: "done" | "error" | "stopped", now: Date, error?: string) {
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    if (messages) {
+      await saveMessages(t, conversationId, messages, now);
+      await touchConversation(t, conversationId, now);
+    }
+    await finishStream(t, streamId, status, now, error);
+  });
+}
+
+/** One stream of this conversation, whatever its status (GET …/stream?stream_id= replays it). */
+export async function streamOf(db: DB, conversationId: string, streamId: string) {
+  const [s] = await db.select().from(S).where(and(eq(S.id, streamId), eq(S.conversationId, conversationId))).limit(1);
+  return s ?? null;
+}
+
+/**
  * The answer still being written for this conversation, if any. A stream that has not moved for STALE_STREAM_MS is
  * marked interrupted and not returned.
  */

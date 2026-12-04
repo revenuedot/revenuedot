@@ -2,12 +2,15 @@
 // resuming mid-answer from the stored chunks, interrupted streams, Stop, attachments, status, settings and the
 // first-sale card with its public share page.
 import { describe, expect, it } from "vitest";
+import { readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { newId } from "@revenuedot/core";
 import { schema } from "@revenuedot/db";
 import { assistantServer, parseSse, textOf, userMessage } from "./assistant-helpers.js";
 import { ensureFirstSaleCards } from "../src/services/assistant/first-sale.js";
+
+const chunkStream = (chunks: UIMessageChunk[]) => new ReadableStream<UIMessageChunk>({ start(c) { for (const x of chunks) c.enqueue(x); c.close(); } });
 
 const STOREKIT = readFileSync(new URL("../../../packages/core/test/fixtures/storekit/Scanner.storekit", import.meta.url), "utf8");
 const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
@@ -66,6 +69,43 @@ describe("streaming and resume", () => {
     await s.settle();
     // Nothing is running any more.
     expect((await s.app.fetch(new Request(`http://localhost${s.P}/ai/conversations/${cid}/stream`, { headers: { cookie: s.admin.browser.cookie! } }))).status).toBe(204);
+  });
+
+  it("a reload at any moment of the answer shows the whole answer exactly once", async () => {
+    // Like the dashboard after a reload: GET the conversation, and when it says `streaming`, replay GET …/stream onto its
+    // last assistant message (what useChat's resume does). Reloads land from the first word to just after the last one,
+    // where the answer's end (saved transcript, stream marked done, last chunks stored) races the reader.
+    const s = await assistantServer({ delayMs: 5, caps: { userPerMinute: 1000, userTurnsPerDay: 1000 } });
+    const long = Array.from({ length: 30 }, (_, i) => `w${i}`).join(" ");
+    const browser = { headers: { cookie: s.admin.browser.cookie! } };
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // How long one answer takes here, so the reloads below cluster around its end.
+    const t0 = Date.now();
+    await s.chat(s.admin.browser, await s.newConversation(), userMessage(`Say this back: ${long}`));
+    await s.settle();
+    const took = Date.now() - t0;
+    for (let i = 0; i < 30; i++) {
+      const cid = await s.newConversation();
+      const sending = s.chat(s.admin.browser, cid, userMessage(`Say this back: ${long}`));
+      await sleep(Math.max(0, took - 100 + i * 5));
+      const conv = await s.admin.browser.call("GET", `${s.P}/ai/conversations/${cid}`);
+      let messages = conv.body.messages as UIMessage[];
+      if (conv.body.streaming) {
+        // The page renders and mounts the chat before it reconnects; the answer can end in that gap.
+        await sleep(30);
+        const res = await s.app.fetch(new Request(`http://localhost${s.P}/ai/conversations/${cid}/stream?stream_id=${conv.body.stream_id}`, browser));
+        if (res.status === 200) {
+          const last = messages.at(-1)?.role === "assistant" ? messages.at(-1) : undefined;
+          let answer: UIMessage | undefined;
+          for await (const m of readUIMessageStream({ message: last, stream: chunkStream(parseSse(await res.text())) })) answer = m;
+          if (answer) messages = last ? [...messages.slice(0, -1), answer] : [...messages, answer];
+        }
+      }
+      const original = await sending;
+      const shown = messages.filter((m) => m.role === "assistant").flatMap((m) => m.parts).filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("");
+      expect(shown, `reload ${i}`).toBe(textOf(original.chunks));
+      await s.settle();
+    }
   });
 
   it("only one answer at a time per conversation; Stop ends it", async () => {

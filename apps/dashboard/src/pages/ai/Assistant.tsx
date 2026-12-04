@@ -167,8 +167,9 @@ function SseChat({ pid, conv, status }: { pid: string; conv: ConversationDetail;
   const transport = useMemo(() => new DefaultChatTransport({
     api: `${base}/chat`, credentials: "same-origin",
     prepareSendMessagesRequest: ({ messages, trigger, messageId }) => ({ body: { trigger, messageId, message: trigger === "regenerate-message" ? undefined : messages[messages.length - 1] } }),
-    prepareReconnectToStreamRequest: () => ({ api: `${base}/stream`, credentials: "same-origin" }),
-  }), [base]);
+    // The stream this transcript was read with: if it ended before the page reconnects, it is still replayed onto it.
+    prepareReconnectToStreamRequest: () => ({ api: `${base}/stream${conv.stream_id ? `?stream_id=${conv.stream_id}` : ""}`, credentials: "same-origin" }),
+  }), [base, conv.stream_id]);
   const chat = useChat({
     id: conv.id, messages: conv.messages, transport, resume: conv.streaming,
     sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
