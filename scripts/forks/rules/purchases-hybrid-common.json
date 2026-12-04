@@ -8,6 +8,7 @@
     "npm @revenuedot/purchases-typescript-internal, @revenuedot/purchases-typescript-internal-esm, @revenuedot/purchases-js-hybrid-mappings"
   ],
   "rules": [
+    { "type": "include", "group": "dependabot", "files": [".github/dependabot.yml"] },
     {
       "type": "context7",
       "file": "context7.json",

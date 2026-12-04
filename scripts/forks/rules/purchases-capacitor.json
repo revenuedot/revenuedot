@@ -3,6 +3,7 @@
   "upstream": "https://github.com/RevenueCat/purchases-capacitor",
   "publishes": ["npm @revenuedot/purchases-capacitor", "npm @revenuedot/purchases-capacitor-ui (install both through npm aliases so Capacitor's generated pod and SPM names stay the same)"],
   "rules": [
+    { "type": "include", "group": "dependabot", "files": [".github/dependabot.yml"] },
     {
       "type": "context7",
       "file": "context7.json",

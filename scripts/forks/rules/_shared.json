@@ -1,4 +1,7 @@
 {
+  "dependabot": [
+    { "type": "replace", "files": [".github/dependabot.yml"], "find": "      interval: \"daily\"\n", "replace": "      interval: \"daily\"\n    # RevenueDot: dependencies follow upstream through the fork pipeline, so no version-update PRs. Security updates still open.\n    open-pull-requests-limit: 0\n", "done": "open-pull-requests-limit: 0", "optional": true, "note": "Dev-tool bumps (fastlane, danger, lefthook, RevenueCat's fastlane plugin) arrive with upstream merges; Dependabot security updates are unaffected by this limit" }
+  ],
   "podspec": [
     { "type": "replace", "files": "$files", "regex": true, "find": "s\\.summary(\\s*)= \"([^\"]*)\"", "replace": "s.summary$1= \"$2 RevenueDot fork of RevenueCat's MIT SDK.\"", "done": "RevenueDot fork of RevenueCat's MIT SDK.", "optional": true },
     { "type": "replace", "files": "$files", "regex": true, "find": "Use RevenueCat instead https://www\\.revenuecat\\.com/?", "replace": "This is RevenueDot's drop-in fork of RevenueCat's MIT SDK; it talks to RevenueDot, the open-source subscription server ({{homepage}}). Not affiliated with RevenueCat.", "done": "This is RevenueDot's drop-in fork", "optional": true },
