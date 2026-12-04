@@ -169,7 +169,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     name: e2e (${{ matrix.shard }}/4)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is 26.04, where the pinned Playwright cannot install chromium-headless-shell.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
