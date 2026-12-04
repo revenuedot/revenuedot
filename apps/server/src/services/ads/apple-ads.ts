@@ -76,14 +76,20 @@ async function appleJson(fetchFn: typeof fetch, url: string, init: RequestInit):
   const text = await res.text().catch(() => "");
   let j: any = null;
   try { j = text ? JSON.parse(text) : null; } catch { j = null; }
-  // Token errors are OAuth `{ error, error_description }`; API errors are `{ error: { code, message, details[] } }`.
+  // Token errors are OAuth `{ error, error_description }`. API errors are documented as `{ error: { code, message, details[] } }`,
+  // but the live API (checked 2026-12-04 with a bad token) answers `{ data, pagination, error: { errors: [{ messageCode, message }] } }`.
   const err = j?.error && typeof j.error === "object" ? j.error : null;
-  const raw = j?.error_description ?? err?.details?.[0]?.message ?? err?.message ?? err?.code;
+  const first = Array.isArray(err?.errors) ? err.errors[0] : null;
+  const raw = j?.error_description ?? err?.details?.[0]?.message ?? first?.message ?? err?.message ?? first?.messageCode ?? err?.code;
   const why = typeof raw === "string" ? raw.trim().replace(/\.+$/, "") : "";
   if (!res.ok) throw new AppleAdsError(`Apple answered HTTP ${res.status}${why ? `: ${why}` : ""}.`);
-  if (err?.code) throw new AppleAdsError(`Apple answered ${err.code}${why && why !== err.code ? `: ${why}` : ""}.`);
+  const code = err?.code ?? first?.messageCode;
+  if (code) throw new AppleAdsError(`Apple answered ${code}${why && why !== code ? `: ${why}` : ""}.`);
   return j;
 }
+
+/** The answer's body: `result` in Apple's Platform API docs, `data` in the envelope the live API also uses. */
+const payloadOf = (j: any): any => j?.result ?? j?.data;
 
 /** Every row of a `POST …/query` endpoint, page by page (QueryRequest, QueryPaginationResult). */
 async function queryAll(fetchFn: typeof fetch, url: string, headers: Record<string, string>, filters: unknown[]): Promise<{ id?: number | string; name?: string }[]> {
@@ -91,7 +97,8 @@ async function queryAll(fetchFn: typeof fetch, url: string, headers: Record<stri
   for (let page = 0, offset = 0; page < MAX_PAGES; page++) {
     const body = { filters, pagination: { offset, pageSize: PAGE_SIZE, fetchTotalCount: true } };
     const j = await appleJson(fetchFn, url, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
-    const result = Array.isArray(j?.result) ? j.result : [];
+    const list = payloadOf(j);
+    const result = Array.isArray(list) ? list : [];
     rows.push(...result);
     // `pagination.pageSize` is the number of rows returned; Apple says to compare offset + pageSize with totalCount.
     const got = typeof j?.pagination?.pageSize === "number" ? j.pagination.pageSize : result.length;
@@ -105,8 +112,10 @@ async function queryAll(fetchFn: typeof fetch, url: string, headers: Record<stri
 /** The ad accounts to read: those whose ID or organization ID is the stored ID, or every one when none is stored. */
 async function adAccountIds(fetchFn: typeof fetch, auth: Record<string, string>, stored: string | undefined): Promise<string[]> {
   const j = await appleJson(fetchFn, `${APPLE_ADS_API}/acls`, { headers: auth });
-  const accounts = ((j?.result?.acls ?? []) as { adAccount?: { id?: number | string; orgId?: number | string } }[])
-    .map((a) => a.adAccount).filter((a): a is { id: number | string; orgId?: number | string } => a?.id !== undefined && a?.id !== null);
+  const p = payloadOf(j);
+  const acls = (Array.isArray(p?.acls) ? p.acls : Array.isArray(p) ? p : []) as { adAccount?: { id?: number | string; orgId?: number | string }; orgId?: number | string }[];
+  const accounts = acls
+    .map((a) => a.adAccount ?? (a.orgId !== undefined ? { id: a.orgId, orgId: a.orgId } : undefined)).filter((a): a is { id: number | string; orgId?: number | string } => a?.id !== undefined && a?.id !== null);
   if (!accounts.length) throw new AppleAdsError("This Apple Ads API user has no ad accounts.");
   const want = stored?.trim();
   if (!want) return accounts.map((a) => String(a.id));
