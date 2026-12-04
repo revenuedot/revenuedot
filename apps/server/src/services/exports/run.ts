@@ -242,9 +242,12 @@ export async function runExport(db: DB, runId: string, rt: ExportRuntime, budget
           }
           const t0 = Date.now();
           const page = await readPage(db, job.projectId, table, w, cursor, n);
-          // An empty page (the end of a table) says nothing about the time per row.
+          // An empty page (the end of a table) says nothing about the time per row. A page costs its round trips (a few
+          // queries) plus a little per row, so a page of a few rows is counted as MIN_PAGE_ROWS, the smallest page a tick
+          // reads: dividing its round trips by 3 rows made the next 200-row page look 70 times slower than it is, and the
+          // tick stopped after one file on a database 100 ms away.
           if (page.rows.length) {
-            const per = (Date.now() - t0) / page.rows.length;
+            const per = (Date.now() - t0) / Math.max(page.rows.length, MIN_PAGE_ROWS);
             pace.msPerRow = rate ? rate * 0.5 + per * 0.5 : per;
           }
           buffer.push(...page.rows);
