@@ -217,6 +217,23 @@ test("setup: project, apps, credentials, API keys, webhooks, settings", async ({
     await shot("app-store-live-status");
   });
 
+  await test.step("a forward with no answer, before and after the cron's retry, reads \"no answer\"", async () => {
+    // The server's side (0 until answered, -1 after a failed retry) is apps/server/test/apple-notifications.test.ts.
+    for (const status of [0, -1]) {
+      await page.route(`**/apps/${iosId}/store_settings`, async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        await route.fulfill({ response: res, json: { ...body, last_forward: { ...body.last_forward, status } } });
+      });
+      await page.reload();
+      await expect(page.getByText(/Last forward: no answer/)).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(/Last forward: HTTP/)).toHaveCount(0);
+      await page.unroute(`**/apps/${iosId}/store_settings`);
+    }
+    await page.reload();
+    await expect(page.getByText(/Last forward: HTTP 200/)).toBeVisible({ timeout: 15_000 });
+  });
+
   await test.step("Apple Small Business Program dates, then the sample app download with this app's key", async () => {
     await page.getByRole("button", { name: /Apple Small Business Program/ }).click();
     await page.getByRole("switch", { name: "Enrolled (15% commission)" }).click();
