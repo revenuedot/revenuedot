@@ -19,7 +19,7 @@ permissions: {}
 env:
   # GitHub logins that never need to sign (bots are always exempt). Owners, members and collaborators opening a pull
   # request are exempt too.
-  CLA_ALLOWLIST: ShadowWalker2014,kaijiabo
+  CLA_ALLOWLIST: none-test
   CLA_PHRASE: I have read the CLA Document and I hereby sign the CLA
 
 jobs:
@@ -38,7 +38,7 @@ jobs:
             const phrase = process.env.CLA_PHRASE;
             const doc = `https://github.com/${owner}/${repo}/blob/main/.github/CLA.md`;
             const entity = `https://github.com/${owner}/${repo}/blob/main/.github/CLA-entity.md`;
-            if (["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.author_association)) {
+            if ([].includes(pr.author_association)) {
               core.info(`Opened by a ${pr.author_association.toLowerCase()}: no CLA needed.`);
               return;
             }
