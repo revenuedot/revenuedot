@@ -104,6 +104,25 @@ export class AppStoreConnectApi {
     return r.data?.find((a) => a.attributes?.bundleId === bundleId) ?? null;
   }
 
+  /**
+   * Configures App Store Server Notifications V2 for both Production and Sandbox on an app record
+   * (`PATCH /v1/apps/{id}`). Needs an App Store Connect API key with the App Manager or Admin role.
+   */
+  updateAppNotificationUrls(appId: string, url: string) {
+    return this.send<{ data: Resource }>("PATCH", `/v1/apps/${encodeURIComponent(appId)}`, {
+      data: {
+        type: "apps",
+        id: appId,
+        attributes: {
+          subscriptionStatusUrl: url,
+          subscriptionStatusUrlVersion: "V2",
+          subscriptionStatusUrlForSandbox: url,
+          subscriptionStatusUrlVersionForSandbox: "V2",
+        },
+      },
+    });
+  }
+
   /** The app's subscription group with this reference name, created when there is none. */
   async subscriptionGroup(appId: string, referenceName: string): Promise<string> {
     const q = new URLSearchParams({ "filter[referenceName]": referenceName, limit: "200" });

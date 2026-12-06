@@ -24,7 +24,7 @@ import { Hono } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { openDb, schema } from "@revenuedot/db";
-import { createApp, defaultStores } from "@revenuedot/server";
+import { createApp, dashboardSecurityHeaders, defaultStores, withDashboardSecurityHeaders } from "@revenuedot/server";
 import { loadExtensions } from "@revenuedot/server/extensions.js";
 import { memoryMailer } from "@revenuedot/server/mail/index.js";
 import { getOrCreateCustomer, touch } from "@revenuedot/server/repo/customers.js";
@@ -420,9 +420,9 @@ web.all("/*", async (c) => {
   if (path.startsWith("/assets/") && !existsSync(file)) return api.fetch(c.req.raw);
   if (path !== "/" && file.startsWith(DIST) && existsSync(file) && !file.endsWith("/")) {
     const types: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
-    return new Response(readFileSync(file), { headers: { "content-type": types[extname(file)] ?? "application/octet-stream" } });
+    return withDashboardSecurityHeaders(new Response(readFileSync(file), { headers: { "content-type": types[extname(file)] ?? "application/octet-stream" } }), { requestUrl: c.req.url });
   }
-  return c.html(readFileSync(join(DIST, "index.html"), "utf8"));
+  return c.html(readFileSync(join(DIST, "index.html"), "utf8"), 200, dashboardSecurityHeaders({ requestUrl: c.req.url }));
 });
 if (!existsSync(join(DIST, "index.html"))) { console.error(`No dashboard build at ${DIST}. Run vite build first.`); process.exit(1); }
 serve({ fetch: web.fetch, port: PORT }).on("error", (e: NodeJS.ErrnoException) => {

@@ -58,6 +58,32 @@ export interface StoreSettings {
   galaxy?: { package_name: string | null; service_account_id: string | null; configured: boolean; iap_public_key_configured: boolean } | null;
   /** App Store Small Business Program or Amazon Small Business Accelerator: the dates, and other apps' dates to reuse. */
   small_business_program?: ProgramState | null;
+  /** Apple: metadata saved when "Apply in App Store Connect" configured Production and Sandbox Server Notifications V2. */
+  apple?: { app_store_app_id: string | null; notifications_applied_at: number | null; notifications_applied_url: string | null } | null;
+}
+
+export interface AppleTestNotificationResult {
+  environment: "production" | "sandbox";
+  status: "delivered" | "sent" | "failed" | "skipped";
+  token: string | null;
+  first_send_attempt_result: string | null;
+  received: boolean;
+  error: string | null;
+}
+
+export interface AppleNotificationSettingsResult {
+  object: "notification_settings";
+  app_id: string;
+  store: "app_store" | "mac_app_store";
+  action: "apply" | "test";
+  applied: boolean;
+  app_store_app_id: string | null;
+  app_name: string | null;
+  destination: string;
+  production_url: string;
+  sandbox_url: string;
+  version: "V2";
+  test_notification: AppleTestNotificationResult | null;
 }
 
 export interface ProgramPeriod { entry_date: string; exit_date: string | null }

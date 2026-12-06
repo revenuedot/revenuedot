@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { eq } from "drizzle-orm";
 import { openDb, schema } from "@revenuedot/db";
-import { createApp, defaultStores } from "@revenuedot/server";
+import { createApp, dashboardSecurityHeaders, defaultStores, withDashboardSecurityHeaders } from "@revenuedot/server";
 import type { Mailer } from "@revenuedot/server/mail/index.js";
 import { runBilling, runGate } from "@revenuedot/server/services/billing/meter.js";
 import { tick } from "@revenuedot/server/services/tick.js";
@@ -134,9 +134,9 @@ export async function startCloud(port: number, dist: string, mail: Mailer & { se
     const file = join(dist, path);
     if (path !== "/" && file.startsWith(dist) && existsSync(file) && !file.endsWith("/")) {
       const types: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
-      return new Response(readFileSync(file), { headers: { "content-type": types[extname(file)] ?? "application/octet-stream" } });
+      return withDashboardSecurityHeaders(new Response(readFileSync(file), { headers: { "content-type": types[extname(file)] ?? "application/octet-stream" } }), { cloud: true, apiOrigin: base, requestUrl: c.req.url });
     }
-    return c.html(readFileSync(join(dist, "index.html"), "utf8"));
+    return c.html(readFileSync(join(dist, "index.html"), "utf8"), 200, dashboardSecurityHeaders({ cloud: true, apiOrigin: base, requestUrl: c.req.url }));
   });
   serve({ fetch: web.fetch, port }).on("error", (e: NodeJS.ErrnoException) => {
     console.error(e.code === "EADDRINUSE" ? `Port ${port} (the e2e Cloud server, E2E_PORT + 1) is already in use. Set E2E_PORT to a free pair of ports.` : e);

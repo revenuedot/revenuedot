@@ -80,7 +80,12 @@ test("setup: project, apps, credentials, API keys, webhooks, settings", async ({
 
   let pid = "";
   await test.step("sign up, then create a second project from the project switcher", async () => {
-    await page.goto(`${WEB}/signup`);
+    const landing = await page.goto(`${WEB}/signup`);
+    expect(landing?.headers()["content-security-policy"]).toContain("default-src 'self'");
+    expect(landing?.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
+    expect(landing?.headers()["x-content-type-options"]).toBe("nosniff");
+    expect(landing?.headers()["x-frame-options"]).toBe("DENY");
+    expect(landing?.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
     await page.getByLabel("Your name").fill("Setup e2e");
     await page.getByLabel("Email", { exact: true }).fill(`setup-${stamp}@revenuedot.test`);
     await page.getByLabel("Password").fill(`e2e-${stamp}-pw`);
@@ -204,6 +209,47 @@ test("setup: project, apps, credentials, API keys, webhooks, settings", async ({
     expect(s.body.credentials.app_store_connect_api_key).toMatchObject({ configured: true, key_id: "2X9R4HXF34", issuer_id: "69a6de70-79a7-47e3-e053-5b8c7c11a4d1" });
     expect(JSON.stringify(s.body)).not.toContain("BEGIN PRIVATE KEY");
     await page.unroute("**/actions/verify_app_store_connect_key");
+  });
+
+  await test.step("Apple Server Notifications v2: 1-click Apply in App Store Connect and Send test notification", async () => {
+    const applyBodies: any[] = [];
+    await page.route("**/actions/apply_notification_settings", async (route) => {
+      const reqBody = route.request().postDataJSON();
+      applyBodies.push(reqBody);
+      const isTest = reqBody?.action === "test";
+      await route.fulfill({
+        json: {
+          object: "notification_settings",
+          app_id: iosId,
+          store: "app_store",
+          action: isTest ? "test" : "apply",
+          applied: !isTest,
+          app_store_app_id: "6400000001",
+          app_name: "Scanner iOS",
+          destination: `http://localhost/v1/notifications/apple/${iosId}`,
+          production_url: `http://localhost/v1/notifications/apple/${iosId}`,
+          sandbox_url: `http://localhost/v1/notifications/apple/${iosId}`,
+          version: "V2",
+          test_notification: {
+            environment: reqBody?.environment ?? "sandbox",
+            status: "delivered",
+            token: "tok_e2e_123",
+            first_send_attempt_result: "SUCCESS",
+            received: true,
+            error: null,
+          },
+        },
+      });
+    });
+    const notif = page.getByRole("region", { name: "Apple server-to-server notifications" });
+    await notif.getByRole("button", { name: "Apply in App Store Connect" }).click();
+    await expect(notif.getByText(/Production and Sandbox V2 URLs applied in App Store Connect \(Apple ID 6400000001\)\. Apple sandbox test notification delivered\./)).toBeVisible();
+    expect(applyBodies[0]).toEqual({ action: "apply", environment: "sandbox", send_test: true });
+    await notif.getByLabel("Apple test notification environment").selectOption("production");
+    await notif.getByRole("button", { name: "Send test notification" }).click();
+    await expect(notif.getByText("Apple production test notification delivered and verified.")).toBeVisible();
+    expect(applyBodies[1]).toEqual({ action: "test", environment: "production" });
+    await page.unroute("**/actions/apply_notification_settings");
   });
 
   await test.step("an unsigned notification is forwarded, counted as a rejected request on the open page, and does not fail the app", async () => {
@@ -409,13 +455,13 @@ test("setup: project, apps, credentials, API keys, webhooks, settings", async ({
 
   await test.step("send a test event and a real Test Store purchase; both arrive signed", async () => {
     await page.getByRole("button", { name: "Send test event" }).click();
-    await toast(/Test event queued/);
+    await toast(/Test event delivered \(HTTP 200/);
     await expect.poll(() => hooks.hits.filter((h) => h.path === "/ok").length, { timeout: 20_000 }).toBe(1);
     const t = hooks.hits.find((h) => h.path === "/ok")!;
     expect(JSON.parse(t.body).event.type).toBe("TEST");
     expect(t.headers.authorization).toBe("Bearer e2e-token");
     expect(verifySig(secret, t.body, String(t.headers["x-revenuecat-webhook-signature"]))).toBe(true);
-    await expect(page.getByRole("row", { name: /TEST.*delivered/i })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("row", { name: /TEST.*delivered.*1.*200/i })).toBeVisible({ timeout: 5_000 });
 
     // A purchase through the SDK endpoint with the Test Store key.
     const token = `test_${Date.now()}_${crypto.randomUUID()}`;

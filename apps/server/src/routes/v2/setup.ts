@@ -10,10 +10,11 @@ import { serviceAccountOf } from "../../stores/google/api.js";
 import { V2Error, body, listOf, notFound, paramError, scope, type V2Context, type V2Router } from "./common.js";
 import { amazonKeyConfigured, appleKeyConfigured, galaxyKeyConfigured, googleKeyConfigured, notificationStoreOf, paddleIsSandbox, paddleKeyConfigured, projectShape, rokuKeyConfigured, stripeKeyConfigured } from "./shapes.js";
 import { notificationHealth } from "./notification-health.js";
-import { queueTestDelivery } from "../../services/webhooks.js";
+import { apiDeliveryStatus, deliverOneNow, queueTestDelivery } from "../../services/webhooks.js";
 import { apiRole } from "../../services/members.js";
 import { checkStoreCredentials, recordCredentialCheck } from "../../services/credential-health.js";
 import { checkConnectKey } from "../../services/connect-key-check.js";
+import { applyAppleNotificationSettings, sendAppleTestNotification } from "../../services/apple-notifications-setup.js";
 import { paddleKeyHintOf, sealStoreSecrets, storeSecretHintOf, storeSecretSet, stripeConnected, stripeKeyHintOf, stripeModeOf, withStoreSecrets } from "../../services/store-secrets.js";
 import { depsSecretKey } from "../../services/secrets.js";
 import { PaddleApiError } from "../../stores/paddle/api.js";
@@ -36,7 +37,7 @@ import { releaseVerifiedHostnames } from "../../services/verified.js";
  *   GET    /v2/projects/{project_id}/apps/{app_id}/store_settings                non-secret store setup state (extension)
  *   POST   /v2/projects/{project_id}/apps/{app_id}/actions/verify_credentials    ask the store whether the credentials work (extension)
  *   POST   /v2/projects/{project_id}/apps/{app_id}/actions/verify_app_store_connect_key    ask App Store Connect whether the API key works (extension)
- *   POST   /v2/projects/{project_id}/apps/{app_id}/actions/apply_notification_settings  Paddle: create or update the notification destination (extension)
+ *   POST   /v2/projects/{project_id}/apps/{app_id}/actions/apply_notification_settings  Apple (ASC V2 URLs + test notification) and Paddle (destination) (extension)
  *   POST   /v2/projects/{project_id}/integrations/webhooks/{id}/test             queue a TEST event to one webhook (extension)
  *   POST   /v2/projects/{project_id}/apps/{app_id}/actions/mass_extend           App Store: extend every active subscriber of a product (extension)
  *   GET    /v2/projects/{project_id}/apps/{app_id}/mass_extensions/{request_id}  status of a mass extension (?product_id=&environment=) (extension)
@@ -65,6 +66,11 @@ const Verify = z.object({
   galaxy: z.object({ package_name: str, galaxy_service_account_id: str, galaxy_service_account_private_key: str }).optional(),
 });
 const VerifyConnectKey = z.object({ bundle_id: str, app_store_connect_api_key: str, app_store_connect_api_key_id: str, app_store_connect_api_key_issuer: str });
+const ApplyNotificationSettings = z.object({
+  action: z.enum(["apply", "test"]).optional(),
+  environment: z.enum(["production", "sandbox"]).optional(),
+  send_test: z.boolean().optional(),
+});
 
 const Reason = z.enum(["undeclared", "customer_satisfaction", "other", "service_issue_or_outage"]);
 const REASON_CODES = { undeclared: 0, customer_satisfaction: 1, other: 2, service_issue_or_outage: 3 } as const;
@@ -290,6 +296,12 @@ export function setupRoutes(r: V2Router, deps: Deps) {
       // Store commission programs (services/commission.ts): App Store Small Business Program, Amazon Small Business
       // Accelerator. `other_apps` are the dates saved on the project's other apps of the store ("Use existing dates").
       small_business_program: a.type === "app_store" || a.type === "mac_app_store" || a.type === "amazon" ? await programOf(a) : null,
+      // Apple: metadata saved when "Apply in App Store Connect" configured Production and Sandbox Server Notifications V2.
+      apple: a.type === "app_store" || a.type === "mac_app_store" ? {
+        app_store_app_id: s(cr.apple_app_id),
+        notifications_applied_at: typeof cr.apple_notifications_applied_at === "number" ? cr.apple_notifications_applied_at : null,
+        notifications_applied_url: s(cr.apple_notifications_applied_url),
+      } : null,
       // Paddle: the environment, how purchases first seen in a notification find their customer, and the destination Apply in Paddle made.
       paddle: a.type === "paddle" ? {
         environment: paddleIsSandbox(a) ? "sandbox" : "live", paddle_is_sandbox: cr.paddle_is_sandbox === true,
@@ -383,26 +395,37 @@ export function setupRoutes(r: V2Router, deps: Deps) {
     return c.json({ object: "credentials_check", app_id: row.id, store: row.type, key: "app_store_connect_api_key", status: r.status, valid: r.status === "valid", message: r.message, checked_at: deps.now().getTime(), ...r.extra });
   });
 
-  // Paddle's "Apply in Paddle": a notification destination in the developer's Paddle account pointing at this app's
-  // notification URL, subscribed to the events RevenueDot reads; its secret key is sealed with the app. A second call updates
-  // the same destination (its id is kept in the credentials).
+  // 1-click store notification setup:
+  // - App Store / Mac App Store: configures Production & Sandbox Server Notifications V2 via App Store Connect API
+  //   (`PATCH /v1/apps/{id}`) and optionally requests an App Store Server API test notification (`POST /inApps/v1/notifications/test`),
+  //   or with `{ action: "test" }` only requests a test notification.
+  // - Paddle ("Apply in Paddle"): creates or updates the notification destination and seals its secret key.
   r.post(`${P}/apps/:app_id/actions/apply_notification_settings`, scope("project_configuration:apps:read_write"), async (c) => {
     const row = await findApp(c);
-    if (row.type !== "paddle") throw new V2Error(422, "unprocessable_entity_error", "Only Paddle apps can apply notification settings through the store's API.", "app_id");
+    if (row.type === "app_store" || row.type === "mac_app_store") {
+      const b = await body(c, ApplyNotificationSettings);
+      const destination = `${apiOriginOf(deps, c)}/v1/notifications/apple/${row.id}`;
+      const environment = b.environment ?? "sandbox";
+      if (b.action === "test") {
+        return c.json(await sendAppleTestNotification(deps, row, destination, { environment }));
+      }
+      return c.json(await applyAppleNotificationSettings(deps, row, destination, { environment, sendTest: b.send_test !== false }));
+    }
+    if (row.type !== "paddle") throw new V2Error(422, "unprocessable_entity_error", "Only App Store, Mac App Store and Paddle apps can apply notification settings through the store's API.", "app_id");
     let a: typeof row;
     try { a = await withStoreSecrets(deps, row); } catch (e) { throw new V2Error(422, "store_error", e instanceof Error ? e.message : String(e)); }
     if (!paddleKeyConfigured(row)) throw new V2Error(422, "store_error", "Save the Paddle API key first.", "paddle_api_key");
     const { client } = paddleClientFor(deps.stores, deps.fetch);
     const url = `${apiOriginOf(deps, c)}/v1/notifications/paddle/${a.id}`;
-    const body = { description: `RevenueDot ${a.name}`.slice(0, 100), type: "url", destination: url, subscribed_events: PADDLE_EVENTS, api_version: 1, include_sensitive_fields: false, traffic_source: "all" };
+    const payload = { description: `RevenueDot ${a.name}`.slice(0, 100), type: "url", destination: url, subscribed_events: PADDLE_EVENTS, api_version: 1, include_sensitive_fields: false, traffic_source: "all" };
     const cr = a.credentials ?? {};
     const existing = s(cr.paddle_notification_setting_id);
     let setting;
     try {
-      try { setting = await client.notificationSetting(a, existing ? { ...body, type: undefined, active: true } : body, existing); } catch (e) {
+      try { setting = await client.notificationSetting(a, existing ? { ...payload, type: undefined, active: true } : payload, existing); } catch (e) {
         // The saved destination was deleted in Paddle: make a new one.
         if (!(existing && e instanceof PaddleApiError && e.kind === "not_found")) throw e;
-        setting = await client.notificationSetting(a, body, null);
+        setting = await client.notificationSetting(a, payload, null);
       }
     } catch (e) {
       if (e instanceof PaddleApiError) {
@@ -468,6 +491,8 @@ export function setupRoutes(r: V2Router, deps: Deps) {
   });
 
   // A purchase-shaped TEST event for one webhook, signed and retried like any other delivery; filters do not apply.
+  // Attempts delivery inline when an outbound runtime (fetch or kick) is wired, returning the settled status/latency
+  // immediately instead of leaving the dashboard on PENDING · 0 attempts; falls back to the background tick if busy.
   r.post(`${P}/integrations/webhooks/:webhook_integration_id/test`, scope("project_configuration:integrations:read_write"), async (c) => {
     const projectId = c.get("projectId");
     const [w] = await db.select().from(schema.webhooks)
@@ -475,11 +500,18 @@ export function setupRoutes(r: V2Router, deps: Deps) {
     if (!w) throw notFound("Webhook integration");
     if (!w.enabled) throw new V2Error(422, "unprocessable_entity_error", "Deliveries to this webhook are paused. Turn them on to send a test event.", "enabled");
     const now = deps.now();
-    const { delivery: d, eventId: id } = await queueTestDelivery(db, w, now);
-    deps.kick?.();
+    const { delivery: queued, eventId: id } = await queueTestDelivery(db, w, now);
+    let d = queued;
+    if (deps.fetch || deps.kick) {
+      const fetchImpl = deps.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+      d = (await deliverOneNow(db, queued.id, fetchImpl, now)) ?? queued;
+    }
+    const status = apiDeliveryStatus(d.status);
+    if (status === "pending") deps.kick?.();
     return c.json({
-      object: "webhook_delivery", id: d.id, webhook_integration_id: w.id, event_id: id, event_type: "TEST", status: d.status, attempts: d.attempts,
-      next_attempt_at: d.nextAttemptAt.getTime(), response_status: null, response_ms: null, last_error: null, created_at: d.createdAt.getTime(),
+      object: "webhook_delivery", id: d.id, webhook_integration_id: w.id, event_id: id, event_type: "TEST", status, attempts: d.attempts,
+      next_attempt_at: status === "pending" ? d.nextAttemptAt.getTime() : null,
+      response_status: d.responseStatus, response_ms: d.responseMs, last_error: d.lastError, created_at: d.createdAt.getTime(),
     }, 201);
   });
 }
