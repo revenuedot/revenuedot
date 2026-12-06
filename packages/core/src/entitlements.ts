@@ -26,29 +26,38 @@ export function productKeysFor(s: { store: string; productIdentifier: string; pr
   return APPLE_STORES.has(s.store) ? [s.productIdentifier, `${s.productIdentifier}:upFront`] : [s.productIdentifier];
 }
 
+/** Whether a purchase counts for this customer: one outside sandbox testing access gets nothing from sandbox purchases. */
+export const countsForAccess = (state: Pick<CustomerState, "access">, p: { isSandbox?: boolean }) => state.access?.sandbox !== false || !p.isSandbox;
+
+/**
+ * Whether candidate `c` grants more than `best`, the rule every entitlement is chosen by: a lifetime unlock wins, then the
+ * access that ends last, then the latest purchase.
+ */
+export function grantsMore(c: { expiresDate: Date | null; purchaseDate: Date }, best: { expiresDate: Date | null; purchaseDate: Date } | null): boolean {
+  if (!best) return true;
+  if (best.expiresDate === null) return false;
+  if (c.expiresDate === null) return true;
+  if (c.expiresDate.getTime() !== best.expiresDate.getTime()) return c.expiresDate > best.expiresDate;
+  return c.purchaseDate > best.purchaseDate;
+}
+
 /**
  * The entitlements block of customer info, computed from the catalog mapping.
  * Every entitlement that any purchase has ever unlocked is listed (active or expired), like RevenueCat;
  * the SDK decides `isActive` by comparing `expires_date` with the request date.
- * Choice per entitlement: a lifetime unlock wins; otherwise the purchase whose access ends last.
+ * Choice per entitlement: a lifetime unlock wins; otherwise the purchase whose access ends last (`grantsMore`).
  */
 export function computeEntitlements(state: CustomerState, catalog: EntitlementMap): ActiveEntitlement[] {
   const out: ActiveEntitlement[] = [];
   // A blocked customer has no paid features anywhere; a customer outside sandbox testing access gets nothing from sandbox purchases.
   if (state.access?.blocked) return out;
-  const counts = (p: { isSandbox?: boolean }) => state.access?.sandbox !== false || !p.isSandbox;
+  const counts = (p: { isSandbox?: boolean }) => countsForAccess(state, p);
   const map: EntitlementMap = { ...catalog };
   for (const s of state.subscriptions) if (s.store === "promotional" && s.entitlementIdentifier) map[s.entitlementIdentifier] ??= [];
   for (const [identifier, productIds] of Object.entries(map)) {
     const products = new Set(productIds);
     let best: ActiveEntitlement | null = null;
-    const better = (c: ActiveEntitlement) => {
-      if (!best) return true;
-      if (best.expiresDate === null) return false;
-      if (c.expiresDate === null) return true;
-      if (c.expiresDate.getTime() !== best.expiresDate.getTime()) return c.expiresDate > best.expiresDate;
-      return c.purchaseDate > best.purchaseDate;
-    };
+    const better = (c: ActiveEntitlement) => grantsMore(c, best);
     for (const s of state.subscriptions) {
       if (!counts(s)) continue;
       const promo = s.store === "promotional" && s.entitlementIdentifier === identifier;

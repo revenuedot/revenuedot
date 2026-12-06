@@ -31,6 +31,11 @@ export interface SubscriptionPurchaseV2 {
     replacementCancellation?: Record<string, unknown>;
   };
   externalAccountIdentifiers?: { externalAccountId?: string; obfuscatedExternalAccountId?: string; obfuscatedExternalProfileId?: string };
+  /**
+   * A resubscription from the Play Store after the subscription lapsed: a new token with no `linkedPurchaseToken`. Names the
+   * lapsed token so the purchase can find its customer; gone once the purchase is acknowledged.
+   */
+  outOfAppPurchaseContext?: { expiredPurchaseToken?: string; expiredExternalAccountIdentifiers?: { obfuscatedExternalAccountId?: string; obfuscatedExternalProfileId?: string } };
   /** Entity tag of the current state; Google requires it for defer. */
   etag?: string;
   lineItems?: Array<{
@@ -49,6 +54,8 @@ export interface SubscriptionPurchaseV2 {
     offerDetails?: { basePlanId?: string; offerId?: string; offerTags?: string[] };
     offerPhase?: { freeTrial?: object; introductoryPrice?: object; basePrice?: object; prorationPeriod?: object };
     deferredItemReplacement?: { productId?: string };
+    /** The item of the linked purchase this item replaced (upgrades, downgrades, deferred replacements). */
+    itemReplacement?: { productId?: string; basePlanId?: string; offerId?: string; replacementMode?: string };
   }>;
 }
 

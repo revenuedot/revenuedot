@@ -2,7 +2,7 @@ import type { AppRow, StoreAdapter } from "../types.js";
 import { Codes, RCError } from "../../errors.js";
 import { GoogleApiError, GooglePlayClient, toRCError, type GoogleClientOptions, type GoogleMoney, type Order } from "./api.js";
 import type { VerifiedPurchase } from "../types.js";
-import { baseOrderId, mapProduct, mapSubscription, S, type Catalog, type Posted } from "./map.js";
+import { baseOrderId, lineItemOf, mapProduct, mapSubscription, orderIdsOf, S, type Catalog, type Posted } from "./map.js";
 
 export { GooglePlayClient, GoogleApiError, toRCError } from "./api.js";
 
@@ -87,9 +87,8 @@ export async function verifySubscription(client: GooglePlayClient, app: AppRow, 
 export async function replacedInfo(client: GooglePlayClient, app: AppRow, oldToken: string): Promise<{ expiry: Date | null; orderIds: string[] }> {
   try {
     const s = await client.getSubscriptionV2(app, oldToken);
-    const li = s.lineItems?.[0];
-    const orderIds = [s.latestOrderId, li?.latestSuccessfulOrderId].filter((x): x is string => !!x);
-    return { expiry: li?.expiryTime ? new Date(li.expiryTime) : null, orderIds };
+    const li = lineItemOf(s);
+    return { expiry: li?.expiryTime ? new Date(li.expiryTime) : null, orderIds: orderIdsOf(s) };
   } catch (e) {
     if (e instanceof GoogleApiError && e.kind === "invalid_token") return { expiry: null, orderIds: [] };
     throw e;

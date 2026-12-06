@@ -1,5 +1,5 @@
 import { rcDate } from "./dates.js";
-import { computeEntitlements } from "./entitlements.js";
+import { accessEndsAt, computeEntitlements, countsForAccess, grantsMore } from "./entitlements.js";
 import type { CustomerState, EntitlementMap, NonSubscription, Subscription } from "./types.js";
 
 /** JSON shape of `GET /v1/subscribers/{id}` (and receipts, identify, redeem). Matches the RevenueCat SDKs' decoders. */
@@ -59,18 +59,29 @@ function nonSubJSON(p: NonSubscription): Record<string, unknown> {
 }
 
 /**
+ * The subscription shown under its product id. The SDKs read an entitlement's store, expiration date, will-renew, period type
+ * and sandbox flag from `subscriptions[product_identifier]`, so with one product id on several stores (or several chains of
+ * it) this is the record the entitlement is chosen by: one that counts for this customer, then `grantsMore`.
+ */
+function shownSubscription(state: CustomerState, a: Subscription, b: Subscription): Subscription {
+  const ca = countsForAccess(state, a), cb = countsForAccess(state, b);
+  if (ca !== cb) return ca ? a : b;
+  return grantsMore({ expiresDate: accessEndsAt(b), purchaseDate: b.purchaseDate }, { expiresDate: accessEndsAt(a), purchaseDate: a.purchaseDate }) ? b : a;
+}
+
+/**
  * Builds the customer info response.
- * subscriptions: one entry per product, the latest subscription for that product.
+ * subscriptions: one entry per product, the one whose access lasts longest (`shownSubscription`).
  * non_subscriptions: arrays ordered oldest first (the SDK treats the last element as the latest).
  */
 export function buildCustomerInfo(state: CustomerState, map: EntitlementMap, now: Date = new Date(), opts: { includeAttributes?: boolean } = {}): CustomerInfoJSON {
   const subscriptions: Record<string, Record<string, unknown>> = {};
-  const latestByProduct = new Map<string, Subscription>();
+  const byProduct = new Map<string, Subscription>();
   for (const s of state.subscriptions) {
-    const cur = latestByProduct.get(s.productIdentifier);
-    if (!cur || s.purchaseDate > cur.purchaseDate) latestByProduct.set(s.productIdentifier, s);
+    const cur = byProduct.get(s.productIdentifier);
+    byProduct.set(s.productIdentifier, cur ? shownSubscription(state, cur, s) : s);
   }
-  for (const [k, s] of [...latestByProduct].sort((a, b) => a[0].localeCompare(b[0]))) subscriptions[k] = subJSON(s);
+  for (const [k, s] of [...byProduct].sort((a, b) => a[0].localeCompare(b[0]))) subscriptions[k] = subJSON(s);
 
   const nonSubs: Record<string, Record<string, unknown>[]> = {};
   for (const p of [...state.nonSubscriptions].sort((a, b) => a.purchaseDate.getTime() - b.purchaseDate.getTime())) {

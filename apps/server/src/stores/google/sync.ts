@@ -8,7 +8,7 @@ import type { VerifiedOneTime, VerifiedSubscription } from "../types.js";
 import { GoogleApiError, type GooglePlayClient, type SubscriptionPurchaseV2 } from "./api.js";
 import { adoptImportedChain } from "../../services/imported-chains.js";
 import { acknowledgeProductIfNeeded, acknowledgeSubscriptionIfNeeded, replacedInfo } from "./index.js";
-import { mapProduct, mapSubscription, S } from "./map.js";
+import { mapProduct, mapSubscription, orderIdsOf, S } from "./map.js";
 
 const { subscriptions, nonSubscriptions, customerAliases } = schema;
 type SubRow = typeof subscriptions.$inferSelect;
@@ -89,7 +89,7 @@ export async function syncSubscription(ctx: SyncCtx, token: string, opts: { refu
   }
   // A chain imported by order id (no token yet) takes this token: its order ids, or those of the token it replaced, match.
   if (sub && !row) {
-    const orderIds = [sub.latestOrderId, sub.lineItems?.[0]?.latestSuccessfulOrderId].filter((x): x is string => !!x);
+    const orderIds = orderIdsOf(sub);
     let replacedOrderIds: string[] = [];
     if (sub.linkedPurchaseToken && !(await subRow(db, app.projectId, sub.linkedPurchaseToken))) {
       replacedOrderIds = (await replacedInfo(client, app, sub.linkedPurchaseToken)).orderIds;
@@ -126,6 +126,12 @@ export async function syncSubscription(ctx: SyncCtx, token: string, opts: { refu
   let hint: string | null = null;
   const linked = sub?.linkedPurchaseToken ? await subRow(db, app.projectId, sub.linkedPurchaseToken) : undefined;
   if (!row && linked) hint = await appUserIdOf(db, linked.customerId);
+  // A Play Store resubscription after the subscription lapsed has no linked token: Google names the lapsed one here instead.
+  const lapsedToken = sub?.outOfAppPurchaseContext?.expiredPurchaseToken;
+  if (!row && !linked && lapsedToken) {
+    const lapsed = await subRow(db, app.projectId, lapsedToken);
+    if (lapsed) hint = await appUserIdOf(db, lapsed.customerId);
+  }
   if (linked) p.replacedExpiresDate = (await replacedInfo(client, app, linked.storeKey)).expiry;
   else p.replacesStoreKey = null;
 

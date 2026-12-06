@@ -297,11 +297,15 @@ async function applyReplacement(db: DB, ctx: ApplyContext, next: VerifiedSubscri
   )).limit(1);
   let expiresDate = old.expiresDate ? minDate(old.expiresDate, next.originalPurchaseDate) : next.originalPurchaseDate;
   if (next.replacedExpiresDate) expiresDate = minDate(expiresDate, next.replacedExpiresDate);
+  // What the old chain was switched into: a deferred replacement's new token keeps the old product until it renews into this one.
+  const switchedTo = next.autoRenewProductId ?? next.productIdentifier;
   await db.update(subscriptions).set({
     expiresDate, gracePeriodExpiresDate: null, billingIssuesDetectedAt: null, autoResumeDate: null,
-    autoRenewProductId: next.productIdentifier, expiredEventAt: old.expiredEventAt ?? ctx.now, updatedAt: ctx.now,
+    autoRenewProductId: switchedTo, expiredEventAt: old.expiredEventAt ?? ctx.now, updatedAt: ctx.now,
   }).where(eq(subscriptions.id, old.id));
-  if (done || planKey(old) === planKey(next)) return;
+  // A switch announced already (scheduled on the old chain, or by a deferred replacement's new token when first seen) is not
+  // announced again when the new product starts.
+  if (done || planKey(old) === planKey(next) || (old.autoRenewProductId ?? null) === next.productIdentifier) return;
   const [oldOwner] = await db.select().from(customers).where(eq(customers.id, old.customerId));
   if (!oldOwner) return;
   const aliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, oldOwner.id));
