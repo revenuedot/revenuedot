@@ -15,7 +15,7 @@ Essential (Tier 1)
 - Support store actions: revoke, cancel, defer and order refunds (see `prd/rest-api/PRD.md`).
 
 Later
-- Anything beyond single-item subscriptions. The mapping tracks one line item per purchase.
+- Add-ons (several items the customer owns at once). The mapping tracks one line item per purchase: the owned one whose access ends last. A deferred replacement's new token also lists the item it switches to, which is not owned until the renewal, so that item is skipped until then.
 
 ## RevenueCat behaviour we match
 - The receipt response says `should_consume: true` only for consumables, and the server never consumes them itself (https://www.revenuecat.com/docs/getting-started/making-purchases).
@@ -23,6 +23,8 @@ Later
 - A grace period is BILLING_ISSUE plus CANCELLATION with reason BILLING_ERROR, and access continues until the grace period ends. Account hold ends access, and recovery is a RENEWAL (https://www.revenuecat.com/docs/subscription-guidance/how-grace-periods-work).
 - A scheduled pause sends SUBSCRIPTION_PAUSED with `auto_resume_at_ms` and keeps access until the pause starts (https://www.revenuecat.com/docs/subscription-guidance/managing-subscriptions).
 - An upgrade starts a new chain with INITIAL_PURCHASE, and the replaced chain gets PRODUCT_CHANGE and ends (https://www.revenuecat.com/docs/subscription-guidance/managing-subscriptions).
+- A deferred replacement (`DEFERRED` replacement mode) gives a new token at once, linked to the old one, with two line items: the current product, owned until the renewal and marked `deferredItemReplacement`, and the next product, not owned yet (https://codelabs.developers.google.com/codelabs/play-billing-subs-replacement). Access to the current product continues to its expiry; the switch is PRODUCT_CHANGE with `new_product_id` once, when it is scheduled; nothing is charged until the renewal, which is a RENEWAL of the new product at its price.
+- A resubscription from the Play Store after the subscription lapsed is a new token without `linkedPurchaseToken`. Google names the lapsed token in `outOfAppPurchaseContext.expiredPurchaseToken` until the purchase is acknowledged, and the purchase goes to that token's customer (https://developer.android.com/google/play/billing/lifecycle/subscriptions#resubscribe-after-expiration).
 - A voided purchase of the current period is CANCELLATION with reason CUSTOMER_SUPPORT and a negative price. Voided earlier periods are left alone (https://www.revenuecat.com/docs/subscription-guidance/refunds).
 - A license tester purchase is sandbox (https://www.revenuecat.com/docs/test-and-launch/sandbox/google-play-store).
 - Price increase consent sends PRICE_INCREASE_CONSENT_REQUIRED and then PRICE_INCREASE_CONSENT_APPROVED once each (https://www.revenuecat.com/docs/subscription-guidance/price-changes).
@@ -37,7 +39,7 @@ Later
 
 ## Tests that prove it
 - `apps/server/test/google.test.ts` (26 tests) covers the service-account token, `orders.batchGet`, receipt verification and acknowledgement, trials, testers, bad tokens (400, code 7103), outages (503, code 7101), consumables and non-consumables, and each notification kind: renewal, trial conversion, grace, hold, pause, cancel and restore, voided purchases, upgrades, unknown purchases, redelivery and OIDC checks.
-- `apps/server/test/lifecycle-events.test.ts` (Google part) covers upgrades posted by the device, deferred replacements, price increase consent, system cancellation during a price increase, and the voided-purchases scan with its retry.
+- `apps/server/test/lifecycle-events.test.ts` (Google part) covers upgrades posted by the device, deferred replacements (on the same token, and on a new token with two line items), Play Store resubscriptions after a lapse, price increase consent, system cancellation during a price increase, and the voided-purchases scan with its retry.
 - `apps/server/test/store-actions.test.ts` covers revoke, defer, cancel and refund against a mocked Google.
 - `apps/server/test/setup-endpoints.test.ts` covers credential checks and their error messages.
 

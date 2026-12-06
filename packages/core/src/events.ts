@@ -81,6 +81,10 @@ export function diffSubscription(prev: Subscription | null, next: Subscription, 
   const out: DerivedEvent[] = [];
   if (!prev) {
     out.push({ type: "INITIAL_PURCHASE" });
+    // A chain first seen with a switch already scheduled (a Google Play deferred replacement's new token, an App Store
+    // downgrade made before the chain reached us) announces it now, as it would have when scheduled.
+    const scheduled = next.autoRenewProductId ?? null;
+    if (scheduled && scheduled !== next.productIdentifier) out.push({ type: "PRODUCT_CHANGE", newProductId: scheduled });
     if (next.unsubscribeDetectedAt && !next.refundedAt) out.push({ type: "CANCELLATION", cancelReason: cancelReasonOf(next) });
     if (next.refundedAt) out.push({ type: "CANCELLATION", cancelReason: "CUSTOMER_SUPPORT", isRefund: true });
     out.push(...priceIncreaseEvents(null, next.priceIncreaseStatus));

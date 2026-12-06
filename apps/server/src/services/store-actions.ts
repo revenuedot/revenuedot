@@ -5,7 +5,7 @@ import { AppleApiClientError } from "../stores/apple/api.js";
 import { appleApiFor, readAppleSubscription } from "../stores/apple/index.js";
 import { GoogleApiError } from "../stores/google/api.js";
 import { googleClientFor } from "../stores/google/index.js";
-import { baseOrderId } from "../stores/google/map.js";
+import { baseOrderId, lineItemOf } from "../stores/google/map.js";
 import { applyVoided, syncSubscription } from "../stores/google/sync.js";
 import { RCError } from "../errors.js";
 import { GalaxyApiError } from "../stores/galaxy/api.js";
@@ -125,7 +125,8 @@ export async function extendSubscription(deps: Deps, sub: SubRow, p: { extendByD
     const { client } = googleClientFor(deps.stores, deps.fetch);
     let current;
     try { current = await client.getSubscriptionV2(app, sub.storeKey); } catch (e) { storeFailure(e, sub.store); }
-    const expiry = current.lineItems?.[0]?.expiryTime ? new Date(current.lineItems[0].expiryTime).getTime() : sub.expiresDate?.getTime() ?? now.getTime();
+    const item = lineItemOf(current);
+    const expiry = item?.expiryTime ? new Date(item.expiryTime).getTime() : sub.expiresDate?.getTime() ?? now.getTime();
     let seconds: number;
     if (p.expiryTimeMs !== undefined && p.expiryTimeMs !== null) {
       if (p.expiryTimeMs <= expiry) throw new StoreActionError("invalid", "The new expiry time must be later than the subscription's current expiry.");

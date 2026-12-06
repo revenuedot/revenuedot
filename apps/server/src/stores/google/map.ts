@@ -29,8 +29,25 @@ export const moneyToPrice = (m?: Money | null): Price | null =>
 export const isRenewalOrder = (orderId?: string | null) => !!orderId && /\.\.\d+$/.test(orderId);
 export const baseOrderId = (orderId: string) => orderId.replace(/\.\.\d+$/, "");
 
-/** The line item RevenueDot tracks for a subscription purchase (single-item subscriptions are the norm). */
-export const lineItemOf = (sub: SubscriptionPurchaseV2) => sub.lineItems?.[0];
+type LineItem = NonNullable<SubscriptionPurchaseV2["lineItems"]>[number];
+const expiryMs = (li: LineItem) => (li.expiryTime ? Date.parse(li.expiryTime) || 0 : 0);
+
+/**
+ * The line item RevenueDot tracks: the one the customer owns whose access ends last. A deferred replacement's new token
+ * also lists the item it switches to, which is not owned until the renewal (no latestSuccessfulOrderId, no expiry), and may
+ * list it first. Single-item subscriptions are the norm.
+ */
+export function lineItemOf(sub: SubscriptionPurchaseV2): LineItem | undefined {
+  const items = sub.lineItems ?? [];
+  if (items.length < 2) return items[0];
+  const owned = items.filter((li) => !!li.latestSuccessfulOrderId);
+  const pool = owned.length ? owned : items.filter((li) => !!li.expiryTime);
+  return (pool.length ? pool : items).reduce((best, li) => (expiryMs(li) > expiryMs(best) ? li : best));
+}
+
+/** Every order id Google reports for a purchase (any line item, and the deprecated purchase-level one). */
+export const orderIdsOf = (sub: SubscriptionPurchaseV2) =>
+  [...new Set([sub.latestOrderId, ...(sub.lineItems ?? []).map((li) => li.latestSuccessfulOrderId)].filter((x): x is string => !!x))];
 
 /** Order id of the period that is paid for now; during grace or hold the pending renewal is not counted. */
 export const currentOrderId = (sub: SubscriptionPurchaseV2, token: string) =>
@@ -138,8 +155,13 @@ export function mapSubscription(sub: SubscriptionPurchaseV2, token: string, ctx:
     : cancel?.systemInitiatedCancellation ? (priceIncreaseStatus === "pending" ? "PRICE_INCREASE" as const : "BILLING_ERROR" as const)
     : null;
   const recurring = moneyToPrice(li.autoRenewingPlan?.recurringPrice);
+  // A deferred replacement's new token carries the replaced item's paid period over; Google charges at the renewal.
+  const carriedOver = !!sub.linkedPurchaseToken && !!li.deferredItemReplacement?.productId && !isRenewalOrder(orderId);
   let price: Price | null = null;
-  if (periodType === "trial") {
+  if (carriedOver) {
+    const currency = recurring?.currency ?? posted?.currency;
+    price = currency ? { amount: 0, currency } : null;
+  } else if (periodType === "trial") {
     const currency = posted?.currency ?? recurring?.currency;
     price = currency ? { amount: 0, currency } : null;
   } else if (posted && posted.price !== null && posted.currency) price = { amount: posted.price, currency: posted.currency };

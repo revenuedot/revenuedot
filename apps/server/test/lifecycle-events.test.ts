@@ -61,6 +61,75 @@ describe("Google Play lifecycle events", () => {
     expect(change).toMatchObject({ product_id: "pro", new_product_id: "premium", price: 0 });
   });
 
+  // Google's DEFERRED replacement (https://codelabs.developers.google.com/codelabs/play-billing-subs-replacement): a new token
+  // linked to the old one at once, holding the item it replaces (owned, with the old expiry and deferredItemReplacement) and the
+  // item it is replaced with, which is not owned yet: no latestSuccessfulOrderId, no expiryTime
+  // (https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2). Nobody is charged until renewal.
+  it("a deferred replacement on a new token keeps access to the current product, records the switch once, and charges nothing until it renews", async () => {
+    const NEW_ORDER = "GPA.5000-0000-0000-00005";
+    const premiumItem = (owned: boolean) => ({
+      productId: "premium", ...(owned ? { expiryTime: "2026-11-01T12:00:00.000Z", latestSuccessfulOrderId: `${NEW_ORDER}..0` } : {}),
+      autoRenewingPlan: { autoRenewEnabled: true, recurringPrice: { currencyCode: "USD", units: "19", nanos: 990_000_000 } },
+      offerDetails: { basePlanId: "monthly", offerTags: [] }, itemReplacement: { productId: "pro", basePlanId: "monthly", replacementMode: "DEFERRED" },
+    });
+    const proItem = (pending: boolean) => ({
+      productId: "pro", expiryTime: MONTH_END.toISOString(), latestSuccessfulOrderId: NEW_ORDER,
+      autoRenewingPlan: { autoRenewEnabled: !pending ? false : true, recurringPrice: { currencyCode: "USD", units: "9", nanos: 990_000_000 } },
+      offerDetails: { basePlanId: "monthly", offerTags: [] }, ...(pending ? { deferredItemReplacement: { productId: "premium" } } : {}),
+    });
+    const deferred = (renewed: boolean) => ({
+      ...sub({ product: "premium", start: at(10), expiry: MONTH_END, order: NEW_ORDER, linked: "tok_pro_1", ack: true }),
+      lineItems: renewed ? [premiumItem(true), proItem(false)] : [premiumItem(false), proItem(true)],
+    });
+    e.h.setNow(at(10));
+    e.g.subs.set("tok_deferred", deferred(false));
+    e.g.subs.set("tok_pro_1", sub({ start: T0, expiry: MONTH_END, order: ORDER, state: "SUBSCRIPTION_STATE_EXPIRED", replaced: true, ack: true }));
+    expect(await (await note(4, "tok_deferred", "premium")).json()).toEqual({ status: "processed" });
+    await note(13);
+
+    let ci = CustomerInfoSchema.parse(await (await e.call("/v1/subscribers/user_a", { key: e.h.ids.androidKey })).json());
+    expect(ci.subscriber.entitlements.pro).toMatchObject({ product_identifier: "pro", expires_date: "2026-10-01T12:00:00Z" });
+    const changes = await e.events("PRODUCT_CHANGE");
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ product_id: "pro", new_product_id: "premium", app_user_id: "user_a", store: "PLAY_STORE" });
+    expect(await e.events("CANCELLATION")).toHaveLength(0);
+    // The period was paid on the old token: the switch books no revenue.
+    const revenue = async () => (await e.h.db.select().from(schema.transactions)).reduce((n, t) => n + (t.revenueUsd ?? 0), 0);
+    expect(await revenue()).toBeCloseTo(9.99, 2);
+
+    // At renewal the new product is owned and charged: only RENEWAL, at the new product's price.
+    e.h.setNow(new Date("2026-10-01T12:05:00Z"));
+    e.g.subs.set("tok_deferred", deferred(true));
+    await note(2, "tok_deferred", "premium");
+    const [renewal] = await e.events("RENEWAL");
+    expect(renewal).toMatchObject({ product_id: "premium", transaction_id: `${NEW_ORDER}..0`, price: 19.99 });
+    expect(await e.events("PRODUCT_CHANGE")).toHaveLength(1);
+    ci = CustomerInfoSchema.parse(await (await e.call("/v1/subscribers/user_a", { key: e.h.ids.androidKey })).json());
+    expect(ci.subscriber.entitlements.pro).toMatchObject({ product_identifier: "premium", expires_date: "2026-11-01T12:00:00Z" });
+    expect(await revenue()).toBeCloseTo(9.99 + 19.99, 2);
+  });
+
+  // A lapsed subscriber who resubscribes in the Play Store gets a new token with no linkedPurchaseToken; Google names the
+  // lapsed token only in outOfAppPurchaseContext (https://developer.android.com/google/play/billing/lifecycle/subscriptions#resubscribe-after-expiration).
+  it("a resubscription from the Play Store after expiry belongs to the customer of the lapsed token", async () => {
+    e.h.setNow(at(45));
+    e.g.subs.set("tok_pro_1", sub({ start: T0, expiry: MONTH_END, order: ORDER, state: "SUBSCRIPTION_STATE_EXPIRED", cancelTime: at(5), ack: true }));
+    await note(13);
+    e.g.subs.set("tok_resub", {
+      ...sub({ start: at(45), expiry: at(75), order: "GPA.6000-0000-0000-00006" }),
+      outOfAppPurchaseContext: { expiredPurchaseToken: "tok_pro_1", expiredExternalAccountIdentifiers: { obfuscatedExternalAccountId: "hashed-user-a" } },
+    });
+    expect(await (await note(4, "tok_resub")).json()).toEqual({ status: "processed" });
+    expect(e.g.acks("tok_resub")).toHaveLength(1);
+    const ci = CustomerInfoSchema.parse(await (await e.call("/v1/subscribers/user_a", { key: e.h.ids.androidKey })).json());
+    expect(ci.subscriber.entitlements.pro).toMatchObject({ product_identifier: "pro", expires_date: "2026-11-15T12:00:00Z" });
+    const [resub] = (await e.events()).filter((x) => x.transaction_id === "GPA.6000-0000-0000-00006");
+    expect(resub).toMatchObject({ type: "INITIAL_PURCHASE", app_user_id: "user_a", store: "PLAY_STORE", price: 9.99 });
+    // A context naming a token we do not know changes nothing.
+    e.g.subs.set("tok_stranger", { ...sub({ start: at(45), expiry: at(75), order: "GPA.7" }), outOfAppPurchaseContext: { expiredPurchaseToken: "tok_unknown" } });
+    expect(await (await note(4, "tok_stranger")).json()).toEqual({ status: "unknown_purchase" });
+  });
+
   it("price increase consent comes from priceChangeDetails: REQUIRED while OUTSTANDING, APPROVED when CONFIRMED, once each", async () => {
     e.h.setNow(at(5));
     e.g.subs.set("tok_pro_1", withPlan({ priceChangeDetails: { newPrice: { currencyCode: "USD", units: "12", nanos: 990000000 }, priceChangeMode: "PRICE_INCREASE", priceChangeState: "OUTSTANDING" } }));
