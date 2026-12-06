@@ -19,8 +19,8 @@ let keys: Keys;
 let p8: string;
 beforeAll(async () => { keys = await makeKeys(); p8 = await makeP8(); });
 
-function server(fetchImpl: typeof fetch) {
-  const app = createApp({ db: h.db, now: h.now, stores: defaultStores(), fetch: fetchImpl });
+function server(fetchImpl?: typeof fetch, extra: { kick?: () => void } = {}) {
+  const app = createApp({ db: h.db, now: h.now, stores: defaultStores(), fetch: fetchImpl, kick: extra.kick });
   return async (method: string, path: string, json?: unknown) => {
     const res = await app.fetch(new Request(`http://localhost${path}`, {
       method, headers: { Authorization: `Bearer ${h.ids.secretKey}`, ...(json !== undefined ? { "content-type": "application/json" } : {}) },
@@ -159,36 +159,80 @@ describe("store settings on Cloud", () => {
 });
 
 describe("webhook test event", () => {
-  it("queues a signed TEST event for that webhook only, ignoring its event filter, and it is delivered by the tick", async () => {
+  it("delivers a signed TEST event inline when outbound fetch is wired, returning settled status and latency immediately", async () => {
     h = await harness();
     const received: { url: string; body: string; headers: Headers }[] = [];
+    let kicked = 0;
     const listener = (async (url: string, init?: RequestInit) => {
       received.push({ url: String(url), body: String(init?.body), headers: new Headers(init?.headers) });
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
-    const call = server(fetch);
+    const call = server(listener, { kick: () => { kicked++; } });
     const a = await call("POST", `${P}/integrations/webhooks`, { name: "Mine", url: "https://hooks.example.com/a", event_types: ["renewal"], environment: "production", authorization_header: "Bearer abc" });
     expect(a.status).toBe(201);
     const secret = a.body.signing_secret;
     await call("POST", `${P}/integrations/webhooks`, { name: "Other", url: "https://hooks.example.com/b" });
     const t = await call("POST", `${P}/integrations/webhooks/${a.body.id}/test`);
     expect(t.status).toBe(201);
-    expect(t.body).toMatchObject({ object: "webhook_delivery", webhook_integration_id: a.body.id, event_type: "TEST", status: "pending", attempts: 0 });
-    await tick(h.db, h.now(), listener);
+    expect(t.body).toMatchObject({
+      object: "webhook_delivery", webhook_integration_id: a.body.id, event_type: "TEST",
+      status: "delivered", attempts: 1, next_attempt_at: null, response_status: 200, last_error: null,
+    });
+    expect(typeof t.body.response_ms).toBe("number");
+    expect(t.body.response_ms).toBeGreaterThanOrEqual(0);
+    // Settled immediately: no redundant kick needed, and a subsequent tick does not resend it.
+    expect(kicked).toBe(0);
     expect(received).toHaveLength(1);
     expect(received[0]!.url).toBe("https://hooks.example.com/a");
     expect(received[0]!.headers.get("authorization")).toBe("Bearer abc");
     expect(await verifySignature(secret, received[0]!.body, received[0]!.headers.get("X-RevenueCat-Webhook-Signature")!, 300, h.now())).toBe(true);
     const payload = JSON.parse(received[0]!.body);
     expect(payload).toMatchObject({ api_version: "1.0", event: { type: "TEST", environment: "PRODUCTION", id: t.body.event_id, product_id: "test_product" } });
+    await tick(h.db, h.now(), listener);
+    expect(received).toHaveLength(1);
     const log = await call("GET", `${P}/webhooks/${a.body.id}/deliveries`);
     expect(log.body.items[0]).toMatchObject({ id: t.body.id, status: "delivered", attempts: 1, response_status: 200, event_type: "TEST" });
     expect((await call("POST", `${P}/integrations/webhooks/wh_missing/test`)).status).toBe(404);
   });
 
+  it("returns HTTP failure and retry schedule immediately when the endpoint answers 500, and leaves pending with kick when another delivery is in flight", async () => {
+    h = await harness();
+    let kicked = 0;
+    const failing = (async () => new Response("boom", { status: 500 })) as typeof fetch;
+    const call = server(failing, { kick: () => { kicked++; } });
+    const a = await call("POST", `${P}/integrations/webhooks`, { name: "Flaky", url: "https://hooks.example.com/fail" });
+    const failed = await call("POST", `${P}/integrations/webhooks/${a.body.id}/test`);
+    expect(failed.status).toBe(201);
+    expect(failed.body).toMatchObject({ status: "pending", attempts: 1, response_status: 500, last_error: "HTTP 500" });
+    expect(failed.body.next_attempt_at).toBe(h.now().getTime() + 5 * 60_000);
+    expect(kicked).toBe(1);
+
+    // Another delivery currently holds the webhook's sending lease: the new test stays queued at 0 attempts and kicks the tick.
+    await h.db.update(schema.webhookDeliveries).set({ status: "sending", nextAttemptAt: new Date(h.now().getTime() + 60_000) })
+      .where(eq(schema.webhookDeliveries.id, failed.body.id));
+    const queued = await call("POST", `${P}/integrations/webhooks/${a.body.id}/test`);
+    expect(queued.status).toBe(201);
+    expect(queued.body).toMatchObject({ status: "pending", attempts: 0, response_status: null, response_ms: null, last_error: null });
+    expect(kicked).toBe(2);
+  });
+
+  it("queues as pending when neither fetch nor kick is wired, and the tick delivers it", async () => {
+    h = await harness();
+    const received: string[] = [];
+    const listener = (async (url: string) => { received.push(String(url)); return new Response("ok", { status: 200 }); }) as typeof fetch;
+    const call = server();
+    const a = await call("POST", `${P}/integrations/webhooks`, { name: "Offline", url: "https://hooks.example.com/offline" });
+    const t = await call("POST", `${P}/integrations/webhooks/${a.body.id}/test`);
+    expect(t.status).toBe(201);
+    expect(t.body).toMatchObject({ status: "pending", attempts: 0, response_status: null });
+    expect(received).toHaveLength(0);
+    await tick(h.db, h.now(), listener);
+    expect(received).toEqual(["https://hooks.example.com/offline"]);
+  });
+
   it("accepts all 21 RevenueCat event types in the filter", async () => {
     h = await harness();
-    const call = server(fetch);
+    const call = server();
     const r = await call("POST", `${P}/integrations/webhooks`, { name: "All", url: "https://hooks.example.com/a", event_types: ["test", "price_increase_consent_required", "experiment_enrollment", "initial_purchase"] });
     expect(r.status).toBe(201);
     expect(r.body.event_types).toEqual(["test", "price_increase_consent_required", "experiment_enrollment", "initial_purchase"]);

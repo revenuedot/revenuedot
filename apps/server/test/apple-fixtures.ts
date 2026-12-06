@@ -225,12 +225,12 @@ export interface AppleHarness {
 export const APP_ID = "app_ios";
 const KEY = "appl_testkey123";
 
-export async function appleHarness(o: { credentials?: Record<string, unknown>; fetch?: FetchFn; forwardUrl?: string; bundleId?: string | null } = {}): Promise<AppleHarness> {
+export async function appleHarness(o: { credentials?: Record<string, unknown>; fetch?: FetchFn; forwardUrl?: string; bundleId?: string | null; apiUrl?: string } = {}): Promise<AppleHarness> {
   const { db, close } = await openTestDb();
   let clock = new Date(T0);
   const now = () => clock;
   // Store keys are sealed the way the API stores them, so every path must open them (services/store-secrets.ts).
-  const app = createApp({ db, now, stores: { ...defaultStores(), app_store: createAppleStore({ fetch: o.fetch, now }) }, encryptionKey: TEST_ENCRYPTION_KEY });
+  const app = createApp({ db, now, stores: { ...defaultStores(), app_store: createAppleStore({ fetch: o.fetch, now }) }, encryptionKey: TEST_ENCRYPTION_KEY, apiUrl: o.apiUrl });
   await db.insert(schema.projects).values({ id: "proj1", name: "Scanner" });
   await db.insert(schema.apps).values({
     id: APP_ID, projectId: "proj1", name: "Scanner iOS", type: "app_store", bundleId: o.bundleId === undefined ? BUNDLE : o.bundleId, publicKey: KEY,

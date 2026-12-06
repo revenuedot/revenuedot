@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { connectPostgres, type DB } from "@revenuedot/db/worker";
 import { createApp } from "./app.js";
-import { API_PATH } from "./api-paths.js";
+import { maybeServeCloudDashboard } from "./security-headers.js";
 import { tick } from "./services/tick.js";
 import { runScheduledJobs } from "./services/scheduled.js";
 import { routeAssistantAgent } from "./assistant-agent.worker.js";
@@ -79,8 +79,8 @@ export default {
     const url = new URL(req.url);
     // api.revenuedot.app is all API; on the dashboard host (app.revenuedot.app, localhost) only the API paths are, the rest is
     // the dashboard. Any other host routed here (the pay host, custom domains for hosted pages) is served by the app.
-    const dashboardHost = url.hostname.startsWith("app.") || url.hostname === "localhost" || url.hostname === "127.0.0.1";
-    if (dashboardHost && !API_PATH.test(url.pathname)) return env.ASSETS.fetch(req);
+    const dashboard = await maybeServeCloudDashboard(req, env);
+    if (dashboard) return dashboard;
     // RevenueDot AI conversations: the session and ownership are checked here, then the Durable Object takes the socket.
     if (url.pathname.startsWith("/agents/")) {
       const conn = connectPostgres(env.HYPERDRIVE.connectionString);

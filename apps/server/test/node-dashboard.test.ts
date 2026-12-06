@@ -10,10 +10,19 @@ describe("self-host: the server's root address", () => {
   api.get("/v1/health", (c) => c.json({ ok: true }));
   const fetch = withDashboardRoot(api.fetch, "<!doctype html><div id=root></div>");
 
-  it("gives a browser the dashboard", async () => {
+  it("gives a browser the dashboard with strict CSP and security headers", async () => {
     const res = await fetch(new Request("http://localhost:8787/", { headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" } }));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toMatch(/^text\/html/);
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    expect(csp).not.toMatch(/script-src[^;]*'unsafe-eval'/);
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
     expect(await res.text()).toContain('<div id=root>');
   });
 

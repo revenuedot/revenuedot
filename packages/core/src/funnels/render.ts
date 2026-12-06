@@ -238,6 +238,9 @@ if(D.success&&D.success.status==="processing")setTimeout(function(){location.rel
 var rd=document.querySelector("[data-redeem]");if(rd&&D.success&&D.success.deep_link&&/iPhone|iPad|Android/.test(navigator.userAgent)){rd.addEventListener("click",function(e){e.preventDefault();location.href=D.success.deep_link;setTimeout(function(){location.href=rd.href},1500)})}
 })();`;
 
+/** Exact inline script emitted by renderFunnelPage so the dashboard CSP can hash it for the sandboxed preview iframe. */
+export const FUNNEL_PREVIEW_SCRIPT = SCRIPT;
+
 export function renderFunnelPage(input: RenderInput): string {
   const { funnel, look } = input;
   const nonce = input.nonce ? ` nonce="${esc(input.nonce)}"` : "";

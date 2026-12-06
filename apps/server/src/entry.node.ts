@@ -9,7 +9,9 @@ import { hostname } from "node:os";
 import { openDb } from "@revenuedot/db";
 import { sql as q } from "drizzle-orm";
 import { createApp } from "./app.js";
+import { API_PATH } from "./api-paths.js";
 import { withDashboardRoot } from "./node-dashboard.js";
+import { dashboardSecurityHeaders, withDashboardSecurityHeaders } from "./security-headers.js";
 import { defaultStores } from "./stores/index.js";
 
 import { tick } from "./services/tick.js";
@@ -125,12 +127,17 @@ const app = createApp({ db, now: () => new Date(), stores, kick: () => kick(), s
 // Self-host: one process serves the API and the built dashboard (single-page app with index.html fallback).
 const dist = process.env.DASHBOARD_DIST ?? new URL("../../dashboard/dist", import.meta.url).pathname;
 const html = existsSync(`${dist}/index.html`) ? readFileSync(`${dist}/index.html`, "utf8") : null;
+const dashHeaderOpts = { cloud: edition === "cloud", apiOrigin: process.env.REVENUEDOT_API_URL?.trim() || undefined };
 if (html) {
+  app.use("/*", async (c, next) => {
+    await next();
+    if (!API_PATH.test(c.req.path)) c.res = withDashboardSecurityHeaders(c.res, { ...dashHeaderOpts, requestUrl: c.req.url });
+  });
   app.use("/*", serveStatic({ root: relative(process.cwd(), dist) || ".", rewriteRequestPath: (p) => p }));
-  app.get("*", (c) => (/^\/(v1|v2|auth|rcbilling|share|sso|scim)\//.test(c.req.path) ? c.notFound() : c.html(html)));
+  app.get("*", (c) => (/^\/(v1|v2|auth|rcbilling|share|sso|scim)\//.test(c.req.path) ? c.notFound() : c.html(html, 200, dashboardSecurityHeaders({ ...dashHeaderOpts, requestUrl: c.req.url }))));
 }
 // A browser opening the server's address gets the dashboard; API clients still get the JSON at /.
-const appFetch: typeof app.fetch = html ? withDashboardRoot(app.fetch, html) : app.fetch;
+const appFetch: typeof app.fetch = html ? withDashboardRoot(app.fetch, html, dashHeaderOpts) : app.fetch;
 const port = Number(process.env.PORT ?? 8787);
 // REVENUEDOT_REQUEST_LOG=<file>: one JSON line per request (method, path, status, whether a route answered). The device
 // harnesses read it to check that each SDK call happened once, with the documented status. No bodies or headers.

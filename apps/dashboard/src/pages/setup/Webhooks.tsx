@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { Shell } from "../../components/Shell";
 import { DeliveryDrawer, DeliveryStatus } from "../../components/DeliveryDrawer";
 import { Icon } from "../../components/icons";
@@ -9,6 +9,7 @@ import {
 } from "../../components/ui";
 import { api, fmt, type List } from "../../lib/api";
 import { base, errMsg, useApps, useSetupHealth, useWebhooks, withStates, type Delivery, type Webhook } from "./data";
+import { deliveryPollInterval, isDuePending, testDeliveryToast, upsertDeliveryPage } from "./webhook-helpers";
 
 /**
  * Webhooks (/projects/:projectId/integrations/webhooks): list, the create/edit form (RevenueCat's fields: name, URL,
@@ -285,13 +286,15 @@ export function WebhookDetail() {
   const [sending, setSending] = useState(false);
   const [retrying, setRetrying] = useState<string | null>(null);
   const [openDelivery, setOpenDelivery] = useState<Delivery | null>(null);
+  const [fastPollUntil, setFastPollUntil] = useState(0);
   const deliveries = useInfiniteQuery({
     queryKey: ["deliveries", pid, webhookId, status],
     queryFn: ({ pageParam }) => api<List<Delivery>>(pageParam ?? `${base(pid)}/webhooks/${encodeURIComponent(webhookId)}/deliveries?limit=25${status === "all" ? "" : `&status=${status}`}`),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_page,
     enabled: !!hook.data,
-    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some((d) => d.status === "pending")) ? 3000 : 20_000),
+    staleTime: 0,
+    refetchInterval: (q) => deliveryPollInterval(q.state.data?.pages, fastPollUntil, Date.now()),
   });
   const rows = deliveries.data?.pages.flatMap((p) => p.items) ?? [];
   const crumbs = <><Link to={`/projects/${pid}/integrations`}>Integrations</Link> <span>/</span> <Link to={`/projects/${pid}/integrations/webhooks`}>Webhooks</Link> <span>/</span> <b>{hook.data?.name ?? "Webhook"}</b></>;
@@ -300,9 +303,14 @@ export function WebhookDetail() {
   const sendTest = async () => {
     setSending(true);
     try {
-      await api(`${base(pid)}/integrations/webhooks/${webhookId}/test`, { method: "POST" });
-      toast("Test event queued. It arrives within a few seconds.");
-      await qc.invalidateQueries({ queryKey: ["deliveries", pid, webhookId] });
+      const sent = await api<Delivery>(`${base(pid)}/integrations/webhooks/${webhookId}/test`, { method: "POST" });
+      toast(testDeliveryToast(sent));
+      qc.setQueryData<InfiniteData<List<Delivery>>>(["deliveries", pid, webhookId, status], (old) => upsertDeliveryPage(old, sent, status));
+      if (isDuePending(sent, Date.now())) setFastPollUntil(Date.now() + 20_000);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["deliveries", pid, webhookId] }),
+        qc.invalidateQueries({ queryKey: ["setup_health", pid] }),
+      ]);
     } catch (e) { toast(errMsg(e)); } finally { setSending(false); }
   };
   const retry = async (d: Delivery) => {
@@ -310,7 +318,11 @@ export function WebhookDetail() {
     try {
       await api(`${base(pid)}/webhooks/${webhookId}/deliveries/${d.id}/retry`, { method: "POST" });
       toast("Retry queued.");
-      await qc.invalidateQueries({ queryKey: ["deliveries", pid, webhookId] });
+      setFastPollUntil(Date.now() + 20_000);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["deliveries", pid, webhookId] }),
+        qc.invalidateQueries({ queryKey: ["setup_health", pid] }),
+      ]);
     } catch (e) { toast(errMsg(e)); } finally { setRetrying(null); }
   };
   const [toggling, setToggling] = useState(false);

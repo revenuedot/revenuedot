@@ -191,6 +191,26 @@ export class AppStoreServerApi {
     return this.get<{ requestIdentifier?: string; complete?: boolean; completeDate?: number; succeededCount?: number; failedCount?: number }>(
       env, `/inApps/v1/subscriptions/extend/mass/${encodeURIComponent(productId)}/${encodeURIComponent(requestIdentifier)}`);
   }
+
+  /**
+   * Request a Test Notification (`POST /inApps/v1/notifications/test`): asks Apple to send a V2 TEST notification
+   * to the Server Notifications URL configured in App Store Connect for `env`. Returns null on 404 when no URL is set.
+   */
+  requestTestNotification(env: AppleEnv) {
+    return this.send<{ testNotificationToken?: string }>(env, "POST", "/inApps/v1/notifications/test");
+  }
+
+  /**
+   * Get Test Notification Status (`GET /inApps/v1/notifications/test/{testNotificationToken}`): reports Apple's
+   * delivery result (`firstSendAttemptResult` such as "SUCCESS", plus `sendAttempts`). Returns null on 404.
+   */
+  getTestNotificationStatus(env: AppleEnv, testNotificationToken: string) {
+    return this.get<{
+      signedPayload?: string;
+      firstSendAttemptResult?: string;
+      sendAttempts?: { attemptDate?: number; sendAttemptResult?: string }[];
+    }>(env, `/inApps/v1/notifications/test/${encodeURIComponent(testNotificationToken)}`);
+  }
 }
 
 /** A 4xx other than 401/404 from Apple: the request was about a transaction Apple does not accept. */

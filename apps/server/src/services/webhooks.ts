@@ -128,6 +128,9 @@ export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetc
 /** How long a claimed delivery is held by the job that claimed it: longer than one attempt's 60-second timeout. */
 export const DELIVERY_LEASE_MS = 2 * 60_000;
 
+/** Timeout for a single inline test delivery attempt so POST .../test answers promptly. */
+export const INLINE_TEST_TIMEOUT_MS = 10_000;
+
 /** Webhooks sent to at once by one job run (deliveries to the same webhook stay one at a time). */
 const WEBHOOK_CONCURRENCY = 8;
 
@@ -196,6 +199,27 @@ export async function deliverDue(db: DB, fetchImpl: typeof fetch, now: Date, lim
     // (another run holds them), or the time is up.
     if (due.length < limit || !claimedAny || stop()) return sent;
   }
+}
+
+/**
+ * Attempts one queued delivery immediately under the same per-webhook lease `deliverDue` uses so a concurrent tick
+ * never sends it twice or breaks ordering. If another delivery to the same webhook is already in flight, leaves the
+ * row pending and returns it unchanged so the tick delivers it next.
+ */
+export async function deliverOneNow(
+  db: DB,
+  deliveryId: string,
+  fetchImpl: typeof fetch,
+  now: Date,
+  timeoutMs = INLINE_TEST_TIMEOUT_MS,
+): Promise<typeof webhookDeliveries.$inferSelect | null> {
+  const lease = new Date(Math.max(now.getTime(), Date.now()) + DELIVERY_LEASE_MS);
+  const [claimed] = await db.update(D).set({ status: "sending", nextAttemptAt: lease })
+    .where(and(eq(D.id, deliveryId), eq(D.status, "pending"), lte(D.nextAttemptAt, now), webhookIdle(now)))
+    .returning({ id: D.id });
+  if (claimed) await attempt(db, deliveryId, fetchImpl, now, timeoutMs);
+  const [updated] = await db.select().from(D).where(eq(D.id, deliveryId)).limit(1);
+  return updated ?? null;
 }
 
 /**

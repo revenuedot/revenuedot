@@ -9,8 +9,9 @@ import {
 import { api, fmt } from "../../lib/api";
 import {
   STORES, apiOrigin, base, errMsg, storeId, useApp, useProducts, usePublicKey, useStoreSettings,
-  type App, type CredentialsCheck, type Product, type ProgramPeriod, type StoreSettings,
+  type App, type AppleNotificationSettingsResult, type CredentialsCheck, type Product, type ProgramPeriod, type StoreSettings,
 } from "./data";
+import { formatAppleNotificationResult } from "./apple-notif-helpers";
 import { SdkSetup } from "./sdk";
 import { StripeConnectPanel } from "./StripeConnect";
 import { ImportProductsDialog } from "../catalog/ImportProducts";
@@ -32,11 +33,8 @@ import { TestStorePriceField } from "../catalog/parts";
  * key, the Android and React Native snippets. Test Store: nothing to configure, a test purchase.
  *
  * GAPS vs RevenueCat (later tiers; each shows as a note in its collapsed section):
- * - "Apply in App Store Connect" (setting the notification URL through Apple's API) and Apple's "request a test
- *   notification": the developer pastes the URL by hand.
  * - Refund request handling (answering Apple's consumption requests), Retention Messaging API and StoreKit
  *   subscription offer key (signing promotional offers) link to their own pages.
- * - A live check for the App Store Connect API key (product import uses it; errors show in the import dialog).
  * - "Download sample app" banner.
  */
 
@@ -462,6 +460,9 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
   const [ascCheck, setAscCheck] = useState<{ busy: boolean; result: CredentialsCheck | null; error: string | null }>({ busy: false, result: null, error: null });
   const [replacing, setReplacing] = useState<{ p8?: boolean; asc?: boolean; sa?: boolean; secret?: boolean; amazon?: boolean; stripeKey?: boolean; whsec?: boolean; paddleKey?: boolean; paddleSecret?: boolean; rokuKey?: boolean; galaxyKey?: boolean; galaxyIap?: boolean }>({});
   const [applying, setApplying] = useState<{ busy: boolean; done: string | null; error: string | null }>({ busy: false, done: null, error: null });
+  const [appleTestEnv, setAppleTestEnv] = useState<"sandbox" | "production">("sandbox");
+  const [appleNotif, setAppleNotif] = useState<{ busy: "apply" | "test" | null; tone: "ok" | "live" | "bad" | null; message: string | null }>({ busy: null, tone: null, message: null });
+  const [appleNotifWatch, setAppleNotifWatch] = useState<{ until: number; baseline: number | null } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const ascSeq = useRef(0);
   const set = (p: Partial<Draft>) => {
@@ -613,6 +614,7 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
   const key = pub.data?.key ?? "";
   const cr = s.credentials;
   const keyOk = cr.subscription_key.configured;
+  const ascOk = cr.app_store_connect_api_key.configured;
   const saOk = cr.play_service_account.configured;
   const amazonOk = !!cr.amazon_shared_secret?.configured;
   const stripeKey = cr.stripe_secret_key;
@@ -637,6 +639,42 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
       setApplying({ busy: false, done: `Paddle now sends notifications to this app (destination ${r.notification_setting_id}). The secret key is saved.`, error: null });
       await qc.invalidateQueries({ queryKey: ["store_settings", pid, app.id] });
     } catch (e) { setApplying({ busy: false, done: null, error: errMsg(e) }); }
+  };
+
+  // While waiting for Apple's asynchronous TEST webhook to land, refresh store_settings every 2 s until it arrives (or 30 s pass).
+  useEffect(() => {
+    if (!appleNotifWatch) return;
+    if (s.last_notification_at && (appleNotifWatch.baseline === null || s.last_notification_at > appleNotifWatch.baseline)) {
+      setAppleNotifWatch(null);
+      setAppleNotif((cur) => (cur.tone === "live" ? { busy: null, tone: "ok", message: "Apple test notification received and verified." } : cur));
+      return;
+    }
+    if (Date.now() >= appleNotifWatch.until) { setAppleNotifWatch(null); return; }
+    const timer = setInterval(() => {
+      if (Date.now() >= appleNotifWatch.until) { setAppleNotifWatch(null); return; }
+      void qc.invalidateQueries({ queryKey: ["store_settings", pid, app.id] });
+    }, 2_000);
+    return () => clearInterval(timer);
+  }, [appleNotifWatch, s.last_notification_at, qc, pid, app.id]);
+
+  const runAppleNotif = async (action: "apply" | "test") => {
+    setAppleNotif({ busy: action, tone: null, message: null });
+    const baseline = s.last_notification_at;
+    try {
+      const r = await api<AppleNotificationSettingsResult>(`${base(pid)}/apps/${app.id}/actions/apply_notification_settings`, {
+        method: "POST",
+        json: action === "apply" ? { action: "apply", environment: appleTestEnv, send_test: keyOk } : { action: "test", environment: appleTestEnv },
+      });
+      const fb = formatAppleNotificationResult(r);
+      setAppleNotif({ busy: null, tone: fb.tone, message: fb.message });
+      if (fb.pollForReceipt) setAppleNotifWatch({ until: Date.now() + 30_000, baseline });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["store_settings", pid, app.id] }),
+        qc.invalidateQueries({ queryKey: ["setup_health", pid] }),
+      ]);
+    } catch (e) {
+      setAppleNotif({ busy: null, tone: "bad", message: errMsg(e) });
+    }
   };
 
   return (
@@ -726,7 +764,7 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
 
       {apple && (
         <Section id="asc" title="App Store Connect API key" tag={<span className="tag muted">Optional</span>}>
-          <p className="section-sub">A separate key with the App Manager role. RevenueDot uses it to import your products from App Store Connect (Import products, above), to create products there and to change their prices. Create it in <a className="linkish" href="https://appstoreconnect.apple.com/access/integrations/api" target="_blank" rel="noreferrer">Users and Access → Integrations → App Store Connect API</a>.</p>
+          <p className="section-sub">A separate key with the App Manager role. RevenueDot uses it to import your products from App Store Connect (Import products, above), apply Server Notifications V2 URLs in one click, create products there and change their prices. Create it in <a className="linkish" href="https://appstoreconnect.apple.com/access/integrations/api" target="_blank" rel="noreferrer">Users and Access → Integrations → App Store Connect API</a>.</p>
           {cr.app_store_connect_api_key.configured && !replacing.asc && !d.ascP8
             ? <Saved onReplace={() => setReplacing({ ...replacing, asc: true })} replaceLabel="Replace key">Key <span className="mono">{cr.app_store_connect_api_key.key_id ?? ""}</span> is saved.</Saved>
             : (
@@ -780,11 +818,35 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
             <CopyField value={s.notification_url} label="notification URL" />
           </Field>
           <NotificationStatus s={s} store="Apple" />
-          <ol className="steps">
-            <li>In App Store Connect, open your app → <b>App Information</b> → <b>App Store Server Notifications</b>.</li>
-            <li>Paste the URL above as both the <b>Production Server URL</b> and the <b>Sandbox Server URL</b>, and choose <b>Version 2</b>.</li>
-            <li>Make a sandbox purchase. The status above turns green when the first notification arrives.</li>
-          </ol>
+          <div className="hrow">
+            <button type="button" className="btn btn-dark" disabled={!!appleNotif.busy || !ascOk || !d.storeId.trim()} onClick={() => void runAppleNotif("apply")}>
+              <Icon name="send" />{appleNotif.busy === "apply" ? "Applying…" : s.apple?.notifications_applied_at ? "Apply in App Store Connect again" : "Apply in App Store Connect"}
+            </button>
+            <button type="button" className="btn btn-line" disabled={!!appleNotif.busy || !keyOk} onClick={() => void runAppleNotif("test")}>
+              <Icon name="refresh" />{appleNotif.busy === "test" ? "Sending…" : "Send test notification"}
+            </button>
+            <select className="select" style={{ width: "auto" }} aria-label="Apple test notification environment" disabled={!!appleNotif.busy} value={appleTestEnv} onChange={(e) => setAppleTestEnv(e.target.value as "sandbox" | "production")}>
+              <option value="sandbox">Sandbox</option>
+              <option value="production">Production</option>
+            </select>
+          </div>
+          {(!ascOk || !keyOk) && (
+            <p className="subtle">
+              {!ascOk && !keyOk
+                ? "Save the App Store Connect API key above to apply automatically, and the In-App Purchase key to send a test notification."
+                : !ascOk
+                  ? "Save the App Store Connect API key above to apply automatically."
+                  : "Save the In-App Purchase key above to send a test notification."}
+            </p>
+          )}
+          {appleNotif.message && appleNotif.tone && <StatusLine tone={appleNotif.tone}>{appleNotif.message}</StatusLine>}
+          <Disclosure title="Or set it up in App Store Connect yourself" sub={s.apple?.notifications_applied_at ? `Applied ${fmt.ago(s.apple.notifications_applied_at)}` : "Production and Sandbox Version 2 URLs"}>
+            <ol className="steps">
+              <li>In App Store Connect, open your app → <b>App Information</b> → <b>App Store Server Notifications</b>.</li>
+              <li>Paste the URL above as both the <b>Production Server URL</b> and the <b>Sandbox Server URL</b>, and choose <b>Version 2</b>.</li>
+              <li>Click <b>Send test notification</b> above or make a sandbox purchase. The status above turns green when the first notification arrives.</li>
+            </ol>
+          </Disclosure>
           <ForwardField d={d} set={set} errors={errors} s={s} store="Apple" />
           <TrackNew d={d} set={set} store="Apple" />
         </Section>
