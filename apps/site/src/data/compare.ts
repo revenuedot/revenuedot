@@ -149,7 +149,7 @@ const LEVELS = [5_000, 10_000, 50_000, 250_000, 1_000_000];
 const rcBill = (m: number) => (m >= 2_500 ? m * 0.01 : 0); // 1% of ALL tracked revenue once at $2,500 (pricing FAQ, staff reply)
 const adaptyBill = (m: number) => (m > 5_000 ? m * 0.01 : 0); // 1% of all revenue once past $5K (pricing FAQ)
 const qonversionBill = (m: number) => (m > 7_000 ? m * 0.008 : 0); // 0.8% of ALL tracked revenue once past $7K (pricing FAQ)
-const apphudPro = (m: number) => Math.max(49, m * 0.0099); // Pro: 0.99% of all tracked revenue, at least $49 a month (pricing page, November 2026)
+const apphudPro = (m: number) => Math.max(49, m * 0.0099); // Pro: 0.99% of all tracked revenue, at least $49 a month (pricing page, December 2026)
 
 type Col = { head: string; cell: (m: number) => string };
 const COL_RC: Col = { head: "RevenueCat", cell: (m) => usd(rcBill(m)) };
@@ -791,7 +791,7 @@ const VS_SUPERWALL: ComparePage = {
   columns: ["RevenueDot", "Superwall"],
   title: "RevenueDot vs Superwall: a purchase backend with paywalls vs a paywall platform",
   metaTitle: "RevenueDot vs Superwall: Price, Paywalls, Open Source",
-  metaDescription: "RevenueDot vs Superwall compared: free infrastructure vs paywall fees, stores, paywall editor and A/B tests. Sourced and checked November 2026.",
+  metaDescription: "RevenueDot vs Superwall compared: free infrastructure vs paywall fees, stores, paywall editor and A/B tests. Sourced and checked December 2026.",
   card: "Superwall bills 1% on paywall revenue with no cap. RevenueDot Pro is open source, free until $10K a month, and capped at $999.",
   answer:
     "Superwall is a paywall platform whose subscription infrastructure is free, and it bills 1% on all revenue that flows through its paywalls once that passes $10K a month, with no cap (plus $49/month on Startup or $199/month on Scale). RevenueDot Pro is live now: an open-source backend with paywalls, experiments, 43 charts and webhooks included, free until $10K a month, then 0.5% above $10K, capped at $999 a month. Choose Superwall if you only want free entitlements without its paywalls, or want its paywall builder and App-to-Web checkout. Choose RevenueDot to keep the RevenueCat SDK, run paywalls and backend in one open-source stack, and cap your bill at $999 a month.",
@@ -977,7 +977,7 @@ const VS_APPHUD: ComparePage = {
   columns: ["RevenueDot", "Apphud"],
   title: "RevenueDot vs Apphud: open source and free until $10K a month vs plan-based hosted pricing",
   metaTitle: "RevenueDot vs Apphud: Price, Features, Open Source",
-  metaDescription: "RevenueDot vs Apphud compared: Free, Pro and Expert plans against RevenueDot's cap, stores, web funnels and webhooks. Checked November 2026.",
+  metaDescription: "RevenueDot vs Apphud compared: Free, Pro and Expert plans against RevenueDot's cap, stores, web funnels and webhooks. Checked December 2026.",
   card: "A percentage of all revenue with a monthly minimum, or open source with a cap at $999.",
   answer:
     "Apphud charges by plan: Free up to $10K of tracked revenue, then Pro at 0.99% of all tracked revenue with a $49 minimum, or Expert at 1.19% with a $59 minimum. RevenueDot Cloud is free until your app makes $10K a month, then Pro charges 0.5% above that, capped at $999. Apphud suits small apps that want web funnels and a free start up to $10K. RevenueDot suits teams that want open source, a bill capped at $999 a month and the RevenueCat SDK.",

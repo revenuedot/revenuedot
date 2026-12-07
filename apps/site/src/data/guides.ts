@@ -391,14 +391,14 @@ const IOS_ONLY: Guide = {
 };
 
 // ---- 4. Cheaper RevenueCat alternatives: the fee question, answered with a table ---------------------------------------
-// Every vendor price comes from the sourced rules in compare.ts (prices checked November 2026). Vendors without a public price are left out.
+// Every vendor price comes from the sourced rules in compare.ts (prices checked December 2026). Vendors without a public price are left out.
 const feeSources = CHEAPER_FEES.sources.map((s) => `[${s.label}](${s.url})`).join(", ");
 const CHEAPER: Guide = {
   path: "/cheaper-revenuecat-alternatives",
   parents: [{ name: "RevenueCat alternatives", path: "/revenuecat-alternatives" }],
   name: "Cheaper RevenueCat alternatives",
   card: "RevenueCat, Adapty, Qonversion, Superwall, Apphud and RevenueDot priced at $10K, $100K and $1M a month, with sources.",
-  label: "Alternatives · checked November 2026",
+  label: "Alternatives · checked December 2026",
   title: "Cheaper RevenueCat alternatives, priced at $10K, $100K and $1M a month",
   metaTitle: "Cheaper RevenueCat Alternatives: Fees Compared (2026)",
   metaDescription:
@@ -406,7 +406,7 @@ const CHEAPER: Guide = {
   answer:
     "RevenueDot Cloud is the cheapest hosted RevenueCat alternative at large sizes: free until your app makes $10,000 a month, then 0.5% of the revenue above $10,000, never more than $999 a month. At $10,000 a month RevenueDot Cloud, Superwall and Apphud all cost $0; at $100,000 RevenueDot Cloud costs $450 against $800 for Qonversion and $1,000 for RevenueCat; at $1,000,000 it costs $999 against $8,000 for Qonversion and $10,000 for RevenueCat. Superwall can be $0 at any size if no purchases go through its paywalls.",
   secondary: { href: "/tools/revenuecat-fee-calculator", label: "Calculate your own bill" },
-  note: "Prices come from each vendor's public pricing page, checked November 2026, and the sources are linked under the table.",
+  note: "Prices come from each vendor's public pricing page, checked December 2026, and the sources are linked under the table.",
   points: [
     { title: "RevenueCat: 1% of everything from $2,500", text: "Free below $2,500 a month, then 1% of all tracked revenue with no ceiling: $1,000 at $100,000 and $10,000 at $1,000,000." },
     { title: "RevenueDot Cloud: $0 to $10K, then 0.5%, capped at $999", text: "The only hosted plan here with a ceiling. Above $10,000 a month, 0.5% of the revenue past $10,000, never more than $999." },
@@ -444,7 +444,7 @@ const CHEAPER: Guide = {
         "**Adapty:** free while you earn under $5,000 a month, then 1% of that month's revenue, counted before store fees, per its [pricing page](https://adapty.io/pricing/). Add-ons such as Refund Saver (0.2% of revenue) and Ads Manager (3.5% of ad spend) cost extra.",
         "**Qonversion:** free up to $7,000 a month, then 0.8% of all tracked revenue with no ceiling, per its [pricing page](https://qonversion.io/pricing). Every feature is in the one plan.",
         "**Superwall:** subscription infrastructure is free at any scale. Paywalls are free up to $10,000 a month of paywall-attributed revenue, then 1% of that revenue; Startup adds $49 a month and Scale $199, per its [pricing page](https://superwall.com/pricing) and [pricing FAQ](https://superwall.com/docs/support/faq/2801653905-how-does-superwalls-pricing-work).",
-        "**Apphud:** free up to $10,000 of monthly tracked revenue; Pro is 0.99% of all tracked revenue with a $49 monthly minimum, Expert is 1.19% with a $59 minimum, and Enterprise for apps over $100,000 a month is quoted, per its [pricing page](https://apphud.com/pricing) (checked November 2026).",
+        "**Apphud:** free up to $10,000 of monthly tracked revenue; Pro is 0.99% of all tracked revenue with a $49 monthly minimum, Expert is 1.19% with a $59 minimum, and Enterprise for apps over $100,000 a month is quoted, per its [pricing page](https://apphud.com/pricing) (checked December 2026).",
         "**RevenueDot:** Pro is free until your apps make $10,000 a month, then 0.5% of the revenue above $10,000, capped at $999 a month, per [RevenueDot pricing](/pricing). The server is open source under AGPL-3.0.",
       ],
     },

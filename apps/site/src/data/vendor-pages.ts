@@ -7,7 +7,7 @@ import type { Block, Source } from "./types";
 import type { Faq } from "../site";
 import { cloudBill, usd } from "../lib/pricing.ts";
 
-export const CHECKED = "November 2026";
+export const CHECKED = "December 2026";
 export const CHECKED_DAY = "2026-11-22";
 
 const src = (label: string, url: string): Source => ({ label, url });
@@ -102,7 +102,7 @@ const ADAPTY_ALT: VendorPage = {
   label: "Adapty alternative",
   title: "The open-source Adapty alternative that is free until $10K a month",
   metaTitle: "Adapty Alternative: Open Source, Free to $10K",
-  metaDescription: "An open-source Adapty alternative: $0 until $10K a month, then 0.5%, capped at $999. Fees at $10K, $100K and $1M and 11 features, checked November 2026.",
+  metaDescription: "An open-source Adapty alternative: $0 until $10K a month, then 0.5%, capped at $999. Fees at $10K, $100K and $1M and 11 features, checked December 2026.",
   card: "Adapty charges 1% of all revenue past $5K. RevenueDot is open source, $0 to $10K a month, capped at $999.",
   answer:
     "RevenueDot is an open-source Adapty alternative. Adapty charges **1% of all monthly revenue once you pass $5,000**: $1,000 at $100,000 a month. RevenueDot Pro costs $0 until your apps make $10,000 a month, then 0.5% of revenue above that, never more than $999: $450 at $100,000. Adapty is stronger on onboarding flows and holds SOC 2 Type II.",
@@ -172,7 +172,7 @@ const SUPERWALL_ALT: VendorPage = {
   label: "Superwall alternative",
   title: "The open-source Superwall alternative with paywalls included",
   metaTitle: "Superwall Alternative: Open Source, Capped at $999",
-  metaDescription: "An open-source Superwall alternative with paywalls and a purchase backend: $0 until $10K a month, capped at $999. Fees and features, checked November 2026.",
+  metaDescription: "An open-source Superwall alternative with paywalls and a purchase backend: $0 until $10K a month, capped at $999. Fees and features, checked December 2026.",
   card: "Superwall bills 1% of paywall revenue past $10K. RevenueDot includes paywalls and caps the bill at $999.",
   answer:
     "RevenueDot is an open-source Superwall alternative with paywalls, experiments and the purchase backend in one product. Superwall's infrastructure is free, and its paywalls cost **1% of paywall-attributed revenue past $10,000 a month**: up to $1,000 at $100,000. RevenueDot Pro costs $0 until your apps make $10,000 a month, then 0.5% above that, never more than $999. Superwall's paywall tools are deeper.",
@@ -246,7 +246,7 @@ const QONVERSION_ALT: VendorPage = {
   label: "Qonversion alternative",
   title: "The open-source Qonversion alternative capped at $999 a month",
   metaTitle: "Qonversion Alternative: Open Source, Capped at $999",
-  metaDescription: "An open-source Qonversion alternative: $0 until $10K a month, then 0.5%, never more than $999. Fees at $10K, $100K and $1M, checked November 2026.",
+  metaDescription: "An open-source Qonversion alternative: $0 until $10K a month, then 0.5%, never more than $999. Fees at $10K, $100K and $1M, checked December 2026.",
   card: "Qonversion charges 0.8% of all revenue past $7K. RevenueDot is open source and caps the bill at $999.",
   answer:
     "RevenueDot is an open-source Qonversion alternative. Qonversion charges **0.8% of all tracked revenue once you pass $7,000 a month**, with no ceiling: $800 at $100,000 and $8,000 at $1,000,000. RevenueDot Pro costs $0 until your apps make $10,000 a month, then 0.5% above that, never more than $999. Qonversion has more years in production and 24/7 support on its standard plan.",
@@ -315,7 +315,7 @@ const APPHUD_ALT: VendorPage = {
   label: "Apphud alternative",
   title: "The open-source Apphud alternative with every feature on one plan",
   metaTitle: "Apphud Alternative: Open Source, Every Feature",
-  metaDescription: "An open-source Apphud alternative with webhooks on every plan: $0 until $10K a month, then 0.5%, capped at $999. Fees and features, checked November 2026.",
+  metaDescription: "An open-source Apphud alternative with webhooks on every plan: $0 until $10K a month, then 0.5%, capped at $999. Fees and features, checked December 2026.",
   card: "Apphud Pro is 0.99% of all revenue with a $49 minimum. RevenueDot has one plan and caps the bill at $999.",
   answer:
     "RevenueDot is an open-source Apphud alternative. Apphud is free up to $10,000 a month, then Pro costs **0.99% of all tracked revenue, at least $49 a month**: $990 at $100,000. Server-to-server webhooks need its Expert plan at 1.19%. RevenueDot Pro costs $0 until your apps make $10,000 a month, then 0.5% above that, never more than $999, with every feature included.",
@@ -388,7 +388,7 @@ const ADAPTY_PRICING: VendorPage = {
   label: `Adapty pricing · checked ${CHECKED}`,
   title: "Adapty pricing in 2026, explained",
   metaTitle: "Adapty Pricing 2026: Plans, Add-ons, Calculator",
-  metaDescription: "Adapty pricing in 2026: free under $5K a month, then 1% of all revenue, plus add-ons. Bills at $10K, $100K and $1M, and a calculator. Checked November 2026.",
+  metaDescription: "Adapty pricing in 2026: free under $5K a month, then 1% of all revenue, plus add-ons. Bills at $10K, $100K and $1M, and a calculator. Checked December 2026.",
   card: "Free under $5K a month, then 1% of all revenue, plus add-ons. Worked bills and a calculator.",
   answer:
     "Adapty is free while you earn under $5,000 a month. After that it charges **1% of each month's full tracked revenue**, counted before store fees: $100 at $10,000, $1,000 at $100,000 and $10,000 at $1,000,000. Add-ons such as Refund Saver (0.2%) cost extra, and Enterprise is custom. RevenueDot Pro costs $0, $450 and $999 at the same levels.",
@@ -469,7 +469,7 @@ const SUPERWALL_PRICING: VendorPage = {
   label: `Superwall pricing · checked ${CHECKED}`,
   title: "Superwall pricing in 2026, explained",
   metaTitle: "Superwall Pricing 2026: Indie, Startup, Scale",
-  metaDescription: "Superwall pricing in 2026: Indie $0, Startup $49, Scale $199, each plus 1% of paywall revenue. Bills at $10K, $100K and $1M, and a calculator. Checked Nov 2026.",
+  metaDescription: "Superwall pricing in 2026: Indie $0, Startup $49, Scale $199, each plus 1% of paywall revenue. Bills at $10K, $100K and $1M, and a calculator. Checked Dec 2026.",
   card: "Indie $0, Startup $49, Scale $199, each plus 1% of paywall revenue. Worked bills and a calculator.",
   answer:
     "Superwall's subscription infrastructure is free at any scale, and its paywalls are billed **1% of the revenue that converts through a Superwall paywall**. Indie costs $0 up to $10,000 of paywall revenue a month, Startup $49 a month plus 1%, and Scale $199 plus 1%. If all your revenue goes through its paywalls, Indie costs $1,000 at $100,000. RevenueDot Pro costs $450 there.",
