@@ -191,7 +191,7 @@ export const PAYWALL_TEMPLATES: GalleryTemplate[] = [
       const accentDark = t.accentDark ?? t.accent;
       const step = (n: number) => k.text(`STEP ${n} OF 2`, { size: 12, weight: "semibold", align: "leading", color: t.muted, colorDark: t.mutedDark });
       const page = (name: string, children: Json[]) => b.stack(children, {
-        name, spacing: 14, padding: pad(22, 20), align: "leading", distribution: "start", size: sz(FILL, fixed(370)), bg: t.card, bgDark: t.cardDark, shape: rounded(20),
+        name, spacing: 14, padding: pad(22, 20), align: "leading", distribution: "start", size: sz(FILL, fixed(410)), bg: t.card, bgDark: t.cardDark, shape: rounded(20),
       });
       const welcome = page("Step 1", [
         step(1), k.heroIcon("sparkles", 56), k.title(`Welcome to ${k.app}`, 26, "leading"),
@@ -200,7 +200,7 @@ export const PAYWALL_TEMPLATES: GalleryTemplate[] = [
       ]);
       const tl = (reminder: boolean) => b.timeline([
         { icon: "unlock", title: "Today", description: `Full access to ${k.app}, free.` },
-        ...(reminder ? [{ icon: "bell", title: "2 days before it ends", description: "We remind you that your trial is ending." }] : []),
+        ...(reminder ? [{ icon: "bell", title: "Before your trial ends", description: "We send you a reminder." }] : []),
         { icon: "star", title: "After {{ product.offer_period_with_unit }}", description: "You pay {{ product.price_per_period }}. Cancel anytime before." },
       ], { baseUrl: k.icons, color: t.fg, colorDark: t.fgDark, muted: t.muted, mutedDark: t.mutedDark, accent: t.accent, accentDark: t.accentDark, iconColor: t.onAccent, iconColorDark: t.onAccentDark, line: t.line, lineDark: t.lineDark });
       const control = b.stack([
@@ -212,7 +212,7 @@ export const PAYWALL_TEMPLATES: GalleryTemplate[] = [
         { id: "reminder_on", name: "Reminder", content: [tl(true), b.tabControl()] },
         control, { spacing: 16 },
       );
-      const trial = page("Step 2", [step(2), k.title("How your free trial works", 24, "leading"), reminder]);
+      const trial = page("Step 2", [step(2), k.title("How your trial works", 24, "leading"), reminder]);
       const steps = b.carousel([welcome, trial], { peek: 0, spacing: 12, dot: t.line, dotDark: "#3a3a3a", dotActive: t.accent, dotActiveDark: accentDark });
       return k.done(k.main([k.topBar(), steps, k.plansList(2)], { spacing: 16 }), k.footer());
     },

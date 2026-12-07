@@ -52,7 +52,7 @@ Ours, in `DESIGN.md`'s look:
 | Id | Name | Screens | Method | Packages | Tiers | Built from |
 |---|---|---|---|---|---|---|
 | `trial_timeline` | Trial timeline | 1 | in-app | 2 | 1 | "How your free trial works" timeline: +23% trial starts (Blinkist) |
-| `trial_reminder` | Trial reminder | 2 | in-app | 2 | 1 | Two onboarding steps in a carousel (benefits, then "How your free trial works" with Today, a reminder 2 days before the end, and the charge day). A toggle (`tabs` with a `toggle` control: off is the first tab, on the second) shows or hides the reminder step; it never changes the plan or price, since Apple rejects free-trial switches under 3.1.2. Blinkist: +23% trial starts, reminder opt-in 6% → 74%. The app schedules the reminder itself. Ink accent, inverted in dark mode |
+| `trial_reminder` | Trial reminder | 2 | in-app | 2 | 1 | Two onboarding steps in a carousel (benefits, then "How your trial works" with Today, "Before your trial ends" with a reminder, and the charge day). A toggle (`tabs` with a `toggle` control: off is the first tab, on the second) shows or hides the reminder step; it never changes the plan or price, since Apple rejects free-trial switches under 3.1.2. Blinkist: +23% trial starts, reminder opt-in 6% → 74%. The app schedules the reminder itself. Ink accent, inverted in dark mode |
 | `annual_two_plan` | Annual first | 1 | in-app | 2 | 1 | Annual pre-selected with a savings badge: yearly share 37% → 63% |
 | `feature_hero` | Feature hero | 1 | in-app | 2 | 1 | Hero image, 3–5 benefits with icons |
 | `comparison` | Free vs Pro | 1 | in-app | 2 | 1 | A two-column comparison table (kept short: a long chart loses to a simple paywall) |

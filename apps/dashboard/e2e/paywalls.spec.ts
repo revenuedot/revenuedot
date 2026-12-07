@@ -281,14 +281,17 @@ test("paywalls: the trial reminder template's two steps and reminder switch work
   await expect(page.getByRole("button", { name: "No problems" })).toBeVisible();
   // Step 2: the timeline with the reminder, which the switch turns off and on again.
   await phone.getByRole("button", { name: "Page 2" }).click();
-  await expect(phone).toContainText("2 days before it ends");
+  await expect(phone).toContainText("Before your trial ends");
   const toggle = phone.locator('[data-pw-type="tab_control_toggle"]');
   await expect(toggle).toHaveCount(1);
+  // The switch fits inside the fixed-height step page: it ends above the page dots.
+  const [tb, dot] = [await toggle.boundingBox(), await phone.getByRole("button", { name: "Page 2" }).boundingBox()];
+  expect(tb!.y + tb!.height).toBeLessThan(dot!.y);
   await toggle.click();
-  await expect(phone).not.toContainText("2 days before it ends");
+  await expect(phone).not.toContainText("Before your trial ends");
   await expect(phone).toContainText("Remind me before my trial ends");
   await phone.locator('[data-pw-type="tab_control_toggle"]').click();
-  await expect(phone).toContainText("2 days before it ends");
+  await expect(phone).toContainText("Before your trial ends");
   // Dark mode inverts the ink button.
   await page.getByRole("group", { name: "Appearance" }).getByRole("button", { name: "Dark" }).click();
   const cta = phone.locator('[data-pw-type="purchase_button"] [data-pw-type="stack"]').first();

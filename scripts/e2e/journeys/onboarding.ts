@@ -204,7 +204,7 @@ const journey: Journey = {
 
       c.begin("paywall from the gallery, published");
       const templates = await v2("GET", "/paywall_templates");
-      c.check("gallery lists ten templates", templates.items?.length >= 10, templates.items?.length);
+      c.check("gallery lists eleven templates", templates.items?.length >= 11, templates.items?.length);
       const pw = await v2("POST", "/paywalls", { offering_id: off.id, template_id: "annual_two_plan", template_options: { app_name: "Sleep Coach", terms_url: "https://example.com/terms", privacy_url: "https://example.com/privacy" } });
       const pub = await call("POST", `${P}/paywalls/${pw.id}/actions/publish`);
       c.check("paywall published", pub.status === 200, pub);

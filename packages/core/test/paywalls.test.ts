@@ -59,7 +59,7 @@ describe("template gallery", () => {
     expect(car.pages).toHaveLength(2);
     const pageTexts = (p: Json) => { const t: string[] = []; forEachComponent(p, (c) => { if (c.type === "text") t.push(textOf(c)!); }); return t; };
     expect(pageTexts(car.pages[0])).toEqual(expect.arrayContaining(["STEP 1 OF 2", "Welcome to Focus"]));
-    expect(pageTexts(car.pages[1])).toEqual(expect.arrayContaining(["STEP 2 OF 2", "How your free trial works", "Remind me before my trial ends"]));
+    expect(pageTexts(car.pages[1])).toEqual(expect.arrayContaining(["STEP 2 OF 2", "How your trial works", "Remind me before my trial ends"]));
     // The toggle: off is the first tab, on the second (the SDK's rule), and the reminder is on by default.
     const tabs = all.find((c) => c.type === "tabs")!;
     expect(tabs.control.type).toBe("toggle");
@@ -67,7 +67,7 @@ describe("template gallery", () => {
     expect(tabs.default_tab_id).toBe("reminder_on");
     const timelineOf = (tab: Json) => { let tl: Json | null = null; forEachComponent(tab.stack, (c) => { if (c.type === "timeline") tl = c; }); return tl!; };
     const titles = (tab: Json) => timelineOf(tab).items.map((it: Json) => textOf(it.title));
-    expect(titles(tabs.tabs[1])).toEqual(["Today", "2 days before it ends", "After {{ product.offer_period_with_unit }}"]);
+    expect(titles(tabs.tabs[1])).toEqual(["Today", "Before your trial ends", "After {{ product.offer_period_with_unit }}"]);
     expect(titles(tabs.tabs[0])).toEqual(["Today", "After {{ product.offer_period_with_unit }}"]);
     for (const tab of tabs.tabs) {
       const inTab: string[] = [];

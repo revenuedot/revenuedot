@@ -91,7 +91,7 @@ export function PaywallsPage() {
   const rows = (pws.data ?? []).slice().sort((a, b) => b.created_at - a.created_at);
   const canAi = !!ai.data?.available;
   const starts = [
-    { key: "template", icon: "layers", title: "Use a template", text: "Ten layouts built on 2026 conversion research. Pick one, then make it yours.", action: <Link className="btn btn-dark" to={`/projects/${pid}/paywalls/templates`}>Select template</Link> },
+    { key: "template", icon: "layers", title: "Use a template", text: "Eleven layouts built on 2026 conversion research. Pick one, then make it yours.", action: <Link className="btn btn-dark" to={`/projects/${pid}/paywalls/templates`}>Select template</Link> },
     { key: "scratch", icon: "plus", title: "Start from scratch", text: "A headline, your offering's packages and a purchase button, ready to build on.", action: <button type="button" className="btn btn-line" onClick={() => setScratch(true)}>Create paywall</button> },
     ...(canAi ? [{ key: "ai", icon: "spark", title: "Generate with AI", text: "Describe your app and the offer; get a paywall you can edit.", action: <button type="button" className="btn btn-line" onClick={() => setAi(true)}>Generate paywall</button> }] : []),
   ];

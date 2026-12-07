@@ -79,7 +79,7 @@ describe("gallery templates", () => {
     expect(tabs.default_tab_id).toBe("reminder_on");
     expect(all.filter((c) => c.type === "tab_control_toggle")).toHaveLength(1);
     expect(all.filter((c) => c.type === "package").map((p) => [p.package_id, p.is_selected_by_default])).toEqual([["$rc_annual", true], ["$rc_monthly", false]]);
-    expect(Object.values(off.paywall_components.components_localizations.en_US)).toEqual(expect.arrayContaining(["Welcome to Scanner", "How your free trial works", "Remind me before my trial ends", "2 days before it ends"]));
+    expect(Object.values(off.paywall_components.components_localizations.en_US)).toEqual(expect.arrayContaining(["Welcome to Scanner", "How your trial works", "Remind me before my trial ends", "Before your trial ends"]));
   });
 
   it("every template publishes on an offering that has its packages", async () => {
