@@ -139,8 +139,8 @@ const cellClass = (c: string) => (c === "Yes" ? "yes" : c === "No" ? "no" : unde
     <div class="wrap">
       <div class="head">
         <p class="label">Your bill</p>
-        <h2 class="h2">Your bill stops at {usd(CLOUD_CAP)} a month</h2>
-        <p class="lede">Pro charges {CLOUD_RATE * 100}% of the revenue above {usd(CLOUD_FREE_UP_TO)} a month, capped at {usd(CLOUD_CAP)}. For comparison, RevenueCat charges {Math.round(RC_RATE * 100)}% of all tracked revenue once it reaches {usd(RC_FREE_UP_TO)} a month.</p>
+        <h2 class="h2">Is RevenueCat worth the 1% fee, and what does RevenueDot Pro cost?</h2>
+        <p class="lede">RevenueDot Pro charges {CLOUD_RATE * 100}% of the revenue above {usd(CLOUD_FREE_UP_TO)} a month, capped at {usd(CLOUD_CAP)}. RevenueCat charges {Math.round(RC_RATE * 100)}% of all tracked revenue once it reaches {usd(RC_FREE_UP_TO)} a month with no cap — $500 a month at $50K vs $200 on RevenueDot, and $2,500 at $250K vs $999.</p>
       </div>
       <div class="grid calc"><div class="gi cols-3">
         <div class="cell span">
