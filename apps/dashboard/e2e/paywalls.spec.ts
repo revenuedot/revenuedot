@@ -53,19 +53,25 @@ test("paywalls: gallery, create from template, edit, translate, publish to the S
   await expect(starts.getByRole("heading", { name: "No paywalls yet" })).toBeVisible();
   for (const h of ["Use a template", "Start from scratch", "Generate with AI"]) await expect(starts.getByRole("heading", { name: h })).toBeVisible();
 
-  // 2. The gallery: ten live previews and four filters.
+  // 2. The gallery: eleven live previews and four filters.
   await starts.getByRole("link", { name: "Select template" }).click();
   await expect(page).toHaveURL(new RegExp(`/projects/${pid}/paywalls/templates`));
   const cards = page.getByRole("list", { name: "Templates" }).getByRole("listitem");
-  await expect(cards).toHaveCount(10);
+  await expect(cards).toHaveCount(11);
   await expect(page.getByRole("figure", { name: "Trial timeline preview" })).toContainText("How your free trial works");
+  // Trial reminder: step 1 of 2 on top, the reminder switch on step 2, the offering's plans below.
+  const reminderCard = page.getByRole("figure", { name: "Trial reminder preview" });
+  await expect(reminderCard).toContainText("Welcome to Lumen");
+  await expect(reminderCard).toContainText("Remind me before my trial ends");
+  await expect(reminderCard).toContainText("$39.99/yr");
   // Previews use the offering's packages with sample prices, and the project's name.
   await expect(page.getByRole("figure", { name: "Annual first preview" })).toContainText("Unlock Lumen");
   await expect(page.getByRole("figure", { name: "Annual first preview" })).toContainText("$39.99/yr");
   const filters = page.getByRole("complementary", { name: "Filters" });
   await filters.getByLabel("Single screen").uncheck();
-  await expect(cards).toHaveCount(1);
-  await expect(cards.first()).toContainText("Story pages");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.filter({ hasText: "Story pages" })).toHaveCount(1);
+  await expect(cards.filter({ hasText: "Trial reminder" })).toHaveCount(1);
   await filters.getByLabel("Single screen").check();
   await filters.getByLabel("In-app purchase").uncheck();
   await expect(cards).toHaveCount(1);
@@ -78,7 +84,7 @@ test("paywalls: gallery, create from template, edit, translate, publish to the S
   await filters.getByLabel("Number of packages").selectOption("1");
   await expect(cards.first()).toContainText("Limited offer");
   await filters.getByLabel("Number of packages").selectOption("any");
-  await expect(cards).toHaveCount(10);
+  await expect(cards).toHaveCount(11);
 
   // 3. Create from "Trial timeline" on the default offering.
   await page.getByRole("button", { name: "Use template Trial timeline" }).click();
@@ -248,5 +254,44 @@ test("paywalls: gallery, create from template, edit, translate, publish to the S
   const spring = (await sdk()).offerings.find((o: any) => o.identifier === "spring");
   expect(Object.values(spring.paywall_components.components_localizations.en_US)).toContain("AI: A focus timer for students, calm and simple");
 
+  expect(errors).toEqual([]);
+});
+
+test("paywalls: the trial reminder template's two steps and reminder switch work in the editor preview, light and dark", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = watchConsole(page);
+  const req = page.request;
+  const stamp = Date.now();
+  await json(req, "POST", "/auth/signup", { email: `paywall-reminder-${stamp}@revenuedot.test`, password: `e2e-${stamp}-pw`, name: "Reminder e2e", project_name: "Lumen" });
+  const pid: string = (await json(req, "GET", "/auth/me")).projects[0].id;
+  const P = `/v2/projects/${pid}`;
+  const off = await json(req, "POST", `${P}/offerings`, { lookup_key: "default", display_name: "Default" });
+  for (const [lk, name] of [["$rc_monthly", "Monthly"], ["$rc_annual", "Annual"]]) await json(req, "POST", `${P}/offerings/${off.id}/packages`, { lookup_key: lk, display_name: name });
+
+  await page.goto(`/projects/${pid}/paywalls/templates`);
+  await page.getByRole("button", { name: "Use template Trial reminder" }).click();
+  const dlg = page.getByRole("dialog", { name: "Use “Trial reminder”" });
+  await dlg.getByLabel("Terms URL").fill("https://example.com/terms");
+  await dlg.getByLabel("Privacy URL").fill("https://example.com/privacy");
+  await dlg.getByRole("button", { name: "Create paywall" }).click();
+  await page.waitForURL(/\/paywalls\/pw/);
+
+  const phone = page.getByRole("figure", { name: "Paywall preview" });
+  await expect(phone).toContainText("Welcome to Lumen");
+  await expect(page.getByRole("button", { name: "No problems" })).toBeVisible();
+  // Step 2: the timeline with the reminder, which the switch turns off and on again.
+  await phone.getByRole("button", { name: "Page 2" }).click();
+  await expect(phone).toContainText("2 days before it ends");
+  const toggle = phone.locator('[data-pw-type="tab_control_toggle"]');
+  await expect(toggle).toHaveCount(1);
+  await toggle.click();
+  await expect(phone).not.toContainText("2 days before it ends");
+  await expect(phone).toContainText("Remind me before my trial ends");
+  await phone.locator('[data-pw-type="tab_control_toggle"]').click();
+  await expect(phone).toContainText("2 days before it ends");
+  // Dark mode inverts the ink button.
+  await page.getByRole("group", { name: "Appearance" }).getByRole("button", { name: "Dark" }).click();
+  const cta = phone.locator('[data-pw-type="purchase_button"] [data-pw-type="stack"]').first();
+  await expect(cta).toHaveCSS("background-color", "rgb(250, 250, 250)");
   expect(errors).toEqual([]);
 });

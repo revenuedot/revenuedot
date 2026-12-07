@@ -114,7 +114,7 @@ export class DocBuilder {
       ...(o.mask ? { mask_shape: o.mask } : {}), ...(o.overlay ? { color_overlay: scheme(o.overlay) } : {}),
     };
   }
-  icon(baseUrl: string, name: string, o: { size?: number; color?: string; colorDark?: string | null; bg?: string; bgShape?: "circle" | "rectangle"; padding?: Json; margin?: Json } = {}): Json {
+  icon(baseUrl: string, name: string, o: { size?: number; color?: string; colorDark?: string | null; bg?: string; bgDark?: string | null; bgShape?: "circle" | "rectangle"; padding?: Json; margin?: Json } = {}): Json {
     // RevenueCatUI pads the glyph inside `size` (size is the whole icon, background included), so the frame is the
     // glyph plus the padding.
     const s = o.size ?? 20, p = o.padding ?? ZERO;
@@ -122,7 +122,7 @@ export class DocBuilder {
       id: this.id("n"), type: "icon", base_url: baseUrl.replace(/\/+$/, ""), icon_name: name,
       formats: { svg: `${name}.svg`, png: `${name}.png`, heic: `${name}.png`, webp: `${name}.png` },
       size: sz(fixed(s + (p.leading ?? 0) + (p.trailing ?? 0)), fixed(s + (p.top ?? 0) + (p.bottom ?? 0))), padding: o.padding ?? ZERO, margin: o.margin ?? ZERO, color: scheme(o.color ?? "#111111", o.colorDark),
-      icon_background: o.bg ? { color: scheme(o.bg), shape: o.bgShape === "rectangle" ? { type: "rectangle", corners: corners(8) } : { type: "circle" } } : null,
+      icon_background: o.bg ? { color: scheme(o.bg, o.bgDark), shape: o.bgShape === "rectangle" ? { type: "rectangle", corners: corners(8) } : { type: "circle" } } : null,
     };
   }
   button(action: Json, stack: Json, name?: string): Json {
@@ -148,26 +148,30 @@ export class DocBuilder {
   footer(stack: Json): Json {
     return { id: this.id("f"), type: "sticky_footer", stack };
   }
-  timeline(items: { icon: string; title: string; description?: string }[], o: { baseUrl: string; color: string; muted: string; accent: string; iconBg?: string; iconColor?: string; line?: string }): Json {
+  /** A vertical timeline. The `*Dark` colours are the dark-mode side of each colour; without one, dark mode uses the light colour. */
+  timeline(items: { icon: string; title: string; description?: string }[], o: {
+    baseUrl: string; color: string; muted: string; accent: string; iconBg?: string; iconColor?: string; line?: string;
+    colorDark?: string; mutedDark?: string; accentDark?: string; iconColorDark?: string; lineDark?: string;
+  }): Json {
     return {
       id: this.id("l"), type: "timeline", icon_alignment: "title", item_spacing: 18, text_spacing: 4, column_gutter: 14,
       size: sz(FILL, FIT), padding: ZERO, margin: ZERO,
       items: items.map((it) => ({
-        title: this.text(it.title, { size: 16, weight: "semibold", align: "leading", color: o.color }),
-        ...(it.description ? { description: this.text(it.description, { size: 14, align: "leading", color: o.muted }) } : {}),
-        icon: this.icon(o.baseUrl, it.icon, { size: 16, color: o.iconColor ?? "#ffffff", bg: o.iconBg ?? o.accent, padding: pad(6) }),
-        connector: { width: 2, color: scheme(o.line ?? o.iconBg ?? o.accent), margin: pad(4, 0) },
+        title: this.text(it.title, { size: 16, weight: "semibold", align: "leading", color: o.color, colorDark: o.colorDark }),
+        ...(it.description ? { description: this.text(it.description, { size: 14, align: "leading", color: o.muted, colorDark: o.mutedDark }) } : {}),
+        icon: this.icon(o.baseUrl, it.icon, { size: 16, color: o.iconColor ?? "#ffffff", colorDark: o.iconColorDark, bg: o.iconBg ?? o.accent, bgDark: o.iconBg ? undefined : o.accentDark, padding: pad(6) }),
+        connector: { width: 2, color: scheme(o.line ?? o.iconBg ?? o.accent, o.line ? o.lineDark : undefined), margin: pad(4, 0) },
       })),
     };
   }
-  carousel(pages: Json[], o: { peek?: number; spacing?: number; loop?: boolean; autoMs?: number; dot?: string; dotActive?: string; height?: number } = {}): Json {
+  carousel(pages: Json[], o: { peek?: number; spacing?: number; loop?: boolean; autoMs?: number; dot?: string; dotActive?: string; dotDark?: string; dotActiveDark?: string; height?: number } = {}): Json {
     return {
       id: this.id("r"), type: "carousel", size: sz(FILL, o.height ? fixed(o.height) : FIT), padding: ZERO, margin: ZERO, background: null,
       pages, page_alignment: "center", page_spacing: o.spacing ?? 12, page_peek: o.peek ?? 0, initial_page_index: 0, loop: o.loop ?? false,
       ...(o.autoMs ? { auto_advance: { ms_time_per_page: o.autoMs, ms_transition_time: 400, transition_type: "slide" } } : {}),
       page_control: {
         position: "bottom", spacing: 6, padding: pad(10, 0), margin: ZERO,
-        default: { width: 6, height: 6, color: scheme(o.dot ?? "#d4d4d4") }, active: { width: 18, height: 6, color: scheme(o.dotActive ?? "#111111") },
+        default: { width: 6, height: 6, color: scheme(o.dot ?? "#d4d4d4", o.dotDark) }, active: { width: 18, height: 6, color: scheme(o.dotActive ?? "#111111", o.dotActiveDark) },
       },
     };
   }
@@ -187,6 +191,27 @@ export class DocBuilder {
       control: { type: "buttons", stack: this.stack(tabs.map(btn), { dir: "horizontal", spacing: 4, padding: pad(4), bg: o.trackBg, shape: rounded(10) }) },
       tabs: tabs.map((t) => ({ id: t.id, name: t.label, stack: this.stack([{ id: this.id("c"), type: "tab_control" }, ...t.content], { spacing: 14 }) })),
       default_tab_id: o.defaultTab ?? tabs[0]?.id,
+    };
+  }
+  /** Where a tab shows its tab control (the buttons or the toggle). */
+  tabControl(): Json { return { id: this.id("c"), type: "tab_control" }; }
+  /** A switch for `toggleTabs`. */
+  toggle(o: { trackOn: string; trackOnDark?: string; trackOff: string; trackOffDark?: string; thumbOn: string; thumbOnDark?: string; thumbOff: string; thumbOffDark?: string }): Json {
+    return {
+      id: this.id("g"), type: "tab_control_toggle",
+      thumb_color_on: scheme(o.thumbOn, o.thumbOnDark), thumb_color_off: scheme(o.thumbOff, o.thumbOffDark),
+      track_color_on: scheme(o.trackOn, o.trackOnDark), track_color_off: scheme(o.trackOff, o.trackOffDark),
+    };
+  }
+  /**
+   * Two tabs switched by a toggle. The SDK shows the second tab when the toggle is on and the first when it is off, so
+   * `off` comes first. `control` is the stack holding the `toggle()`; each tab shows it where its `tabControl()` sits.
+   */
+  toggleTabs(off: { id: string; name: string; content: Json[] }, on: { id: string; name: string; content: Json[] }, control: Json, o: { on?: boolean; spacing?: number } = {}): Json {
+    const tab = (t: { id: string; name: string; content: Json[] }) => ({ id: t.id, name: t.name, stack: this.stack(t.content, { spacing: o.spacing ?? 14, align: "leading" }) });
+    return {
+      id: this.id("a"), type: "tabs", size: sz(FILL, FIT), padding: ZERO, margin: ZERO,
+      control: { type: "toggle", stack: control }, tabs: [tab(off), tab(on)], default_tab_id: o.on === false ? off.id : on.id,
     };
   }
   video(url: string, width: number, height: number, o: { poster?: string; loop?: boolean; autoPlay?: boolean; mute?: boolean } = {}): Json {

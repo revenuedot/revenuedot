@@ -8,21 +8,21 @@ export const FEATURES: Landing[] = [
     slug: "paywalls",
     section: "features",
     name: "Paywalls",
-    card: "Build native paywalls from ten templates or a visual editor and publish them without an app release.",
+    card: "Build native paywalls from eleven templates or a visual editor and publish them without an app release.",
     label: "Feature",
     title: "Paywall builder for iOS and Android apps: native paywalls you change without an app release",
     metaTitle: "Paywall Builder for iOS and Android Apps",
     metaDescription:
-      "Build native paywalls from ten templates, a visual editor or AI, translate them and publish without an app release. The RevenueDot SDK shows them in one view.",
+      "Build native paywalls from eleven templates, a visual editor or AI, translate them and publish without an app release. The RevenueDot SDK shows them in one view.",
     answer:
-      "RevenueDot's paywall builder makes native paywalls for iOS and Android. Pick one of ten templates, edit it in the visual editor, translate it, and publish it to an offering, the set of products a paywall shows. Your app shows it with one view from the RevenueDot SDK, PaywallView, and you ship no app release to change it.",
+      "RevenueDot's paywall builder makes native paywalls for iOS and Android. Pick one of eleven templates, edit it in the visual editor, translate it, and publish it to an offering, the set of products a paywall shows. Your app shows it with one view from the RevenueDot SDK, PaywallView, and you ship no app release to change it.",
     shot: {
       src: "paywalls-editor-light.png",
       alt: "The RevenueDot paywall editor for a paywall named Annual first. The layer tree is on the left, a phone preview in the middle shows a headline, four benefit lines, a selected yearly plan at $39.99 and a Start free trial button, and the properties of the selected package are on the right.",
       caption: "The visual editor: layers, a live phone preview and the properties of the selected component. Prices in the preview are sample values.",
     },
     points: [
-      { title: "10 templates", text: "Trial timeline, annual first, feature hero, free vs pro, minimal, story pages, limited offer, tiers, reviews and web checkout." },
+      { title: "11 templates", text: "Trial timeline, trial reminder, annual first, feature hero, free vs pro, minimal, story pages, limited offer, tiers, reviews and web checkout." },
       { title: "17 component types", text: "Text, image, icon, stack, package, purchase button, timeline, tabs, carousel, countdown, video and more, all editable." },
       { title: "Checked before publish", text: "The server validates each paywall the way the iOS SDK decodes it and refuses to publish one the SDK could not render." },
       { title: "No app release", text: "Apps fetch offerings at launch and when they return to the foreground, so a change reaches users within one session." },
@@ -42,11 +42,12 @@ export const FEATURES: Landing[] = [
       },
       {
         h2: "Which paywall templates does RevenueDot have?",
-        paras: ["The gallery has ten layouts. Each one uses your offering's real packages in the preview."],
+        paras: ["The gallery has eleven layouts. Each one uses your offering's real packages in the preview."],
         table: {
           head: ["Template", "What it does"],
           rows: [
             ["Trial timeline", "Explains the free trial day by day, then shows two plans with yearly selected"],
+            ["Trial reminder", "Two onboarding steps, benefits then a trial timeline with a switch to get a reminder before the trial ends, then two plans"],
             ["Annual first", "Benefits, then yearly and monthly plans with a savings badge"],
             ["Feature hero", "A full-width image, five benefits with icons and plans side by side"],
             ["Free vs Pro", "A short comparison table, then two plans"],
@@ -2133,7 +2134,7 @@ pnpm --filter revenuedot cli import plan --to https://revenuedot.example.com --r
       },
       {
         q: "Can I import my RevenueCat paywalls and experiments?",
-        a: "Not yet. The importer copies catalog, customers, subscriptions and purchases. Paywalls, targeting rules, experiments and virtual currency balances are recreated in RevenueDot. Build paywalls from the ten templates or the visual editor.",
+        a: "Not yet. The importer copies catalog, customers, subscriptions and purchases. Paywalls, targeting rules, experiments and virtual currency balances are recreated in RevenueDot. Build paywalls from the eleven templates or the visual editor.",
       },
       {
         q: "Where do I get the Google Play purchase tokens?",

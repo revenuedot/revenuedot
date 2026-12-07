@@ -46,6 +46,68 @@ describe("template gallery", () => {
     });
   }
 
+  it("trial_reminder: two onboarding steps, a timeline whose reminder step a toggle switches, plans outside the toggle", () => {
+    const tpl = PAYWALL_TEMPLATES.find((t) => t.id === "trial_reminder")!;
+    expect(paywallTemplateList().find((t) => t.id === "trial_reminder")).toMatchObject({ name: "Trial reminder", screens: 2, purchase_method: "in_app", packages: 2, tiers: 1 });
+    const doc = tpl.build({ appName: "Focus", iconBaseUrl: ICONS });
+    const strings = doc.components_localizations.en_US!;
+    const textOf = (c: Json) => strings[c.text_lid];
+    const all: Json[] = [];
+    forEachComponent(doc.components_config, (c) => all.push(c));
+    // Step 1 (benefits) and step 2 (the trial timeline) are the carousel's two pages.
+    const car = all.find((c) => c.type === "carousel")!;
+    expect(car.pages).toHaveLength(2);
+    const pageTexts = (p: Json) => { const t: string[] = []; forEachComponent(p, (c) => { if (c.type === "text") t.push(textOf(c)!); }); return t; };
+    expect(pageTexts(car.pages[0])).toEqual(expect.arrayContaining(["STEP 1 OF 2", "Welcome to Focus"]));
+    expect(pageTexts(car.pages[1])).toEqual(expect.arrayContaining(["STEP 2 OF 2", "How your free trial works", "Remind me before my trial ends"]));
+    // The toggle: off is the first tab, on the second (the SDK's rule), and the reminder is on by default.
+    const tabs = all.find((c) => c.type === "tabs")!;
+    expect(tabs.control.type).toBe("toggle");
+    expect(tabs.tabs.map((t: Json) => t.id)).toEqual(["reminder_off", "reminder_on"]);
+    expect(tabs.default_tab_id).toBe("reminder_on");
+    const timelineOf = (tab: Json) => { let tl: Json | null = null; forEachComponent(tab.stack, (c) => { if (c.type === "timeline") tl = c; }); return tl!; };
+    const titles = (tab: Json) => timelineOf(tab).items.map((it: Json) => textOf(it.title));
+    expect(titles(tabs.tabs[1])).toEqual(["Today", "2 days before it ends", "After {{ product.offer_period_with_unit }}"]);
+    expect(titles(tabs.tabs[0])).toEqual(["Today", "After {{ product.offer_period_with_unit }}"]);
+    for (const tab of tabs.tabs) {
+      const inTab: string[] = [];
+      forEachComponent(tab.stack, (c) => inTab.push(c.type));
+      expect(inTab).toContain("tab_control");
+      // The switch never changes the plan or the price (Apple rejects free-trial switches): no packages or buttons in it.
+      expect(inTab.filter((t) => t === "package" || t === "purchase_button")).toEqual([]);
+    }
+    let toggles = 0;
+    forEachComponent(tabs.control.stack, (c) => { if (c.type === "tab_control_toggle") toggles += 1; });
+    expect(toggles).toBe(1);
+    expect(all.filter((c) => c.type === "package").map((p) => [p.package_id, p.is_selected_by_default])).toEqual([["$rc_annual", true], ["$rc_monthly", false]]);
+  });
+
+  it("trial_reminder and trial_timeline give every dark text a dark-mode colour, and trial_reminder inverts its ink accent in dark mode", () => {
+    const lum = (hex: string) => { const n = parseInt(hex.slice(1, 7), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
+    for (const id of ["trial_reminder", "trial_timeline"]) {
+      const doc = PAYWALL_TEMPLATES.find((t) => t.id === id)!.build();
+      let dark = 0;
+      forEachComponent(doc.components_config, (c) => {
+        if (c.type !== "text" || lum(c.color.light.value) >= 0.4) return;
+        dark += 1;
+        expect(c.color.dark, `${id}: ${doc.components_localizations.en_US![c.text_lid]}`).toBeDefined();
+      });
+      expect(dark, id).toBeGreaterThan(5);
+    }
+    const doc = PAYWALL_TEMPLATES.find((t) => t.id === "trial_reminder")!.build();
+    const all: Json[] = [];
+    forEachComponent(doc.components_config, (c) => all.push(c));
+    const cta = all.find((c) => c.type === "purchase_button")!.stack;
+    expect(cta.background.value).toEqual({ light: { type: "hex", value: "#111111ff" }, dark: { type: "hex", value: "#fafafaff" } });
+    const toggle = all.find((c) => c.type === "tab_control_toggle")!;
+    expect(toggle.track_color_on.dark.value).toBe("#fafafaff");
+    expect(toggle.thumb_color_on.dark.value).toBe("#111111ff");
+    // A customer's accent applies in both modes, like every other template.
+    const custom: Json[] = [];
+    forEachComponent(PAYWALL_TEMPLATES.find((t) => t.id === "trial_reminder")!.build({ colors: { accent: "#ff5500" } }).components_config, (c) => custom.push(c));
+    expect(custom.find((c) => c.type === "purchase_button")!.stack.background.value).toEqual({ light: { type: "hex", value: "#ff5500ff" } });
+  });
+
   it("uses the components its metadata promises: a timeline, tabs, a carousel, a countdown, an image when given one", () => {
     const types = (id: string, input = {}) => { const s = new Set<string>(); forEachComponent(PAYWALL_TEMPLATES.find((t) => t.id === id)!.build(input).components_config, (c) => s.add(c.type)); return s; };
     expect(types("trial_timeline").has("timeline")).toBe(true);
