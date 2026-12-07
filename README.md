@@ -127,7 +127,7 @@ Video: [Build a paywall and test it in minutes](https://www.youtube.com/watch?v=
 
 ## Proof
 
-- **Compatibility is tested, not claimed.** Every build runs RevenueCat's own SDK test fixtures (94 request and response samples and 21 webhook samples) and RevenueCat's published OpenAPI files; a change that breaks one does not merge. The unmodified RevenueCat iOS SDK 5.92 and Android SDK 10.24 complete purchases against RevenueDot on the simulator and emulator ([`scripts/e2e`](scripts/e2e)).
+- **Compatibility is tested, not claimed.** Every build runs RevenueCat's own SDK test fixtures (94 request and response samples and 22 webhook samples) and RevenueCat's published OpenAPI files; a change that breaks one does not merge. The unmodified RevenueCat iOS SDK 5.92 and Android SDK 10.24 complete purchases against RevenueDot on the simulator and emulator ([`scripts/e2e`](scripts/e2e)).
 - **Real stores.** Real sandbox purchases have run end to end on physical devices for both the App Store (iPhone, 2026-10-02: Apple's purchase sheet, Apple's notification into RevenueDot Cloud, `INITIAL_PURCHASE` webhook, Pro unlocked) and Google Play (Pixel 4a via Play internal testing, 2026-12-07: Google Play Billing sheet, server verification via `subscriptionsv2`, `INITIAL_PURCHASE` recorded, Pro unlocked). A production app has run RevenueDot and RevenueCat side by side since 2026-10-02, with RevenueDot processing its live store notifications and forwarding each one to RevenueCat. Real Stripe test-mode purchases, renewals, failed payments and refunds ran on 2026-10-03. Amazon, Paddle, Roku and Galaxy Store are built and tested against copies of each store's API; their first real purchases are next. The exact state of every feature: [docs/STATUS.md](docs/STATUS.md).
 - **1,700 tests on every pull request,** on an in-memory Postgres and on a real one, plus browser tests of the dashboard. CI takes under three minutes and every merge deploys.
 - **Leave any time.** A full export of all 70 tables with checksums, and one command that moves a project between Cloud and your own server, either way, with the same ids, SDK keys and webhook secrets.
@@ -398,7 +398,7 @@ Every import stays the same (`import RevenueCat`, `com.revenuecat.purchases.*`, 
 
 ## Compatibility
 
-RevenueDot is tested against the RevenueCat SDKs' own test fixtures (94 request and response samples, plus 21 webhook samples) and RevenueCat's published OpenAPI files. A change that breaks one of them does not merge.
+RevenueDot is tested against the RevenueCat SDKs' own test fixtures (94 request and response samples, plus 22 webhook samples) and RevenueCat's published OpenAPI files. A change that breaks one of them does not merge.
 
 <details>
 <summary><b>SDK endpoints (the API your app calls)</b></summary>
@@ -422,7 +422,7 @@ The current iOS, Android and web SDKs can call 58 method-and-path pairs. Revenue
 <details>
 <summary><b>Webhook events (same names and payloads as RevenueCat)</b></summary>
 
-`INITIAL_PURCHASE` · `RENEWAL` · `CANCELLATION` · `UNCANCELLATION` · `NON_RENEWING_PURCHASE` · `SUBSCRIPTION_PAUSED` · `EXPIRATION` · `BILLING_ISSUE` · `PRODUCT_CHANGE` · `SUBSCRIPTION_EXTENDED` · `REFUND_REVERSED` · `TRANSFER` · `TEMPORARY_ENTITLEMENT_GRANT` · `VIRTUAL_CURRENCY_TRANSACTION` · `INVOICE_ISSUANCE` · `EXPERIMENT_ENROLLMENT` · `PURCHASE_REDEEMED` · `PRICE_INCREASE_CONSENT_REQUIRED` · `PRICE_INCREASE_CONSENT_APPROVED` · `TEST`
+`INITIAL_PURCHASE` · `RENEWAL` · `CANCELLATION` · `UNCANCELLATION` · `NON_RENEWING_PURCHASE` · `SUBSCRIPTION_PAUSED` · `EXPIRATION` · `BILLING_ISSUE` · `PRODUCT_CHANGE` · `SUBSCRIPTION_EXTENDED` · `REFUND_REVERSED` · `TRANSFER` · `TEMPORARY_ENTITLEMENT_GRANT` · `VIRTUAL_CURRENCY_TRANSACTION` · `INVOICE_ISSUANCE` · `EXPERIMENT_ENROLLMENT` · `EXPERIMENT_EXPOSURE` · `PURCHASE_REDEEMED` · `PRICE_INCREASE_CONSENT_REQUIRED` · `PRICE_INCREASE_CONSENT_APPROVED` · `TEST`
 
 Delivered at least once, with an `Authorization` header and an HMAC signature, retried 5 times.
 

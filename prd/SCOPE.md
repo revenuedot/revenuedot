@@ -50,7 +50,7 @@ Goal: an indie or small team on iOS, Android, React Native or Flutter moves off 
 ## Tier 2: best-in-class, head to head
 Goal: nothing a normal RevenueCat customer uses is missing, and we are clearly better on price, openness and data ownership.
 - **Full v2 REST API** (128 endpoints, except the ones that only serve RevenueCat's own billing), plus the audit log and team roles.
-- **All 21 webhook events**, and the top integrations: Slack, Segment, Amplitude, Mixpanel, PostHog, Firebase and BigQuery, AppsFlyer, Adjust, Meta. Scheduled data exports in CSV or Parquet to S3, R2 or GCS.
+- **All 22 webhook events**, and the top integrations: Slack, Segment, Amplitude, Mixpanel, PostHog, Firebase and BigQuery, AppsFlyer, Adjust, Meta. Scheduled data exports in CSV or Parquet to S3, R2 or GCS.
 - **Charts:** all 42 built-in charts, matching RevenueCat's definitions (USD at the purchase-date rate, sandbox excluded), with the SQL published.
 - **Paywalls:** serve the paywall JSON the SDKs already render (17 component types), a visual editor, an AI paywall generator and an asset CDN.
 - **Targeting and placements; experiments** (offering A/B tests with statistics).

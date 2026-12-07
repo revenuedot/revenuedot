@@ -167,6 +167,7 @@ export function eventLabel(e: { type: string; body: Record<string, unknown> }, e
     case "TEMPORARY_ENTITLEMENT_GRANT": return "Was granted temporary access during a store outage";
     case "VIRTUAL_CURRENCY_TRANSACTION": return "In-app currency balance changed";
     case "EXPERIMENT_ENROLLMENT": return "Enrolled in an experiment";
+    case "EXPERIMENT_EXPOSURE": return "Saw an experiment's paywall";
     case "PRICE_INCREASE_CONSENT_REQUIRED": return "Was asked to consent to a price increase";
     case "PRICE_INCREASE_CONSENT_APPROVED": return "Consented to a price increase";
     case "INVOICE_ISSUANCE": return "Was issued an invoice";
