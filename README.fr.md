@@ -19,25 +19,25 @@
 
 </div>
 
-## Qu’est-ce que RevenueDot ?
+## Qu’est-ce que RevenueDot ?
 
-**RevenueDot** est un backend open source pour les achats intégrés et les abonnements sur **App Store, Google Play, Stripe et le web**. Il inclut un éditeur visuel de paywalls, des expériences A/B, un Customer Center, 43 graphiques de revenus, 36 intégrations et un serveur MCP.
+**RevenueDot** est un backend open source pour les achats intégrés et les abonnements sur **App Store, Google Play, Stripe et le web**. Il inclut un éditeur visuel de paywalls, des tests A/B, un Customer Center, 43 graphiques de revenus, 36 intégrations et un serveur MCP.
 
-- **Compatible avec le SDK RevenueCat (une ligne de code) :** les apps qui intègrent déjà le SDK RevenueCat le gardent et changent seulement `proxyURL`. Aucun code d’achat à réécrire, aucun abonné perdu.
-- **Les nouvelles apps installent le SDK RevenueDot :** pour iOS, Android, React Native / Expo, Flutter, le web, Capacitor, Unity, KMP et Cordova, sous licence MIT.
-- **Facture plafonnée :** RevenueDot Cloud Pro coûte **$0 jusqu’à $10,000 de revenus par mois**, puis **0.5%** sur la part au-delà, **jamais plus de $999 par mois** (RevenueCat prélève 1% de la totalité des revenus dès $2,500 par mois, sans plafond).
-- **Entièrement open source, réversible à tout moment :** le serveur est sous AGPL-3.0 et s’auto-héberge avec Docker + PostgreSQL. Une seule commande déplace un projet entre le Cloud et votre propre serveur, dans les deux sens.
+- **Compatible avec le SDK RevenueCat (une ligne de code) :** les apps qui intègrent déjà le SDK RevenueCat le gardent et changent seulement `proxyURL`. Aucun code d’achat à réécrire, aucun abonné perdu.
+- **Les nouvelles apps installent le SDK RevenueDot :** pour iOS, Android, React Native / Expo, Flutter, le web, Capacitor, Unity, KMP et Cordova, sous licence MIT.
+- **Facture plafonnée :** RevenueDot Cloud Pro coûte **$0 jusqu’à $10,000 de revenus par mois**, puis **0.5%** sur la part au-delà, **jamais plus de $999 par mois** (RevenueCat prélève 1% de la totalité des revenus dès $2,500 par mois, sans plafond).
+- **Entièrement open source, réversible à tout moment :** le serveur est sous AGPL-3.0 et s’auto-héberge avec Docker + PostgreSQL. Une seule commande déplace un projet entre le Cloud et votre propre serveur, dans les deux sens.
 
 ## Démarrage en 30 secondes
 
-**1. Quitter RevenueCat (en gardant votre SDK, 1 ligne) :**
+**1. Migrer depuis RevenueCat (en gardant votre SDK, 1 ligne) :**
 
 ```swift
 Purchases.proxyURL = URL(string: "https://api.revenuedot.app")!
 Purchases.configure(withAPIKey: "appl_...") // inchangé
 ```
 
-**2. Ou auto-héberger toute la stack avec Docker + Postgres :**
+**2. Ou auto-héberger toute la stack avec Docker + Postgres :**
 
 ```bash
 git clone https://github.com/revenuedot/revenuedot.git && cd revenuedot
@@ -45,7 +45,7 @@ docker compose up -d
 # Dashboard: http://localhost:5173 · API: http://localhost:3000
 ```
 
-**3. Ou connecter Claude Code / Cursor / ChatGPT via MCP (38 outils, OAuth 2.1) :**
+**3. Ou connecter Claude Code / Cursor / ChatGPT via MCP (38 outils, OAuth 2.1) :**
 
 ```bash
 claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp

@@ -21,11 +21,11 @@
 
 ## O que é o RevenueDot?
 
-O **RevenueDot** é um backend open source para compras in-app e assinaturas na **App Store, Google Play, Stripe e web**. Ele inclui editor visual de paywalls, experimentos A/B, Customer Center, 43 gráficos de receita, 36 integrações e um servidor MCP.
+O **RevenueDot** é um backend open source para compras in-app e assinaturas na **App Store, no Google Play, no Stripe e na web**. Ele inclui editor visual de paywalls, testes A/B, Customer Center, 43 gráficos de receita, 36 integrações e um servidor MCP.
 
-- **Compatível com o SDK do RevenueCat (1 linha de código):** apps que já usam o SDK do RevenueCat continuam com ele e mudam só o `proxyURL`. Nada de reescrever o código de compras, e nenhum assinante é perdido.
+- **Compatível com o SDK do RevenueCat (1 linha de código):** apps que já usam o SDK do RevenueCat continuam com ele e mudam só o `proxyURL`. Sem reescrever o código de compras e sem perder nenhum assinante.
 - **Apps novos instalam o SDK do RevenueDot:** para iOS, Android, React Native / Expo, Flutter, web, Capacitor, Unity, KMP e Cordova, sob licença MIT.
-- **Cobrança com teto:** o RevenueDot Cloud Pro custa **$0 até $10,000 de receita por mês**, depois **0.5%** sobre o que passar disso, **nunca mais que $999 por mês** (o RevenueCat cobra 1% de toda a receita a partir de $2,500 por mês, sem teto).
+- **Cobrança com teto:** o RevenueDot Cloud Pro custa **$0 até $10,000 de receita por mês**, depois **0.5%** sobre o que passar disso, **nunca mais de $999 por mês** (o RevenueCat cobra 1% de toda a receita a partir de $2,500 por mês, sem teto).
 - **100% open source, portável a qualquer momento:** o servidor é AGPL-3.0 e pode ser auto-hospedado com Docker + PostgreSQL. Um único comando move um projeto entre o Cloud e o seu próprio servidor, nos dois sentidos.
 
 ## Início rápido em 30 segundos

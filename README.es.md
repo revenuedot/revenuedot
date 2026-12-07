@@ -57,5 +57,6 @@ claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
 | $50,000 | **$200** | $500 | $300 |
 | $100,000 | **$450** | $1,000 | $550 |
 | $250,000 | **$999 (tope)** | $2,500 | $1,501 |
+| $1,000,000 | **$999 (tope)** | $10,000 | $9,001 |
 
 Consulta la documentación completa en [README.md](README.md) y [revenuedot.app/docs](https://revenuedot.app/docs).

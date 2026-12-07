@@ -23,10 +23,10 @@
 
 **RevenueDot** ist ein Open-Source-Backend für In-App-Käufe und Abos über **App Store, Google Play, Stripe und Web**. Mit dabei: ein visueller Paywall-Editor, A/B-Experimente, Customer Center, 43 Umsatz-Charts, 36 Integrationen und ein MCP-Server.
 
-- **Kompatibel mit dem RevenueCat SDK (eine Zeile Code):** Apps, die bereits das RevenueCat SDK ausliefern, behalten es und ändern nur `proxyURL`. Kein Kaufcode muss neu geschrieben werden, kein Abonnent geht verloren.
-- **Neue Apps installieren das RevenueDot SDK:** für iOS, Android, React Native / Expo, Flutter, Web, Capacitor, Unity, KMP und Cordova, unter MIT-Lizenz.
+- **Kompatibel mit dem RevenueCat-SDK (eine Zeile Code):** Apps, die bereits das RevenueCat-SDK ausliefern, behalten es und ändern nur `proxyURL`. Kein Kaufcode muss neu geschrieben werden, kein Abonnent geht verloren.
+- **Neue Apps installieren das RevenueDot-SDK:** für iOS, Android, React Native / Expo, Flutter, Web, Capacitor, Unity, KMP und Cordova, unter MIT-Lizenz.
 - **Gedeckelte Kosten:** RevenueDot Cloud Pro kostet **$0 bis $10,000 Umsatz im Monat**, danach **0.5%** auf den Umsatz darüber, **höchstens $999 im Monat** (RevenueCat verlangt ab $2,500 im Monat 1% des gesamten Umsatzes, ohne Obergrenze).
-- **Vollständig Open Source, jederzeit portierbar:** Der Server steht unter AGPL-3.0 und lässt sich mit Docker + PostgreSQL selbst hosten. Ein einziger Befehl verschiebt ein Projekt zwischen Cloud und eigenem Server, in beide Richtungen.
+- **Vollständig Open Source, jederzeit wechselbar:** Der Server steht unter AGPL-3.0 und lässt sich mit Docker + PostgreSQL selbst hosten. Ein einziger Befehl verschiebt ein Projekt zwischen Cloud und eigenem Server, in beide Richtungen.
 
 ## Schnellstart in 30 Sekunden
 
@@ -58,8 +58,8 @@ claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
 | $10,000 | **$0** | $100 | $100 |
 | $50,000 | **$200** | $500 | $300 |
 | $100,000 | **$450** | $1,000 | $550 |
-| $250,000 | **$999 (Deckel)** | $2,500 | $1,501 |
-| $1,000,000 | **$999 (Deckel)** | $10,000 | $9,001 |
+| $250,000 | **$999 (Obergrenze)** | $2,500 | $1,501 |
+| $1,000,000 | **$999 (Obergrenze)** | $10,000 | $9,001 |
 
 Enterprise wird individuell angeboten, ab $50,000 pro Jahr ([Vertrieb kontaktieren](https://revenuedot.app/contact-sales)). Entwickeln und Testen sind kostenlos, ohne Kreditkarte; die Karte hinterlegst du erst beim Livegang.
 

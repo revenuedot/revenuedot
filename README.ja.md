@@ -57,5 +57,6 @@ claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
 | $50,000 | **$200** | $500 | $300 |
 | $100,000 | **$450** | $1,000 | $550 |
 | $250,000 | **$999（上限）** | $2,500 | $1,501 |
+| $1,000,000 | **$999（上限）** | $10,000 | $9,001 |
 
 詳細は [README.md](README.md) および [revenuedot.app/docs](https://revenuedot.app/docs) をご覧ください。

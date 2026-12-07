@@ -7,13 +7,13 @@
 </picture>
 </h1>
 
-### RevenueCat를 대체하는 오픈소스 인앱 결제·구독 솔루션
+### RevenueCat을 대체하는 오픈소스 인앱 결제·구독 솔루션
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.es.md">Español</a> · <strong>한국어</strong> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.pt-BR.md">Português (Brasil)</a>
 </p>
 
-**[RevenueDot Cloud 무료로 시작하기](https://app.revenuedot.app/signup)** · [문서](https://revenuedot.app/docs) · [요금](https://revenuedot.app/pricing) · [RevenueCat과 비교](https://revenuedot.app/compare/revenuedot-vs-revenuecat)
+**[RevenueDot Cloud에서 무료로 시작하기](https://app.revenuedot.app/signup)** · [문서](https://revenuedot.app/docs) · [요금](https://revenuedot.app/pricing) · [RevenueCat과 비교](https://revenuedot.app/compare/revenuedot-vs-revenuecat)
 
 [![Star this repo on GitHub](https://img.shields.io/github/stars/revenuedot/revenuedot?style=for-the-badge&logo=github&label=Star%20this%20repo&color=F7B500)](https://github.com/revenuedot/revenuedot)
 
