@@ -8,7 +8,7 @@ import type { Block, IntegrationPage } from "./types";
 const delivery = (name: string, extra: string[] = []): Block => ({
   h2: `How ${name} deliveries are retried, logged and replayed`,
   bullets: [
-    "**Retries:** timeouts, 408, 425, 429 and 5xx answers retry after 5, 10, 20, 40 and 80 minutes. Any other 4xx fails at once, because sending the same request again cannot work. Fix the setting, then replay.",
+    "**Retries:** timeouts, 408, 425, 429 and 5xx answers retry after 2.5, 5, 10, 20 and 40 minutes. Any other 4xx fails at once, because sending the same request again cannot work. Fix the setting, then replay.",
     "**Delivery log:** each delivery shows the request with every secret replaced by `[redacted]`, the partner's answer, the HTTP status, the time taken and the number of attempts.",
     "**Skipped, with the reason:** when there is nothing to send, such as a missing device ID, the delivery is marked skipped and says why. **Retry** sends it after your app sets the attribute.",
     "**Replay:** **Replay failed** resends failed and skipped deliveries in bulk.",
@@ -1122,7 +1122,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
         h2: "Retries, deduplication and the delivery log",
         bullets: [
           "**Only HTTP 200 counts as delivered.** A 201, 204 or redirect is a failure. RevenueCat documents the same rule for [its webhooks](https://www.revenuecat.com/docs/integrations/webhooks) (checked October 2026).",
-          "**Retry schedule:** after a failure RevenueDot retries after 5, 10, 20, 40 and 80 minutes, 6 attempts in all, then marks the delivery `failed`. Each attempt times out after 60 seconds.",
+          "**Retry schedule:** after a failure RevenueDot retries after 2.5, 5, 10, 20 and 40 minutes, 6 attempts in all, then marks the delivery `failed`. Each attempt times out after 60 seconds.",
           "**At least once:** a delivery can arrive twice, for example when your 200 is lost. Deduplicate on `event.id`. Order is not guaranteed.",
           "**Delivery log:** `GET /v2/projects/{project_id}/webhooks/{id}/deliveries?status=failed` shows each attempt's HTTP status, duration and error. Retry one with `POST .../deliveries/{delivery_id}/retry`, or use the dashboard.",
           "**Filters and pause:** filter by environment, event type and app, and pause a webhook without deleting it. Queued retries resume when you turn it back on.",
@@ -1133,7 +1133,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
       { q: "How do I verify a RevenueDot webhook signature?", a: "The `X-RevenueCat-Webhook-Signature` header is `t=<unix seconds>,v1=<hex>`. Compute the HMAC-SHA256 of `<t>.<raw body>` with your `whsec_` signing secret, compare it with `v1` in constant time, and refuse a `t` older than a few minutes. Use the raw request bytes." },
       { q: "Which event types does RevenueDot send in webhooks?", a: "19 of RevenueCat's 21 types, including `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`, `EXPIRATION` and `BILLING_ISSUE`. `TEMPORARY_ENTITLEMENT_GRANT` and `INVOICE_ISSUANCE` are valid filters but never sent. `SUBSCRIBER_ALIAS` is opt-in." },
       { q: "Do my RevenueCat webhook handlers work with RevenueDot?", a: "Yes. The payload shape, field names, signature header and retry schedule follow [RevenueCat's webhooks](https://www.revenuecat.com/docs/integrations/webhooks) (checked October 2026), so a handler written for RevenueCat works unchanged. Runnable receivers exist for [Node.js](https://github.com/revenuedot/examples/tree/main/backend/node-express-webhook), [Next.js](https://github.com/revenuedot/examples/tree/main/backend/nextjs-webhook), [Python](https://github.com/revenuedot/examples/tree/main/backend/python-fastapi-webhook) and [Go](https://github.com/revenuedot/examples/tree/main/backend/go-webhook)." },
-      { q: "How many times does RevenueDot retry a failed webhook?", a: "5 retries, after 5, 10, 20, 40 and 80 minutes, so 6 attempts in all. Only an HTTP 200 answer counts as delivered. After the last attempt the delivery is marked failed, and you can resend it from the delivery log." },
+      { q: "How many times does RevenueDot retry a failed webhook?", a: "5 retries, after 2.5, 5, 10, 20 and 40 minutes, so 6 attempts in all. Only an HTTP 200 answer counts as delivered. After the last attempt the delivery is marked failed, and you can resend it from the delivery log." },
       { q: "Why is my webhook not arriving?", a: "Check the delivery log for the HTTP status of each attempt. Common causes are an answer other than 200, a timeout over 60 seconds, a paused webhook, or an environment or event type filter that excludes the event. See the [webhooks not arriving](/docs/help/webhooks-not-arriving) help page." },
     ],
     partner: [

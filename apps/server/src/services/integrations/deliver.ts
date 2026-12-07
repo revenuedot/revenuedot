@@ -11,8 +11,8 @@ import { outboundUrlProblem } from "../outbound.js";
 
 /**
  * Sends queued integration deliveries: build the partner's request from the stored event (pure builders in
- * @revenuedot/core/integrations), send it, and log the outcome. The retry schedule is the webhooks' one (5, 10, 20, 40
- * and 80 minutes); timeouts, 429 and 5xx retry, any other 4xx fails at once because resending the same request cannot
+ * @revenuedot/core/integrations), send it, and log the outcome. The retry schedule is the webhooks' one (2.5, 5, 10, 20
+ * and 40 minutes); timeouts, 429 and 5xx retry, any other 4xx fails at once because resending the same request cannot
  * succeed (fix the settings, then replay). A builder that has nothing to send (no device id, no key for sandbox) marks
  * the delivery `skipped` with the reason.
  *

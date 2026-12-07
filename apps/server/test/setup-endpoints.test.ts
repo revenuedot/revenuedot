@@ -204,7 +204,7 @@ describe("webhook test event", () => {
     const failed = await call("POST", `${P}/integrations/webhooks/${a.body.id}/test`);
     expect(failed.status).toBe(201);
     expect(failed.body).toMatchObject({ status: "pending", attempts: 1, response_status: 500, last_error: "HTTP 500" });
-    expect(failed.body.next_attempt_at).toBe(h.now().getTime() + 5 * 60_000);
+    expect(failed.body.next_attempt_at).toBe(h.now().getTime() + 2.5 * 60_000);
     expect(kicked).toBe(1);
 
     // Another delivery currently holds the webhook's sending lease: the new test stays queued at 0 attempts and kicks the tick.

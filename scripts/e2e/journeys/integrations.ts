@@ -504,7 +504,7 @@ const journey: Journey = {
       c.check("integrations row counts the failure and keeps the error", ampRow.consecutive_failures === 1 && /^HTTP 500/.test(ampRow.last_error ?? ""), { failures: ampRow.consecutive_failures, error: ampRow.last_error });
       // RevenueCat's dashboard sends a failed or retrying event at once on Retry; a delivery waiting for its scheduled retry is no exception.
       const ampRetry = await dev.v2r("POST", `/integrations/partners/${ampId}/deliveries/${t500.id}/retry`);
-      c.check("Retry of the delivery waiting for its 5-minute retry is accepted (200, not 409)", ampRetry.status === 200 && ampRetry.body.status === "pending", { status: ampRetry.status, body: ampRetry.body });
+      c.check("Retry of the delivery waiting for its 2.5-minute retry is accepted (200, not 409)", ampRetry.status === 200 && ampRetry.body.status === "pending", { status: ampRetry.status, body: ampRetry.body });
       const dAmpRetry = await until(async () => (await deliveriesOf(ampId)).find((x) => x.id === t500.id && x.status === "delivered"), { timeoutMs: 60_000 });
       c.check("the retried Amplitude delivery is sent now and delivered with HTTP 200", dAmpRetry?.response_status === 200, dAmpRetry);
       // Segment answers 400: a permanent error, failed at once.
@@ -537,7 +537,7 @@ const journey: Journey = {
       const evReplay = (await eventsById([t400b.event_id]))[0]!;
       await verifyEvent("D-replay", evReplay, capFrom, outFrom, {}, ["segment"]);
       ampRow = await intRow(ampId);
-      note("amplitude", { phase: "D", status: "HTTP 500 → pending, retry in 5 min; manual Retry sent it at once and it was delivered", detail: d500?.last_error ?? "" });
+      note("amplitude", { phase: "D", status: "HTTP 500 → pending, retry in 2.5 min; manual Retry sent it at once and it was delivered", detail: d500?.last_error ?? "" });
       note("segment", { phase: "D", status: "HTTP 400 → failed; retry and replay delivered", detail: "" });
 
       // ---------- E. connections that send no events ----------

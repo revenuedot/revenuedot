@@ -118,7 +118,7 @@ describe("webhook failing", () => {
     for (let i = 0; i < 5; i++) await browser.call("POST", `${P}/integrations/webhooks/${w.id}/test`);
     await tick(s.db, s.now(), down, opts);
     // Every retry fails over the next hours, then the deliveries give up.
-    for (const m of [5, 10, 20, 40, 80]) { s.advance(m * 60_000 + 1); await tick(s.db, s.now(), down, opts); }
+    for (const m of [2.5, 5, 10, 20, 40]) { s.advance(m * 60_000 + 1); await tick(s.db, s.now(), down, opts); }
     expect(alertMails(s)).toEqual(["admin@example.com: Webhook Backend (demo) is failing"]);
     // The endpoint is fixed, but no new event comes. A day later the reminder is due: a probe goes out instead,
     s.advance(24 * HOUR);

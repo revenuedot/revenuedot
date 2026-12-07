@@ -16,7 +16,7 @@ function delivery(name: string, extra: string[] = []): Block {
   return {
     h2: `How RevenueDot delivers events to ${name}`,
     bullets: [
-      `Timeouts, rate limits (HTTP 429) and server errors (5xx) from ${name} retry on the webhook schedule: after 5, 10, 20, 40 and 80 minutes.`,
+      `Timeouts, rate limits (HTTP 429) and server errors (5xx) from ${name} retry on the webhook schedule: after 2.5, 5, 10, 20 and 40 minutes.`,
       "Any other 4xx answer fails at once, because sending the same request again cannot work. Fix the setting, then click **Replay failed**.",
       "The delivery log keeps each request with every secret replaced by `[redacted]`, the answer, the time taken and, for skipped events, the reason.",
       "Credentials are sealed with AES-256-GCM on the server. After you save a key, the dashboard shows only its last four characters.",
@@ -77,7 +77,7 @@ export const INTEGRATIONS_A: IntegrationPage[] = [
         a: "It does the same job: sale and subscription alerts in a channel. The message layout and wording are RevenueDot's own. " + newer("Slack"),
       },
       { q: "Can I choose which events go to Slack?", a: "Yes. Like webhooks, each integration filters by environment, app and event type, so you can post only new purchases and cancellations." },
-      { q: "What happens when Slack is down?", a: "RevenueDot retries on the webhook schedule: 5, 10, 20, 40 and 80 minutes. Failed and skipped posts stay in the delivery log, and you can resend them." },
+      { q: "What happens when Slack is down?", a: "RevenueDot retries on the webhook schedule: 2.5, 5, 10, 20 and 40 minutes. Failed and skipped posts stay in the delivery log, and you can resend them." },
     ],
     partner: [
       { label: "Slack", url: "https://slack.com" },

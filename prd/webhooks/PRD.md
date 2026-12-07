@@ -55,7 +55,7 @@ Tier 2 (this change)
 Later
 
 ## RevenueCat behaviour we match
-- Only an HTTP 200 counts as delivered. Retries come after 5, 10, 20, 40 and 80 minutes, and the request times out after 60 seconds (https://www.revenuecat.com/docs/integrations/webhooks).
+- Only an HTTP 200 counts as delivered. Retries come after 2.5, 5, 10, 20 and 40 minutes, and the request times out after 60 seconds (https://www.revenuecat.com/docs/integrations/webhooks).
 - The signature header is `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">` (https://www.revenuecat.com/docs/integrations/webhooks).
 - The body is `{ "api_version": "1.0", "event": {...} }` with the keys of each sample payload, compared against `packages/contract/fixtures/webhooks/*.json` (https://www.revenuecat.com/docs/integrations/webhooks/sample-events).
 - Store names are upper case, refunds carry a negative price, and events without money movement report price 0 (https://www.revenuecat.com/docs/integrations/webhooks/event-types-and-fields).
