@@ -494,12 +494,12 @@ const journey: Journey = {
 
       // ---------- D. partner errors: retry schedule, manual retry, replay ----------
       c.begin("D. partner errors, retry and replay");
-      // Amplitude answers 500: a temporary error, retried on the webhook schedule (5 minutes first).
+      // Amplitude answers 500: a temporary error, retried on the webhook schedule (2.5 minutes first).
       fails.set("api2.amplitude.com", { status: 500, left: 1 });
       const ampId = idOf.get("amplitude")!;
       const t500 = await dev.v2("POST", `/integrations/partners/${ampId}/test`, { app_user_id: buyer });
       const d500 = await until(async () => (await deliveriesOf(ampId)).find((x) => x.id === t500.id && x.last_error), { timeoutMs: 60_000 });
-      c.check("Amplitude HTTP 500: the delivery waits for its next attempt in 5 minutes, with the error logged", d500?.status === "pending" && d500.response_status === 500 && /^HTTP 500/.test(d500.last_error) && Math.abs(d500.next_attempt_at - Date.now() - 5 * 60_000) < 60_000, d500);
+      c.check("Amplitude HTTP 500: the delivery waits for its next attempt in 2.5 minutes, with the error logged", d500?.status === "pending" && d500.response_status === 500 && /^HTTP 500/.test(d500.last_error) && Math.abs(d500.next_attempt_at - Date.now() - 2.5 * 60_000) < 60_000, d500);
       let ampRow = await intRow(ampId);
       c.check("integrations row counts the failure and keeps the error", ampRow.consecutive_failures === 1 && /^HTTP 500/.test(ampRow.last_error ?? ""), { failures: ampRow.consecutive_failures, error: ampRow.last_error });
       // RevenueCat's dashboard sends a failed or retrying event at once on Retry; a delivery waiting for its scheduled retry is no exception.

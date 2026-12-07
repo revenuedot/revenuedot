@@ -134,7 +134,7 @@ describe("delivery", () => {
       await run(f);
       [d] = await h.db.select().from(D);
       expect(d!.attempts).toBe(i + 2);
-      if (i < 3) expect(d!.nextAttemptAt.getTime() - h.now().getTime()).toBe(wait * MIN);
+      if (i < 4) expect(d!.nextAttemptAt.getTime() - h.now().getTime()).toBe(wait * MIN);
     }
     h.setNow(new Date(d!.nextAttemptAt.getTime()));
     await run(f);
