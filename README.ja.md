@@ -10,7 +10,7 @@
 ### オープンソースのアプリ内課金・サブスクリプション基盤（RevenueCat 代替）
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong> · <a href="README.es.md">Español</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong> · <a href="README.es.md">Español</a> · <a href="README.ko.md">한국어</a> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.pt-BR.md">Português (Brasil)</a>
 </p>
 
 **[RevenueDot Cloud を無料で始める](https://app.revenuedot.app/signup)** · [ドキュメント](https://revenuedot.app/docs) · [料金](https://revenuedot.app/pricing) · [RevenueCat との比較](https://revenuedot.app/compare/revenuedot-vs-revenuecat)

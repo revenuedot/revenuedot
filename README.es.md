@@ -10,7 +10,7 @@
 ### La alternativa open-source a RevenueCat para compras in-app y suscripciones
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <strong>Español</strong>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <strong>Español</strong> · <a href="README.ko.md">한국어</a> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.pt-BR.md">Português (Brasil)</a>
 </p>
 
 **[Empieza gratis en RevenueDot Cloud](https://app.revenuedot.app/signup)** · [Documentación](https://revenuedot.app/docs) · [Precios](https://revenuedot.app/pricing) · [Comparar con RevenueCat](https://revenuedot.app/compare/revenuedot-vs-revenuecat)
