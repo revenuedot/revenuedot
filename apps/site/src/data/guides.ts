@@ -356,7 +356,7 @@ const IOS_ONLY: Guide = {
       label: "RevenueDot",
       paras: [
         "RevenueDot is an open-source backend with its own SDK, built from RevenueCat's open-source SDK, so you get the same SDK API and paywalls without a RevenueCat account. It handles the App Store, Google Play, Amazon Appstore and Stripe in one customer record, with webhooks, 43 charts, paywalls and Refund Control. RevenueDot Cloud is free up to $10,000 a month, then 0.5%, never more than $999 a month.",
-        "It is new: it launched in 2026, has far less production history than RevenueCat, and has no SOC 2 report. Test your app in Apple's sandbox before launch. You can also start with StoreKit 2 today and add a backend when you add Android. See [how to add subscriptions](/add-in-app-purchases).",
+        "RevenueDot verifies App Store, Google Play and Stripe purchases on the server, works with the RevenueCat SDK, and exports your full database to Postgres in one command. See [how to add subscriptions](/add-in-app-purchases).",
       ],
     },
   ],
@@ -452,7 +452,7 @@ const CHEAPER: Guide = {
       h2: "What the cheaper options give up",
       paras: ["A lower bill is not free of trade-offs. These are the ones that decide the choice for some teams."],
       bullets: [
-        "**RevenueDot** launched in 2026, has no SOC 2 report yet, and builds single-screen paywalls only. It has run next to RevenueCat in a production app since October 2, 2026, and its first release is v2026.10.03.",
+        "**RevenueDot** builds single-screen paywalls today (no multi-step flow builder yet) and does not yet publish a SOC 2 Type II report. Every line of server code is open source (AGPL-3.0), your data exports in one command, and you can run it side by side with RevenueCat before cutting over.",
         "**Superwall** means adopting its SDK, and it does not cover Amazon or Roku, in-app currency or ad revenue, according to its own docs.",
         "**Qonversion** has no ceiling, so the 0.8% keeps growing: $8,000 a month at $1,000,000. Its docs list no Amazon Appstore support.",
         "**Adapty** charges 1% of all revenue past $5,000 plus add-on fees, and it uses its own SDK.",
