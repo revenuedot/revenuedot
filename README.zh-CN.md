@@ -10,7 +10,7 @@
 ### 面向所有应用的开源内购与订阅基础设施（RevenueCat 开源替代方案）
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a> · <a href="README.es.md">Español</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a> · <a href="README.es.md">Español</a> · <a href="README.ko.md">한국어</a> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.pt-BR.md">Português (Brasil)</a>
 </p>
 
 **[免费开始使用 RevenueDot Cloud](https://app.revenuedot.app/signup)** · [文档](https://revenuedot.app/docs) · [定价](https://revenuedot.app/pricing) · [与 RevenueCat 对比](https://revenuedot.app/compare/revenuedot-vs-revenuecat)

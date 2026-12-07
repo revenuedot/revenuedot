@@ -10,7 +10,7 @@
 ### オープンソースのアプリ内課金・サブスクリプション基盤（RevenueCat 代替）
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong> · <a href="README.es.md">Español</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong> · <a href="README.es.md">Español</a> · <a href="README.ko.md">한국어</a> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.pt-BR.md">Português (Brasil)</a>
 </p>
 
 **[RevenueDot Cloud を無料で始める](https://app.revenuedot.app/signup)** · [ドキュメント](https://revenuedot.app/docs) · [料金](https://revenuedot.app/pricing) · [RevenueCat との比較](https://revenuedot.app/compare/revenuedot-vs-revenuecat)
@@ -57,5 +57,6 @@ claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
 | $50,000 | **$200** | $500 | $300 |
 | $100,000 | **$450** | $1,000 | $550 |
 | $250,000 | **$999（上限）** | $2,500 | $1,501 |
+| $1,000,000 | **$999（上限）** | $10,000 | $9,001 |
 
 詳細は [README.md](README.md) および [revenuedot.app/docs](https://revenuedot.app/docs) をご覧ください。

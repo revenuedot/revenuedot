@@ -10,7 +10,7 @@
 ### La alternativa open-source a RevenueCat para compras in-app y suscripciones
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <strong>Español</strong>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <strong>Español</strong> · <a href="README.ko.md">한국어</a> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.pt-BR.md">Português (Brasil)</a>
 </p>
 
 **[Empieza gratis en RevenueDot Cloud](https://app.revenuedot.app/signup)** · [Documentación](https://revenuedot.app/docs) · [Precios](https://revenuedot.app/pricing) · [Comparar con RevenueCat](https://revenuedot.app/compare/revenuedot-vs-revenuecat)
@@ -57,5 +57,6 @@ claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
 | $50,000 | **$200** | $500 | $300 |
 | $100,000 | **$450** | $1,000 | $550 |
 | $250,000 | **$999 (tope)** | $2,500 | $1,501 |
+| $1,000,000 | **$999 (tope)** | $10,000 | $9,001 |
 
 Consulta la documentación completa en [README.md](README.md) y [revenuedot.app/docs](https://revenuedot.app/docs).
