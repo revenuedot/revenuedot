@@ -461,13 +461,80 @@ describe("Intercom inbox app", () => {
 });
 
 describe("Apple Search Ads", () => {
-  it("signs the client secret with Apple's SEC1 key, loads campaign names and reports customers and revenue by campaign", async () => {
+  /** A SEC1 PEM ("BEGIN EC PRIVATE KEY"), the format `openssl ecparam -genkey` writes and Apple's guide uses. */
+  async function sec1Pem() {
     const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
     const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
-    // PKCS #8 → SEC1, the format `openssl ecparam -genkey` writes and Apple's guide uses.
     const at = pkcs8.findIndex((b, i) => b === 0x04 && pkcs8[i + 1]! + i + 2 === pkcs8.length);
-    const sec1 = pkcs8.slice(at + 2);
-    const pem = `-----BEGIN EC PRIVATE KEY-----\n${b64(sec1)}\n-----END EC PRIVATE KEY-----`;
+    return { pair, pem: `-----BEGIN EC PRIVATE KEY-----\n${b64(pkcs8.slice(at + 2))}\n-----END EC PRIVATE KEY-----` };
+  }
+  async function connect(orgId: string | undefined) {
+    const { pem } = await sec1Pem();
+    const created = await v2("/integrations/partners", { method: "POST", json: { type: "apple_search_ads", settings: { ...(orgId ? { org_id: orgId } : {}), client_id: "SEARCHADS.client", team_id: "SEARCHADS.team", key_id: "kid-1", private_key: pem } } });
+    expect(created.status).toBe(201);
+  }
+  async function sync(fetchFn: typeof fetch) {
+    const { syncAppleAdsNames } = await import("../src/services/ads/apple-ads.js");
+    const { secretKeyFrom } = await import("../src/services/secrets.js");
+    return syncAppleAdsNames({ db: h.db, fetch: fetchFn, now: h.now, secretKey: await secretKeyFrom(b64(new Uint8Array(32).fill(7)), null) }, "proj1");
+  }
+  const storedSettings = async () => (await h.db.select().from(schema.integrations).where(and(eq(schema.integrations.projectId, "proj1"), eq(schema.integrations.kind, "apple_search_ads"))))[0]!.settings as Record<string, any>;
+
+  type Seen = { url: string; method: string; context: string | null; auth: string | null; body: any };
+  /**
+   * A fake Apple speaking the Apple Ads Platform API as documented at
+   * https://developer.apple.com/documentation/apple-ads-platform-api: the OAuth token endpoint, `GET /v1/acls`
+   * (UserAclListResponse), and `POST /v1/campaigns/query` and `POST /v1/adgroups/query` (QueryRequest in,
+   * `{ result, pagination: { offset, pageSize, totalCount } }` out, where `pageSize` is the rows returned).
+   */
+  function fakeApple(o: {
+    acls: { id: number; orgId: number }[];
+    campaigns: Record<string, { id: number; name: string; deleted?: boolean }[]>;
+    adGroups: Record<string, { id: number; name: string; deleted?: boolean }[]>;
+    fail?: (url: string) => Response | undefined;
+    /** Ad accounts whose queries answer 403, as Apple does for an account the API can't read (live, 2026-12-07). */
+    forbidden?: number[];
+    /** "data": answer in the envelope the live API used for errors on 2026-12-04 (`data` instead of `result`). */
+    envelope?: "result" | "data";
+  }) {
+    const key = o.envelope ?? "result";
+    const seen: Seen[] = [];
+    const page = (rows: { deleted?: boolean }[], body: any) => {
+      const deletedFilter = (body?.filters ?? []).find((f: any) => f.field === "deleted");
+      const wanted = deletedFilter ? (Array.isArray(deletedFilter.value) ? deletedFilter.value : [deletedFilter.value]) : [false];
+      const matching = rows.filter((r) => wanted.includes(!!r.deleted));
+      const { offset = 0, pageSize = 20, fetchTotalCount = false } = body?.pagination ?? {};
+      const slice = matching.slice(offset, offset + pageSize);
+      return Response.json({ [key]: slice, pagination: { offset, pageSize: slice.length, ...(fetchTotalCount ? { totalCount: matching.length } : {}) } });
+    };
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      seen.push({ url, method: init?.method ?? "GET", context: headers.get("x-ap-context"), auth: headers.get("authorization"), body });
+      if (url.startsWith("https://appleid.apple.com/auth/oauth2/token?")) {
+        expect(new URL(url).searchParams.get("scope")).toBe("searchadsorg");
+        return Response.json({ access_token: "asa-token", token_type: "Bearer", expires_in: 3600, scope: "searchadsorg" });
+      }
+      const failed = o.fail?.(url);
+      if (failed) return failed;
+      expect(headers.get("authorization")).toBe("Bearer asa-token");
+      if (url === "https://api.ads.apple.com/v1/acls" && (init?.method ?? "GET") === "GET") {
+        expect(headers.get("x-ap-context")).toBeNull();
+        return Response.json({ [key]: { acls: o.acls.map((a) => ({ adAccount: { id: a.id, name: `Account ${a.id}`, orgId: a.orgId }, roles: ["Read Only"] })) } });
+      }
+      const account = headers.get("x-ap-context")?.match(/^adAccountId=(\d+)$/)?.[1];
+      if (!account) return Response.json({ error: { code: "INVALID_ARGUMENT", message: "X-AP-Context is required.", details: [] } }, { status: 400 });
+      if (o.forbidden?.includes(Number(account))) return Response.json({ error: { code: "FORBIDDEN", details: [{ code: "FORBIDDEN", message: "HTTP 403 Forbidden" }] } }, { status: 403 });
+      if (url === "https://api.ads.apple.com/v1/campaigns/query" && init?.method === "POST") return page(o.campaigns[account] ?? [], body);
+      if (url === "https://api.ads.apple.com/v1/adgroups/query" && init?.method === "POST") return page(o.adGroups[account] ?? [], body);
+      return Response.json({ error: { code: "NOT_FOUND", message: "Not found", details: [] } }, { status: 404 });
+    }) as typeof fetch;
+    return { fetch: fetchFn, seen };
+  }
+
+  it("signs the client secret with Apple's SEC1 key, loads campaign names and reports customers and revenue by campaign", async () => {
+    const { pair, pem } = await sec1Pem();
     const { appleAdsClientSecret } = await import("../src/services/ads/apple-ads.js");
     const jwt = await appleAdsClientSecret({ clientId: "SEARCHADS.client", teamId: "SEARCHADS.team", keyId: "kid-1", privateKeyPem: pem, nowMs: h.now().getTime() });
     const [hd, pl, sg] = jwt.split(".");
@@ -484,25 +551,29 @@ describe("Apple Search Ads", () => {
     }
     const [a1] = await h.db.select().from(schema.customers).where(eq(schema.customers.originalAppUserId, "a1"));
     await h.db.insert(schema.transactions).values({ id: "tx_asa", projectId: "proj1", customerId: a1!.id, appId: "app_ios", store: "app_store", storeTransactionId: "300001", productIdentifier: "pro_annual", kind: "purchase", purchasedAt: h.now(), revenueUsd: 39.99 });
-    const created = await v2("/integrations/partners", { method: "POST", json: { type: "apple_search_ads", settings: { org_id: "40669820", client_id: "SEARCHADS.client", team_id: "SEARCHADS.team", key_id: "kid-1", private_key: pem } } });
-    expect(created.status).toBe(201);
-    const appleFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.startsWith("https://appleid.apple.com/auth/oauth2/token?")) {
-        expect(new URL(url).searchParams.get("scope")).toBe("searchadsorg");
-        return Response.json({ access_token: "asa-token", token_type: "Bearer", expires_in: 3600 });
-      }
-      expect(new Headers(init?.headers).get("x-ap-context")).toBe("orgId=40669820");
-      if (url === "https://api.searchads.apple.com/api/v5/campaigns?limit=1000&offset=0") return Response.json({ data: [{ id: 542370539, name: "Brand US" }], pagination: { totalResults: 1 } });
-      if (url.startsWith("https://api.searchads.apple.com/api/v5/campaigns/542370539/adgroups")) return Response.json({ data: [{ id: 542317095, name: "Exact match" }] });
-      return new Response("not found", { status: 404 });
-    }) as typeof fetch;
-    // The service with a fake Apple (the harness's own fetch knows no Apple endpoints; see the API call below).
-    const { syncAppleAdsNames } = await import("../src/services/ads/apple-ads.js");
-    const { secretKeyFrom } = await import("../src/services/secrets.js");
-    expect(await syncAppleAdsNames({ db: h.db, fetch: appleFetch, now: h.now, secretKey: await secretKeyFrom(b64(new Uint8Array(32).fill(7)), null) }, "proj1")).toBe(1);
+    // A connection saved under v5: its org_id is the organization, which owns ad account 123456789.
+    await connect("40669820");
+    // 1,000 campaigns fill the first page (the documented maximum page size), Brand US is on the second, and a deleted
+    // campaign and ad group still carry names for customers attributed before they were deleted.
+    const filler = Array.from({ length: 1000 }, (_, i) => ({ id: 100000 + i, name: `Campaign ${i}` }));
+    const apple = fakeApple({
+      acls: [{ id: 123456789, orgId: 40669820 }],
+      campaigns: { "123456789": [...filler, { id: 542370539, name: "Brand US" }, { id: 777, name: "Old launch", deleted: true }] },
+      adGroups: { "123456789": [{ id: 542317095, name: "Exact match" }, { id: 888, name: "Old group", deleted: true }] },
+    });
+    expect(await sync(apple.fetch)).toBe(1002);
+
+    const campaignQueries = apple.seen.filter((c) => c.url === "https://api.ads.apple.com/v1/campaigns/query");
+    expect(campaignQueries.map((c) => c.body.pagination)).toEqual([{ offset: 0, pageSize: 1000, fetchTotalCount: true }, { offset: 1000, pageSize: 1000, fetchTotalCount: true }]);
+    expect(campaignQueries.every((c) => c.method === "POST" && c.context === "adAccountId=123456789")).toBe(true);
+    expect(campaignQueries[0]!.body.filters).toEqual([{ field: "deleted", operator: "IN", value: [false, true] }]);
+    expect(apple.seen.some((c) => c.url.startsWith("https://api.searchads.apple.com"))).toBe(false);
+    const names = (await storedSettings()).names;
+    expect(names.campaigns).toMatchObject({ "542370539": "Brand US", "777": "Old launch", "100999": "Campaign 999" });
+    expect(names.ad_groups).toEqual({ "542317095": "Exact match", "888": "Old group" });
+
     const report = await json(v2("/ads/apple_search_ads/report?range=28d"));
-    expect(report).toMatchObject({ object: "apple_search_ads_report", names_loaded: 1, last_sync_error: null });
+    expect(report).toMatchObject({ object: "apple_search_ads_report", last_sync_error: null });
     expect(report.campaigns).toEqual([
       { campaign_id: "542370539", name: "Brand US", customers: 2, paying_customers: 1, revenue: 39.99, revenue_per_customer: 20 },
       { campaign_id: "999", name: null, customers: 1, paying_customers: 0, revenue: 0, revenue_per_customer: 0 },
@@ -512,4 +583,84 @@ describe("Apple Search Ads", () => {
     expect(failed.status).toBe(422);
     expect((await json(v2("/ads/apple_search_ads/report"))).last_sync_error).toMatch(/HTTP 404/);
   });
+
+  it("finds the ad account from GET /v1/acls by ad account ID, by organization ID, or takes every account", async () => {
+    const two = { acls: [{ id: 111, orgId: 40669820 }, { id: 222, orgId: 40669820 }], campaigns: { "111": [{ id: 1, name: "One" }], "222": [{ id: 2, name: "Two" }] }, adGroups: { "111": [{ id: 11, name: "One group" }], "222": [{ id: 22, name: "Two group" }] } };
+    const contexts = (apple: ReturnType<typeof fakeApple>) => [...new Set(apple.seen.filter((c) => c.url.endsWith("/query")).map((c) => c.context))];
+
+    // The stored ID is an ad account: only that account is read.
+    await connect("222");
+    let apple = fakeApple(two);
+    expect(await sync(apple.fetch)).toBe(1);
+    expect(contexts(apple)).toEqual(["adAccountId=222"]);
+    expect((await storedSettings()).names).toEqual({ campaigns: { "2": "Two" }, ad_groups: { "22": "Two group" } });
+
+    // The stored ID is the organization (a v5 connection): every ad account in it is read.
+    const [row] = await h.db.select().from(schema.integrations).where(and(eq(schema.integrations.projectId, "proj1"), eq(schema.integrations.kind, "apple_search_ads")));
+    const setOrg = (org_id?: string) => h.db.update(schema.integrations).set({ settings: { ...(row!.settings as object), org_id } }).where(eq(schema.integrations.id, row!.id));
+    await setOrg("40669820");
+    apple = fakeApple(two);
+    expect(await sync(apple.fetch)).toBe(2);
+    expect(contexts(apple)).toEqual(["adAccountId=111", "adAccountId=222"]);
+
+    // No stored ID: every account the API user can read.
+    await setOrg(undefined);
+    apple = fakeApple(two);
+    expect(await sync(apple.fetch)).toBe(2);
+
+    // An ID that matches nothing fails with the accounts the user can read, and is recorded on the connection.
+    await setOrg("555");
+    apple = fakeApple(two);
+    await expect(sync(apple.fetch)).rejects.toThrow("Apple Ads ID 555 is neither an ad account nor an organization this API user can read. Its ad accounts: 111, 222.");
+    expect(apple.seen.some((c) => c.url.endsWith("/query"))).toBe(false);
+    expect((await storedSettings()).last_sync_error).toMatch(/Apple Ads ID 555/);
+
+    // An organization with no ad accounts.
+    apple = fakeApple({ acls: [], campaigns: {}, adGroups: {} });
+    await expect(sync(apple.fetch)).rejects.toThrow("This Apple Ads API user has no ad accounts.");
+  });
+
+  it("reads every ad account of an organization whose ID is also an ad account's, and skips accounts Apple forbids", async () => {
+    // Live shape (2026-12-07): the organization 40669820 is also the ID of an empty ad account, and a Basic account answers 403.
+    const org = {
+      acls: [{ id: 40669820, orgId: 40669820 }, { id: 333, orgId: 40669820 }, { id: 111, orgId: 40669820 }],
+      campaigns: { "111": [{ id: 1, name: "One" }] }, adGroups: { "111": [{ id: 11, name: "One group" }] }, forbidden: [333],
+    };
+    await connect("40669820");
+    let apple = fakeApple(org);
+    expect(await sync(apple.fetch)).toBe(1);
+    const contexts = [...new Set(apple.seen.filter((c) => c.url.endsWith("/query")).map((c) => c.context))];
+    expect(contexts).toEqual(["adAccountId=40669820", "adAccountId=333", "adAccountId=111"]);
+    expect((await storedSettings()).names).toEqual({ campaigns: { "1": "One" }, ad_groups: { "11": "One group" } });
+    expect((await storedSettings()).last_sync_error).toBeNull();
+
+    // When Apple forbids every account, the sync fails and says which.
+    apple = fakeApple({ ...org, forbidden: [40669820, 333, 111] });
+    await expect(sync(apple.fetch)).rejects.toThrow("Ad account 40669820: Apple answered HTTP 403: HTTP 403 Forbidden.");
+  });
+
+  it("reports Apple's error envelope and keeps the names it had", async () => {
+    await connect("123456789");
+    const ok = { acls: [{ id: 123456789, orgId: 40669820 }], campaigns: { "123456789": [{ id: 1, name: "Brand" }] }, adGroups: {} };
+    expect(await sync(fakeApple(ok).fetch)).toBe(1);
+    const forbidden = fakeApple({ ...ok, fail: (url) => url.endsWith("/campaigns/query") ? Response.json({ error: { code: "FORBIDDEN", message: "Access denied", details: [{ code: "INSUFFICIENT_ROLE", message: "The API user's role can't read campaigns in this ad account.", info: { field: "adAccountId" } }] } }, { status: 403 }) : undefined });
+    await expect(sync(forbidden.fetch)).rejects.toThrow("Apple answered HTTP 403: The API user's role can't read campaigns in this ad account.");
+    const s = await storedSettings();
+    expect(s.last_sync_error).toBe("Ad account 123456789: Apple answered HTTP 403: The API user's role can't read campaigns in this ad account.");
+    expect(s.names.campaigns).toEqual({ "1": "Brand" });
+    // Without details, the request-level message is used.
+    const limited = fakeApple({ ...ok, fail: (url) => url.endsWith("/acls") ? Response.json({ error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many requests", details: [] } }, { status: 429 }) : undefined });
+    await expect(sync(limited.fetch)).rejects.toThrow("Apple answered HTTP 429: Too many requests.");
+    // The live API's answer to a bad token (api.ads.apple.com/v1/acls, 2026-12-04).
+    const live = fakeApple({ ...ok, fail: (url) => url.endsWith("/acls") ? Response.json({ data: null, pagination: null, error: { errors: [{ messageCode: "UNAUTHORIZED", message: "Invalid token: 264a961a-c4c0-4b34-a538-31b715543253", field: "" }] } }, { status: 401 }) : undefined });
+    await expect(sync(live.fetch)).rejects.toThrow("Apple answered HTTP 401: Invalid token: 264a961a-c4c0-4b34-a538-31b715543253.");
+  });
+
+  it("reads answers in the `data` envelope too", async () => {
+    await connect("123456789");
+    const apple = fakeApple({ envelope: "data", acls: [{ id: 123456789, orgId: 40669820 }], campaigns: { "123456789": [{ id: 1, name: "Brand" }, { id: 2, name: "Generic" }] }, adGroups: { "123456789": [{ id: 11, name: "Exact" }] } });
+    expect(await sync(apple.fetch)).toBe(2);
+    expect((await storedSettings()).names).toEqual({ campaigns: { "1": "Brand", "2": "Generic" }, ad_groups: { "11": "Exact" } });
+  });
 });
+

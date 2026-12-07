@@ -673,15 +673,15 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
       "This is a connection: it sends no events. The attribution is saved on each customer as `$appleAdsCampaignId`, `$appleAdsAdGroupId`, `$appleAdsKeywordId`, `$appleAdsAdId`, `$claimType` and `$appleAdsCountryOrRegion`.",
       "The report, `GET /v2/projects/{project_id}/ads/apple_search_ads/report?range=90d`: for each campaign, its customers, paying customers, revenue to date and revenue per customer.",
       "The report counts production purchases only, in US dollars, with refunds negative, for customers first seen in the last 28 or 90 days or 12 months.",
-      "With an API user, RevenueDot signs in to Apple's Campaign Management API v5 and loads the names of up to 200 campaigns and their ad groups.",
+      "With an API user, RevenueDot signs in to Apple's [Apple Ads Platform API](https://developer.apple.com/documentation/apple-ads-platform-api) and loads the names of its campaigns and ad groups, including deleted ones.",
       "The API user's private key (PEM) is sealed with AES-256-GCM at rest and never shown again.",
     ],
     setup: [
       { name: "Turn on AdServices token collection", text: "In your iOS app, call `enableAdServicesAttributionTokenCollection()`. RevenueDot resolves each token with Apple and saves the campaign on the customer. No keys are needed for attribution." },
       { name: "Open the report", text: "In RevenueDot, open **Integrations → Apple Search Ads** to see customers and revenue by campaign." },
       { name: "Add an API user for names (optional)", text: "In Apple Search Ads, invite an API user (a read-only role is enough). Generate a P-256 key pair and upload the public key on the user's **API** tab." },
-      { name: "Enter the API user's details", text: "In RevenueDot, fill in **Organization ID** (Apple Search Ads, Account settings), **Client ID**, **Team ID** and **Key ID** from the API tab, and paste `private-key.pem` as **Private key (PEM)**. Click **Connect Apple Search Ads**." },
-      { name: "Load campaign names", text: "Click **Load campaign names**. RevenueDot loads up to 200 campaigns and their ad groups." },
+      { name: "Enter the API user's details", text: "In RevenueDot, optionally fill in **Organization or ad account ID** (empty reads every ad account the API user can see), then **Client ID**, **Team ID** and **Key ID** from the API tab, and paste `private-key.pem` as **Private key (PEM)**. Click **Connect Apple Search Ads**." },
+      { name: "Load campaign names", text: "Click **Load campaign names**. RevenueDot loads every campaign and ad group, page by page." },
     ],
     blocks: [
       {
