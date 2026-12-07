@@ -47,11 +47,12 @@ RevenueCat's flow (frames 11 and 12): an empty Paywalls page offers three starts
 Ours, in `DESIGN.md`'s look:
 - **Empty state** with three cards: *Use a template* (opens the gallery), *Start from scratch* (an empty stack with a package list and a purchase button), *Generate with AI* (hidden when no model is configured).
 - **Gallery** at `/projects/:id/paywalls/templates`: filter rail (Number of screens: single, multiple; Purchase method: in-app, web; Number of packages: any, 1, 2, 3; Number of tiers: any, 1, 2+) and a grid of live previews rendered by the same renderer as the editor, from the same JSON the SDK gets. Selecting a template asks for the offering (if the paywall has none yet) and creates the paywall from it.
-- **Ten templates**, each built from the 2026 conversion research (`company/docs/research/paywall-onboarding-2026.md`):
+- **Eleven templates**, each built from the 2026 conversion research (`company/docs/research/paywall-onboarding-2026.md`):
 
 | Id | Name | Screens | Method | Packages | Tiers | Built from |
 |---|---|---|---|---|---|---|
 | `trial_timeline` | Trial timeline | 1 | in-app | 2 | 1 | "How your free trial works" timeline: +23% trial starts (Blinkist) |
+| `trial_reminder` | Trial reminder | 2 | in-app | 2 | 1 | Two onboarding steps in a carousel (benefits, then "How your trial works" with Today, "Before your trial ends" with a reminder, and the charge day). A toggle (`tabs` with a `toggle` control: off is the first tab, on the second) shows or hides the reminder step; it never changes the plan or price, since Apple rejects free-trial switches under 3.1.2. Blinkist: +23% trial starts, reminder opt-in 6% → 74%. The app schedules the reminder itself. Ink accent, inverted in dark mode |
 | `annual_two_plan` | Annual first | 1 | in-app | 2 | 1 | Annual pre-selected with a savings badge: yearly share 37% → 63% |
 | `feature_hero` | Feature hero | 1 | in-app | 2 | 1 | Hero image, 3–5 benefits with icons |
 | `comparison` | Free vs Pro | 1 | in-app | 2 | 1 | A two-column comparison table (kept short: a long chart loses to a simple paywall) |

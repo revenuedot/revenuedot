@@ -62,6 +62,26 @@ describe("gallery templates", () => {
     expect((await call("POST", PW, {}, { ext: true, json: { template_id: "minimal", template_options: { accent_color: "orange" } } })).status).toBe(400);
   });
 
+  it("serves the trial reminder template to the SDK: two onboarding steps, a timeline and a reminder toggle", async () => {
+    await boot({ apiUrl: "https://api.example.test" });
+    const o = await offeringWithPackages("reminder", ["$rc_monthly", "$rc_annual"]);
+    const made = await call("POST", PW, {}, { ext: true, json: { offering_id: o, template_id: "trial_reminder", template_options: { app_name: "Scanner", terms_url: "https://example.com/terms", privacy_url: "https://example.com/privacy" } } });
+    expect(made.status).toBe(201);
+    expect(made.body).toMatchObject({ name: "Trial reminder", offering_id: o });
+    expect((await call("POST", `${ONE}/actions/publish`, { paywall_id: made.body.id })).status).toBe(200);
+    const off = (await sdkOfferings()).offerings.find((x: any) => x.identifier === "reminder");
+    expect(off.has_paywall_components).toBe(true);
+    const all = components(off.paywall_components.components_config);
+    expect(all.find((c) => c.type === "carousel")!.pages).toHaveLength(2);
+    const tabs = all.find((c) => c.type === "tabs")!;
+    expect(tabs.control.type).toBe("toggle");
+    expect(tabs.tabs.map((t: Json) => t.id)).toEqual(["reminder_off", "reminder_on"]);
+    expect(tabs.default_tab_id).toBe("reminder_on");
+    expect(all.filter((c) => c.type === "tab_control_toggle")).toHaveLength(1);
+    expect(all.filter((c) => c.type === "package").map((p) => [p.package_id, p.is_selected_by_default])).toEqual([["$rc_annual", true], ["$rc_monthly", false]]);
+    expect(Object.values(off.paywall_components.components_localizations.en_US)).toEqual(expect.arrayContaining(["Welcome to Scanner", "How your trial works", "Remind me before my trial ends", "Before your trial ends"]));
+  });
+
   it("every template publishes on an offering that has its packages", async () => {
     await boot();
     for (const t of PAYWALL_TEMPLATES) {

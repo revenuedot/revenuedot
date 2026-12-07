@@ -1,5 +1,5 @@
 /**
- * The paywall template gallery: ten layouts built from the 2026 conversion research
+ * The paywall template gallery: eleven layouts built from the 2026 conversion research
  * (company/docs/research/paywall-onboarding-2026.md, summarised in prd/paywalls/PRD.md). Every template is a function of
  * the offering's packages, the app name and brand colours, and returns paywall components the SDK decodes (the contract
  * tests decode each one with the iOS SDK's own models). Prices are `{{ product.* }}` variables, so the device shows the
@@ -51,9 +51,15 @@ export function planLabel(id: string): string {
 }
 const isAnnual = (id: string) => /annual|year/i.test(id);
 
-interface Theme { bg: string; bgDark: string; fg: string; fgDark: string; muted: string; mutedDark: string; accent: string; onAccent: string; card: string; cardDark: string; line: string; lineDark: string; selBg: string; selBgDark: string }
+interface Theme {
+  bg: string; bgDark: string; fg: string; fgDark: string; muted: string; mutedDark: string; accent: string; onAccent: string; card: string; cardDark: string; line: string; lineDark: string; selBg: string; selBgDark: string;
+  /** The accent in dark mode, for templates whose accent is ink (near-black on a near-black page). Unset: the light accent. */
+  accentDark?: string; onAccentDark?: string;
+}
 function theme(input: TemplateInput, base: Partial<Theme> = {}): Theme {
   const accent = input.colors?.accent ?? base.accent ?? "#111111";
+  // A customer's own accent applies to both modes, as in every other template.
+  const accentDark = input.colors?.accent ? undefined : base.accentDark;
   const bg = input.colors?.background ?? base.bg ?? "#ffffff";
   const dark = luminance(bg) < 0.4;
   const fg = input.colors?.text ?? base.fg ?? (dark ? "#ffffff" : "#111111");
@@ -61,7 +67,8 @@ function theme(input: TemplateInput, base: Partial<Theme> = {}): Theme {
     bg, bgDark: base.bgDark ?? (dark ? bg : "#0a0a0a"), fg, fgDark: base.fgDark ?? "#fafafa",
     muted: mix(fg, bg, 0.42), mutedDark: "#a3a3a3", accent, onAccent: luminance(accent) > 0.6 ? "#111111" : "#ffffff",
     card: base.card ?? mix(fg, bg, 0.96), cardDark: base.cardDark ?? (dark ? mix("#ffffff", bg, 0.9) : "#171717"),
-    line: mix(fg, bg, 0.84), lineDark: "#2a2a2a", selBg: mix(accent, bg, 0.92), selBgDark: mix(accent, "#0a0a0a", 0.82),
+    line: mix(fg, bg, 0.84), lineDark: "#2a2a2a", selBg: mix(accent, bg, 0.92), selBgDark: mix(accentDark ?? accent, "#0a0a0a", 0.82),
+    ...(accentDark ? { accentDark, onAccentDark: luminance(accentDark) > 0.6 ? "#111111" : "#ffffff" } : {}),
   };
 }
 function rgb(c: string): [number, number, number] { const v = c.replace("#", "").slice(0, 6).padEnd(6, "0"); return [0, 2, 4].map((i) => parseInt(v.slice(i, i + 2), 16) || 0) as [number, number, number]; }
@@ -95,7 +102,7 @@ class Kit {
   }
   features(items: [string, string][], o: { iconColor?: string } = {}) {
     return this.b.stack(items.map(([icon, text]) => this.b.stack([
-      this.icon(icon, { size: 22, color: o.iconColor ?? this.t.accent }),
+      this.icon(icon, { size: 22, color: o.iconColor ?? this.t.accent, colorDark: o.iconColor ? undefined : this.t.accentDark }),
       this.text(text, { size: 16, align: "leading" }),
     ], { dir: "horizontal", spacing: 12, align: "center" })), { spacing: 14, align: "leading", padding: pad(4, 4), name: "Features" });
   }
@@ -108,11 +115,11 @@ class Kit {
       this.muted(sub, { size: 13, align: "leading" }),
     ], { spacing: 2, align: "leading", size: sz(FILL, FIT) });
     const right = this.text(/life/i.test(p.id) ? "{{ product.price }}" : "{{ product.price_per_period_abbreviated }}", { size: 17, weight: "bold", align: "trailing", width: FIT });
-    const badge = o.badge ? { style: "overlay", alignment: "top_trailing", stack: b.stack([b.text(o.badge, { size: 11, weight: "bold", color: t.onAccent, width: FIT })], { size: sz(FIT, FIT), padding: pad(3, 8), bg: t.accent, shape: PILL, margin: { top: 0, bottom: 0, leading: 0, trailing: 14 } }) } : undefined;
+    const badge = o.badge ? { style: "overlay", alignment: "top_trailing", stack: b.stack([b.text(o.badge, { size: 11, weight: "bold", color: t.onAccent, colorDark: t.onAccentDark, width: FIT })], { size: sz(FIT, FIT), padding: pad(3, 8), bg: t.accent, bgDark: t.accentDark, shape: PILL, margin: { top: 0, bottom: 0, leading: 0, trailing: 14 } }) } : undefined;
     const card = b.stack(o.compact ? [this.text(p.label, { size: 15, weight: "semibold" }), this.text("{{ product.price_per_period_abbreviated }}", { size: 17, weight: "bold" }), this.muted(isAnnual(p.id) ? "{{ product.price_per_month }}/mo" : "{{ product.periodly }}", { size: 12 })] : [left, right], {
       dir: o.compact ? "vertical" : "horizontal", distribution: "space_between", spacing: o.compact ? 4 : 12, padding: o.compact ? pad(18, 10) : pad(16, 16),
       size: sz(FILL, FIT), bg: t.bg, bgDark: t.bgDark, shape: rounded(14), border: { color: scheme(t.line, t.lineDark), width: 1.5 }, badge,
-      overrides: [{ conditions: [{ type: "selected" }], properties: { border: { color: scheme(t.accent), width: 2.5 }, background: colorBg(t.selBg, t.selBgDark) } }],
+      overrides: [{ conditions: [{ type: "selected" }], properties: { border: { color: scheme(t.accent, t.accentDark), width: 2.5 }, background: colorBg(t.selBg, t.selBgDark) } }],
     });
     return b.pkg(p.id, selected, card, p.label);
   }
@@ -126,8 +133,9 @@ class Kit {
     const t = this.t, b = this.b;
     const label = o.label ?? "Continue";
     // The default label switches to the trial wording when the selected package has a free trial; a custom label stays.
-    const text = o.label === undefined ? b.textIntro(label, "Start free trial", { size: 17, weight: "semibold", color: t.onAccent }) : b.text(label, { size: 17, weight: "semibold", color: t.onAccent });
-    return b.purchase(b.stack([text], { padding: pad(16, 16), bg: t.accent, shape: PILL, size: sz(FILL, FIT) }), o.method ?? "in_app_checkout");
+    const style = { size: 17, weight: "semibold" as const, color: t.onAccent, colorDark: t.onAccentDark };
+    const text = o.label === undefined ? b.textIntro(label, "Start free trial", style) : b.text(label, style);
+    return b.purchase(b.stack([text], { padding: pad(16, 16), bg: t.accent, bgDark: t.accentDark, shape: PILL, size: sz(FILL, FIT) }), o.method ?? "in_app_checkout");
   }
   /** "No commitment", the disclosure line, and Restore · Terms · Privacy. */
   fine(o: { reassure?: boolean } = {}) {
@@ -151,7 +159,7 @@ class Kit {
   }
   done(main: Json, footer: Json | null, bg?: Json) { return this.b.doc(main, footer, bg ?? colorBg(this.t.bg, this.t.bgDark)); }
   heroIcon(name: string, size = 64) {
-    return this.icon(name, { size: Math.round(size * 0.5), color: this.t.onAccent, bg: this.t.accent, bgShape: "rectangle", padding: pad(Math.round(size * 0.25)) });
+    return this.icon(name, { size: Math.round(size * 0.5), color: this.t.onAccent, colorDark: this.t.onAccentDark, bg: this.t.accent, bgDark: this.t.accentDark, bgShape: "rectangle", padding: pad(Math.round(size * 0.25)) });
   }
 }
 
@@ -167,8 +175,46 @@ export const PAYWALL_TEMPLATES: GalleryTemplate[] = [
         { icon: "unlock", title: "Today", description: `Get full access to ${k.app} and everything in it.` },
         { icon: "bell", title: "Before it ends", description: "We remind you that your trial is ending." },
         { icon: "star", title: "After {{ product.offer_period_with_unit }}", description: "You are charged {{ product.price_per_period }}. Cancel anytime before." },
-      ], { baseUrl: k.icons, color: k.t.fg, muted: k.t.muted, accent: k.t.accent, iconColor: k.t.onAccent, line: k.t.line });
+      ], { baseUrl: k.icons, color: k.t.fg, colorDark: k.t.fgDark, muted: k.t.muted, mutedDark: k.t.mutedDark, accent: k.t.accent, iconColor: k.t.onAccent, line: k.t.line, lineDark: k.t.lineDark });
       return k.done(k.main([k.topBar(), k.title("How your free trial works"), tl, k.plansList(2)]), k.footer());
+    },
+  },
+  {
+    id: "trial_reminder", name: "Trial reminder", description: "Two onboarding steps: benefits, then a trial timeline with a reminder switch. Two plans below, yearly selected.",
+    screens: 2, purchase_method: "in_app", packages: 2, tiers: 1, tags: ["trial", "timeline", "onboarding", "reminder", "multi-page"],
+    evidence: "A trial timeline that offers a reminder: +23% trial starts, reminder opt-in from 6% to 74% (Blinkist); 2-page paywalls convert 37% better than 1 (Superwall).",
+    build(input = {}) {
+      // Ink accent, inverted in dark mode. The switch only changes the reminder step, never the plan or the price: Apple
+      // rejects switches that add or remove a free trial (guideline 3.1.2), and this one does neither.
+      const k = new Kit(input, theme(input, { accent: "#111111", accentDark: "#fafafa" }));
+      const b = k.b, t = k.t;
+      const accentDark = t.accentDark ?? t.accent;
+      const step = (n: number) => k.text(`STEP ${n} OF 2`, { size: 12, weight: "semibold", align: "leading", color: t.muted, colorDark: t.mutedDark });
+      const page = (name: string, children: Json[]) => b.stack(children, {
+        name, spacing: 14, padding: pad(22, 20), align: "leading", distribution: "start", size: sz(FILL, fixed(410)), bg: t.card, bgDark: t.cardDark, shape: rounded(20),
+      });
+      const welcome = page("Step 1", [
+        step(1), k.heroIcon("sparkles", 56), k.title(`Welcome to ${k.app}`, 26, "leading"),
+        k.features([["check_circle", "Every feature, no limits"], ["sync", "Your data on all your devices"], ["shield_check", "Private and secure"]]),
+        k.muted("Swipe to see how your free trial works", { size: 13, align: "leading" }),
+      ]);
+      const tl = (reminder: boolean) => b.timeline([
+        { icon: "unlock", title: "Today", description: `Full access to ${k.app}, free.` },
+        ...(reminder ? [{ icon: "bell", title: "Before your trial ends", description: "We send you a reminder." }] : []),
+        { icon: "star", title: "After {{ product.offer_period_with_unit }}", description: "You pay {{ product.price_per_period }}. Cancel anytime before." },
+      ], { baseUrl: k.icons, color: t.fg, colorDark: t.fgDark, muted: t.muted, mutedDark: t.mutedDark, accent: t.accent, accentDark: t.accentDark, iconColor: t.onAccent, iconColorDark: t.onAccentDark, line: t.line, lineDark: t.lineDark });
+      const control = b.stack([
+        k.text("Remind me before my trial ends", { size: 15, weight: "medium", align: "leading" }),
+        b.toggle({ trackOn: t.accent, trackOnDark: accentDark, trackOff: t.line, trackOffDark: "#3a3a3a", thumbOn: t.onAccent, thumbOnDark: t.onAccentDark ?? t.onAccent, thumbOff: "#ffffff", thumbOffDark: "#fafafa" }),
+      ], { dir: "horizontal", spacing: 12, align: "center", distribution: "space_between", padding: pad(12, 14), size: sz(FILL, FIT), bg: t.bg, bgDark: t.bgDark, shape: rounded(12), name: "Reminder switch" });
+      const reminder = b.toggleTabs(
+        { id: "reminder_off", name: "No reminder", content: [tl(false), b.tabControl()] },
+        { id: "reminder_on", name: "Reminder", content: [tl(true), b.tabControl()] },
+        control, { spacing: 16 },
+      );
+      const trial = page("Step 2", [step(2), k.title("How your trial works", 24, "leading"), reminder]);
+      const steps = b.carousel([welcome, trial], { peek: 0, spacing: 12, dot: t.line, dotDark: "#3a3a3a", dotActive: t.accent, dotActiveDark: accentDark });
+      return k.done(k.main([k.topBar(), steps, k.plansList(2)], { spacing: 16 }), k.footer());
     },
   },
   {

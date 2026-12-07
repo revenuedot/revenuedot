@@ -180,7 +180,7 @@ const RD = {
   sdk: "Works with the stock RevenueCat SDKs (set the proxy URL), plus hard forks of all ten SDKs on GitHub",
   stores: "App Store, Google Play, Amazon Appstore, Samsung Galaxy Store, Roku, Stripe and Paddle",
   web: "Hosted Stripe checkout, purchase links, funnels, web discounts and custom pay domains",
-  paywalls: "Template gallery (10 templates), visual editor, AI generator, localization, no app release needed",
+  paywalls: "Template gallery (11 templates), visual editor, AI generator, localization, no app release needed",
   experiments: "Audiences, targeting rules with placements and schedules, and offering A/B experiments with chance to win",
   charts: "43 charts with filters, segments, 14 display currencies and CSV export",
   integrations: "36 integrations, plus webhooks and scheduled data exports (CSV or Parquet to S3, R2, GCS, Azure or email)",
