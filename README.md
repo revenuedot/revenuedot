@@ -14,10 +14,15 @@ New apps install the RevenueDot SDK for their platform. Apps on RevenueCat keep 
 
 RevenueDot is the open-source RevenueCat alternative: the first release is [v2026.10.03](https://github.com/revenuedot/revenuedot/releases/tag/v2026.10.03), it has run in production beside RevenueCat since 2026-10-02, and RevenueDot Cloud Pro is free until your apps make $10,000 a month, then 0.5% of revenue above that, never more than $999 a month; Enterprise is custom. The server is AGPL-3.0 and the SDKs are MIT.
 
-**[Start for free on RevenueDot Cloud](https://app.revenuedot.app/signup)** · [Add in-app purchases](https://revenuedot.app/add-in-app-purchases) · [Migrate from RevenueCat](#migrate-from-revenuecat-in-three-steps) · [Docs](https://revenuedot.app/docs) · [Pricing](#pricing) · [Compare](#revenuedot-compared) · [FAQ](#faq)
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.es.md">Español</a>
+</p>
+
+**[Start for free on RevenueDot Cloud](https://app.revenuedot.app/signup)** · [Quickstart](#30-second-quickstart) · [Migrate from RevenueCat](#migrate-from-revenuecat-in-three-steps) · [Docs](https://revenuedot.app/docs) · [Pricing](#pricing) · [Compare](#revenuedot-compared) · [FAQ](#faq)
 
 [![Star this repo on GitHub](https://img.shields.io/github/stars/revenuedot/revenuedot?style=for-the-badge&logo=github&label=Star%20this%20repo&color=F7B500)](https://github.com/revenuedot/revenuedot)
 
+[![Latest Release](https://img.shields.io/github/v/release/revenuedot/revenuedot?label=release&color=0A0A0A)](https://github.com/revenuedot/revenuedot/releases/latest)
 [![Server: AGPL-3.0](https://img.shields.io/badge/server-AGPL--3.0-0A0A0A)](LICENSING.md)
 [![SDKs: MIT](https://img.shields.io/badge/SDKs-MIT-0A0A0A)](#sdks)
 [![Works with the RevenueCat SDK](https://img.shields.io/badge/works%20with-the%20RevenueCat%20SDK-0A0A0A)](#compatibility)
@@ -31,6 +36,30 @@ RevenueDot is the open-source RevenueCat alternative: the first release is [v202
 <sub>Example data. <a href="https://revenuedot.app/videos/revenuedot-dashboard-tour.mp4">Watch the dashboard tour</a> · <a href="https://revenuedot.app/videos/revenuedot-chatgpt-demo.mp4">87 seconds of RevenueDot run from ChatGPT</a> · <a href="https://revenuedot.app/videos/revenuedot-platform-demo.mp4">The whole platform in 2½ minutes</a> (<a href="https://www.youtube.com/watch?v=iZH8eTC5B1c">on YouTube</a>)</sub>
 
 </div>
+
+## 30-second quickstart
+
+**1. Switch from RevenueCat (keep your existing SDK — 1 line):**
+
+```swift
+// iOS (Swift) — same 1-line proxyURL on Android, React Native/Expo, Flutter, Unity, Capacitor
+Purchases.proxyURL = URL(string: "https://api.revenuedot.app")!
+Purchases.configure(withAPIKey: "appl_...") // unchanged
+```
+
+**2. Or self-host the entire stack with Docker + Postgres:**
+
+```bash
+git clone https://github.com/revenuedot/revenuedot.git && cd revenuedot
+docker compose up -d
+# Dashboard: http://localhost:5173 · API: http://localhost:3000
+```
+
+**3. Or connect Claude Code / Cursor / ChatGPT via MCP (38 tools, OAuth 2.1):**
+
+```bash
+claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
+```
 
 ## In one minute
 
