@@ -27,7 +27,9 @@ const MAX_PAGES = 50;
 
 const I = schema.integrations;
 
-export class AppleAdsError extends Error {}
+export class AppleAdsError extends Error {
+  constructor(message: string, readonly status?: number) { super(message); }
+}
 
 const b64url = (b: Uint8Array | string) => {
   const bytes = typeof b === "string" ? new TextEncoder().encode(b) : b;
@@ -82,7 +84,7 @@ async function appleJson(fetchFn: typeof fetch, url: string, init: RequestInit):
   const first = Array.isArray(err?.errors) ? err.errors[0] : null;
   const raw = j?.error_description ?? err?.details?.[0]?.message ?? first?.message ?? err?.message ?? first?.messageCode ?? err?.code;
   const why = typeof raw === "string" ? raw.trim().replace(/\.+$/, "") : "";
-  if (!res.ok) throw new AppleAdsError(`Apple answered HTTP ${res.status}${why ? `: ${why}` : ""}.`);
+  if (!res.ok) throw new AppleAdsError(`Apple answered HTTP ${res.status}${why ? `: ${why}` : ""}.`, res.status);
   const code = err?.code ?? first?.messageCode;
   if (code) throw new AppleAdsError(`Apple answered ${code}${why && why !== code ? `: ${why}` : ""}.`);
   return j;
@@ -109,7 +111,11 @@ async function queryAll(fetchFn: typeof fetch, url: string, headers: Record<stri
   return rows;
 }
 
-/** The ad accounts to read: those whose ID or organization ID is the stored ID, or every one when none is stored. */
+/**
+ * The ad accounts to read: every account in the organization when the stored ID is an organization ID, else the one ad
+ * account with that ID, or every account when none is stored. An organization's ID is often also the ID of one of its
+ * ad accounts, so the organization wins.
+ */
 async function adAccountIds(fetchFn: typeof fetch, auth: Record<string, string>, stored: string | undefined): Promise<string[]> {
   const j = await appleJson(fetchFn, `${APPLE_ADS_API}/acls`, { headers: auth });
   const p = payloadOf(j);
@@ -121,7 +127,7 @@ async function adAccountIds(fetchFn: typeof fetch, auth: Record<string, string>,
   if (!want) return accounts.map((a) => String(a.id));
   const own = accounts.filter((a) => String(a.id) === want);
   const inOrg = accounts.filter((a) => String(a.orgId) === want);
-  const pick = own.length ? own : inOrg;
+  const pick = inOrg.length ? inOrg : own;
   if (!pick.length) throw new AppleAdsError(`Apple Ads ID ${want} is neither an ad account nor an organization this API user can read. Its ad accounts: ${accounts.map((a) => a.id).join(", ")}.`);
   return pick.map((a) => String(a.id));
 }
@@ -142,13 +148,24 @@ export async function syncAppleAdsNames(d: { db: DB; fetch: typeof fetch; now: (
     const auth = { authorization: `Bearer ${tok.access_token}`, accept: "application/json" };
     const campaigns: Record<string, string> = {}, adGroups: Record<string, string> = {};
     const keep = (into: Record<string, string>) => (r: { id?: number | string; name?: string }) => { if (r.id !== undefined && r.id !== null && r.name) into[String(r.id)] = r.name; };
+    // Apple answers 403 for an ad account the API can't read (a Basic account, checked live 2026-12-07); skip it, and fail
+    // only when no account could be read.
+    let read = 0, forbidden: AppleAdsError | undefined;
     for (const account of await adAccountIds(d.fetch, auth, s.org_id === undefined || s.org_id === null ? undefined : String(s.org_id))) {
       const headers = { ...auth, "x-ap-context": `adAccountId=${account}` };
-      // Deleted campaigns and ad groups come back only when a filter asks for them; customers may still be attributed to them.
-      (await queryAll(d.fetch, `${APPLE_ADS_API}/campaigns/query`, headers, [{ field: "deleted", operator: "IN", value: [false, true] }])).forEach(keep(campaigns));
-      (await queryAll(d.fetch, `${APPLE_ADS_API}/adgroups/query`, headers, [])).forEach(keep(adGroups));
-      (await queryAll(d.fetch, `${APPLE_ADS_API}/adgroups/query`, headers, [{ field: "deleted", operator: "EQUALS", value: true }])).forEach(keep(adGroups));
+      const c: Record<string, string> = {}, g: Record<string, string> = {};
+      try {
+        // Deleted campaigns and ad groups come back only when a filter asks for them; customers may still be attributed to them.
+        (await queryAll(d.fetch, `${APPLE_ADS_API}/campaigns/query`, headers, [{ field: "deleted", operator: "IN", value: [false, true] }])).forEach(keep(c));
+        (await queryAll(d.fetch, `${APPLE_ADS_API}/adgroups/query`, headers, [])).forEach(keep(g));
+        (await queryAll(d.fetch, `${APPLE_ADS_API}/adgroups/query`, headers, [{ field: "deleted", operator: "EQUALS", value: true }])).forEach(keep(g));
+      } catch (e) {
+        if (e instanceof AppleAdsError && e.status === 403) { forbidden ??= new AppleAdsError(`Ad account ${account}: ${e.message}`, 403); continue; }
+        throw e;
+      }
+      Object.assign(campaigns, c); Object.assign(adGroups, g); read++;
     }
+    if (!read && forbidden) throw forbidden;
     await d.db.update(I).set({ settings: { ...row.settings, names: { campaigns, ad_groups: adGroups }, last_sync_at: now.getTime(), last_sync_error: null }, lastError: null, consecutiveFailures: 0, lastDeliveredAt: now }).where(eq(I.id, row.id));
     // Customers attributed to these campaigns now carry the names (customer_attribution, charts, audiences).
     await resyncAppleAdsNames(d.db, projectId, now);

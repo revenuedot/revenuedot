@@ -492,6 +492,8 @@ describe("Apple Search Ads", () => {
     campaigns: Record<string, { id: number; name: string; deleted?: boolean }[]>;
     adGroups: Record<string, { id: number; name: string; deleted?: boolean }[]>;
     fail?: (url: string) => Response | undefined;
+    /** Ad accounts whose queries answer 403, as Apple does for an account the API can't read (live, 2026-12-07). */
+    forbidden?: number[];
     /** "data": answer in the envelope the live API used for errors on 2026-12-04 (`data` instead of `result`). */
     envelope?: "result" | "data";
   }) {
@@ -523,6 +525,7 @@ describe("Apple Search Ads", () => {
       }
       const account = headers.get("x-ap-context")?.match(/^adAccountId=(\d+)$/)?.[1];
       if (!account) return Response.json({ error: { code: "INVALID_ARGUMENT", message: "X-AP-Context is required.", details: [] } }, { status: 400 });
+      if (o.forbidden?.includes(Number(account))) return Response.json({ error: { code: "FORBIDDEN", details: [{ code: "FORBIDDEN", message: "HTTP 403 Forbidden" }] } }, { status: 403 });
       if (url === "https://api.ads.apple.com/v1/campaigns/query" && init?.method === "POST") return page(o.campaigns[account] ?? [], body);
       if (url === "https://api.ads.apple.com/v1/adgroups/query" && init?.method === "POST") return page(o.adGroups[account] ?? [], body);
       return Response.json({ error: { code: "NOT_FOUND", message: "Not found", details: [] } }, { status: 404 });
@@ -617,6 +620,25 @@ describe("Apple Search Ads", () => {
     await expect(sync(apple.fetch)).rejects.toThrow("This Apple Ads API user has no ad accounts.");
   });
 
+  it("reads every ad account of an organization whose ID is also an ad account's, and skips accounts Apple forbids", async () => {
+    // Live shape (2026-12-07): the organization 40669820 is also the ID of an empty ad account, and a Basic account answers 403.
+    const org = {
+      acls: [{ id: 40669820, orgId: 40669820 }, { id: 333, orgId: 40669820 }, { id: 111, orgId: 40669820 }],
+      campaigns: { "111": [{ id: 1, name: "One" }] }, adGroups: { "111": [{ id: 11, name: "One group" }] }, forbidden: [333],
+    };
+    await connect("40669820");
+    let apple = fakeApple(org);
+    expect(await sync(apple.fetch)).toBe(1);
+    const contexts = [...new Set(apple.seen.filter((c) => c.url.endsWith("/query")).map((c) => c.context))];
+    expect(contexts).toEqual(["adAccountId=40669820", "adAccountId=333", "adAccountId=111"]);
+    expect((await storedSettings()).names).toEqual({ campaigns: { "1": "One" }, ad_groups: { "11": "One group" } });
+    expect((await storedSettings()).last_sync_error).toBeNull();
+
+    // When Apple forbids every account, the sync fails and says which.
+    apple = fakeApple({ ...org, forbidden: [40669820, 333, 111] });
+    await expect(sync(apple.fetch)).rejects.toThrow("Ad account 40669820: Apple answered HTTP 403: HTTP 403 Forbidden.");
+  });
+
   it("reports Apple's error envelope and keeps the names it had", async () => {
     await connect("123456789");
     const ok = { acls: [{ id: 123456789, orgId: 40669820 }], campaigns: { "123456789": [{ id: 1, name: "Brand" }] }, adGroups: {} };
@@ -624,7 +646,7 @@ describe("Apple Search Ads", () => {
     const forbidden = fakeApple({ ...ok, fail: (url) => url.endsWith("/campaigns/query") ? Response.json({ error: { code: "FORBIDDEN", message: "Access denied", details: [{ code: "INSUFFICIENT_ROLE", message: "The API user's role can't read campaigns in this ad account.", info: { field: "adAccountId" } }] } }, { status: 403 }) : undefined });
     await expect(sync(forbidden.fetch)).rejects.toThrow("Apple answered HTTP 403: The API user's role can't read campaigns in this ad account.");
     const s = await storedSettings();
-    expect(s.last_sync_error).toBe("Apple answered HTTP 403: The API user's role can't read campaigns in this ad account.");
+    expect(s.last_sync_error).toBe("Ad account 123456789: Apple answered HTTP 403: The API user's role can't read campaigns in this ad account.");
     expect(s.names.campaigns).toEqual({ "1": "Brand" });
     // Without details, the request-level message is used.
     const limited = fakeApple({ ...ok, fail: (url) => url.endsWith("/acls") ? Response.json({ error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many requests", details: [] } }, { status: 429 }) : undefined });
