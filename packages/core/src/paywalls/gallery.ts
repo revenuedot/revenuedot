@@ -170,12 +170,13 @@ export const PAYWALL_TEMPLATES: GalleryTemplate[] = [
     id: "trial_timeline", name: "Trial timeline", description: "Explains the free trial day by day, then two plans with yearly selected.",
     screens: 1, purchase_method: "in_app", packages: 2, tiers: 1, tags: ["trial", "timeline"], evidence: "A “how your free trial works” timeline: +23% trial starts and 55% fewer complaints (Blinkist).",
     build(input = {}) {
-      const k = new Kit(input, theme(input, { accent: "#111111" }));
+      // Ink accent, inverted in dark mode (as in Trial reminder), so the button and icons stay readable on a dark page.
+      const k = new Kit(input, theme(input, { accent: "#111111", accentDark: "#fafafa" }));
       const tl = k.b.timeline([
         { icon: "unlock", title: "Today", description: `Get full access to ${k.app} and everything in it.` },
         { icon: "bell", title: "Before it ends", description: "We remind you that your trial is ending." },
         { icon: "star", title: "After {{ product.offer_period_with_unit }}", description: "You are charged {{ product.price_per_period }}. Cancel anytime before." },
-      ], { baseUrl: k.icons, color: k.t.fg, colorDark: k.t.fgDark, muted: k.t.muted, mutedDark: k.t.mutedDark, accent: k.t.accent, iconColor: k.t.onAccent, line: k.t.line, lineDark: k.t.lineDark });
+      ], { baseUrl: k.icons, color: k.t.fg, colorDark: k.t.fgDark, muted: k.t.muted, mutedDark: k.t.mutedDark, accent: k.t.accent, accentDark: k.t.accentDark, iconColor: k.t.onAccent, iconColorDark: k.t.onAccentDark, line: k.t.line, lineDark: k.t.lineDark });
       return k.done(k.main([k.topBar(), k.title("How your free trial works"), tl, k.plansList(2)]), k.footer());
     },
   },
