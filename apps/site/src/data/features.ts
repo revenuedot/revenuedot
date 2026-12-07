@@ -1890,7 +1890,7 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
     card: "Connect ChatGPT, Claude, Cursor and Codex to your project with one URL and OAuth, with 38 tools.",
     label: "Feature",
     title: "Set up in-app subscriptions with an AI coding agent and MCP server",
-    metaTitle: "Set Up In-App Subscriptions With an AI Coding Agent & MCP",
+    metaTitle: "AI Coding Agent Setup for In-App Subscriptions",
     metaDescription:
       "Use Claude Code, Cursor, Codex or ChatGPT to set up in-app subscriptions end to end via RevenueDot's 38-tool MCP server, Agent Skills plugin and Test Store.",
     answer:
