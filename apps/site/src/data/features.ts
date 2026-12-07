@@ -1319,7 +1319,7 @@ export function verifySignature(rawBody, header, secret, { now = new Date(), tol
       },
       {
         q: "Do RevenueCat webhook handlers work with RevenueDot?",
-        a: "Yes. The payload follows RevenueCat's webhook format field for field, and RevenueDot sends 19 of the 21 event types. Only the endpoint URL and the signature secret change. The authorization header setting works the same way.",
+        a: "Yes. The payload follows RevenueCat's webhook format field for field, and RevenueDot sends 20 of the 22 event types. Only the endpoint URL and the signature secret change. The authorization header setting works the same way.",
       },
       {
         q: "What happens when my webhook endpoint is down?",

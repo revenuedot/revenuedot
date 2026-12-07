@@ -1055,7 +1055,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
       "`POST` with `Content-Type: application/json` and the body `{\"api_version\":\"1.0\",\"event\":{...}}`, with the field names and values of RevenueCat's webhooks.",
       "`X-RevenueCat-Webhook-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<raw body>` keyed with your `whsec_` signing secret. It is signed again on every attempt.",
       "Your optional `authorization_header`, sent verbatim as the `Authorization` header. `User-Agent` is `RevenueDot-Webhooks/1.0`.",
-      "19 of RevenueCat's 21 event types: `TEST`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`, `UNCANCELLATION`, `NON_RENEWING_PURCHASE`, `SUBSCRIPTION_PAUSED`, `EXPIRATION`, `BILLING_ISSUE`, `PRODUCT_CHANGE`, `SUBSCRIPTION_EXTENDED`, `REFUND_REVERSED`, `TRANSFER`, `VIRTUAL_CURRENCY_TRANSACTION`, `EXPERIMENT_ENROLLMENT`, `PRICE_INCREASE_CONSENT_REQUIRED`, `PRICE_INCREASE_CONSENT_APPROVED`, `PURCHASE_REDEEMED` and `SUBSCRIBER_ALIAS` (opt-in).",
+      "20 of RevenueCat's 22 event types: `TEST`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`, `UNCANCELLATION`, `NON_RENEWING_PURCHASE`, `SUBSCRIPTION_PAUSED`, `EXPIRATION`, `BILLING_ISSUE`, `PRODUCT_CHANGE`, `SUBSCRIPTION_EXTENDED`, `REFUND_REVERSED`, `TRANSFER`, `VIRTUAL_CURRENCY_TRANSACTION`, `EXPERIMENT_ENROLLMENT`, `PRICE_INCREASE_CONSENT_REQUIRED`, `PRICE_INCREASE_CONSENT_APPROVED`, `PURCHASE_REDEEMED`, `SUBSCRIBER_ALIAS` (opt-in) and `EXPERIMENT_EXPOSURE` (opt-in).",
       "Opt-in funnel types of RevenueDot's own: `FUNNEL_VIEWED`, `FUNNEL_STEP_COMPLETED` and `FUNNEL_PURCHASE`. Only webhooks that name them in `event_types` get them.",
       "Opt-in paywall types from the SDK: `PAYWALL_IMPRESSION`, `PAYWALL_CLOSE`, `PAYWALL_CANCEL`, `PAYWALL_EXIT_OFFER`, `PAYWALL_COMPONENT_INTERACTED`, `PAYWALL_PURCHASE_INITIATED` and `PAYWALL_PURCHASE_ERROR`. Only webhooks that name them in `event_types` get them. RevenueCat sends no paywall events to webhooks.",
     ],
@@ -1068,7 +1068,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
     ],
     blocks: [
       {
-        h2: "The 21 event types and which ones RevenueDot sends",
+        h2: "The 22 event types and which ones RevenueDot sends",
         table: {
           head: ["Event type", "Sent", "When it is sent"],
           rows: [
@@ -1087,6 +1087,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
             ["`TRANSFER`", "Yes", "A purchase moves to another app user ID"],
             ["`VIRTUAL_CURRENCY_TRANSACTION`", "Yes", "A product grant credits a balance"],
             ["`EXPERIMENT_ENROLLMENT`", "Yes", "A customer joins an offering experiment"],
+            ["`EXPERIMENT_EXPOSURE`", "Opt-in", "A customer in an experiment sees a paywall for the first time; only webhooks that name it get it"],
             ["`PRICE_INCREASE_CONSENT_REQUIRED`", "Yes", "The store asks the customer to accept a higher price"],
             ["`PRICE_INCREASE_CONSENT_APPROVED`", "Yes", "The customer accepted the higher price"],
             ["`PURCHASE_REDEEMED`", "Yes", "A web purchase is redeemed in the app with a redemption link"],
@@ -1094,7 +1095,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
             ["`TEMPORARY_ENTITLEMENT_GRANT`", "Never", "RevenueDot never grants access it has not verified"],
             ["`INVOICE_ISSUANCE`", "Never", "RevenueDot has no billing engine that issues invoices"],
           ],
-          caption: "All 21 types are valid in a webhook's event filter. The two marked Never stay filters that never fire.",
+          caption: "All 22 types are valid in a webhook's event filter. The two marked Never stay filters that never fire.",
         },
       },
       {
@@ -1131,7 +1132,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
     ],
     faq: [
       { q: "How do I verify a RevenueDot webhook signature?", a: "The `X-RevenueCat-Webhook-Signature` header is `t=<unix seconds>,v1=<hex>`. Compute the HMAC-SHA256 of `<t>.<raw body>` with your `whsec_` signing secret, compare it with `v1` in constant time, and refuse a `t` older than a few minutes. Use the raw request bytes." },
-      { q: "Which event types does RevenueDot send in webhooks?", a: "19 of RevenueCat's 21 types, including `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`, `EXPIRATION` and `BILLING_ISSUE`. `TEMPORARY_ENTITLEMENT_GRANT` and `INVOICE_ISSUANCE` are valid filters but never sent. `SUBSCRIBER_ALIAS` is opt-in." },
+      { q: "Which event types does RevenueDot send in webhooks?", a: "20 of RevenueCat's 22 types, including `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`, `EXPIRATION` and `BILLING_ISSUE`. `TEMPORARY_ENTITLEMENT_GRANT` and `INVOICE_ISSUANCE` are valid filters but never sent. `SUBSCRIBER_ALIAS` and `EXPERIMENT_EXPOSURE` are opt-in." },
       { q: "Do my RevenueCat webhook handlers work with RevenueDot?", a: "Yes. The payload shape, field names, signature header and retry schedule follow [RevenueCat's webhooks](https://www.revenuecat.com/docs/integrations/webhooks) (checked October 2026), so a handler written for RevenueCat works unchanged. Runnable receivers exist for [Node.js](https://github.com/revenuedot/examples/tree/main/backend/node-express-webhook), [Next.js](https://github.com/revenuedot/examples/tree/main/backend/nextjs-webhook), [Python](https://github.com/revenuedot/examples/tree/main/backend/python-fastapi-webhook) and [Go](https://github.com/revenuedot/examples/tree/main/backend/go-webhook)." },
       { q: "How many times does RevenueDot retry a failed webhook?", a: "5 retries, after 2.5, 5, 10, 20 and 40 minutes, so 6 attempts in all. Only an HTTP 200 answer counts as delivered. After the last attempt the delivery is marked failed, and you can resend it from the delivery log." },
       { q: "Why is my webhook not arriving?", a: "Check the delivery log for the HTTP status of each attempt. Common causes are an answer other than 200, a timeout over 60 seconds, a paused webhook, or an environment or event type filter that excludes the event. See the [webhooks not arriving](/docs/help/webhooks-not-arriving) help page." },

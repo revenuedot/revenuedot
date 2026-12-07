@@ -1,6 +1,6 @@
 # Webhooks out (scope 1.7)
 
-**Status:** RevenueDot sends 18 of RevenueCat's 21 event types, in RevenueCat's payload shape, with an optional Authorization header and an HMAC signature. The other 3 describe things RevenueDot never does (below), so they stay filters that never fire. Failed deliveries retry 5 times and are logged, and the dashboard can resend them. Every sent type is checked key by key against RevenueCat's sample payload or, where RevenueCat publishes none, its field table (branch `tier2-v2-events`, 2026-10-01).
+**Status:** RevenueDot sends 20 of RevenueCat's 22 event types, in RevenueCat's payload shape, with an optional Authorization header and an HMAC signature. The other 2 describe things RevenueDot never does (below), so they stay filters that never fire. Failed deliveries retry 5 times and are logged, and the dashboard can resend them. Every sent type is checked key by key against RevenueCat's sample payload or, where RevenueCat publishes none, its field table (branch `tier2-v2-events`, 2026-10-01).
 
 ## Users and jobs
 - **Backend developers** reuse the webhook handler they wrote for RevenueCat without changes.
@@ -14,10 +14,10 @@ Essential (Tier 1)
 - Retry 5 times, filter by environment, event type and app, keep a delivery log, retry by hand, and send a test event.
 
 Tier 2 (this change)
-- All 21 event types decided, one by one (table below). SUBSCRIBER_ALIAS is now sent; the three that need facts RevenueDot never has stay filter-only, with the reason written down.
+- All 22 event types decided, one by one (table below). SUBSCRIBER_ALIAS is now sent; the three that need facts RevenueDot never has stay filter-only, with the reason written down.
 - `offer_code` carries the App Store or Google Play offer id (`prd/win-back-offers/PRD.md`).
 
-## The 21 event types
+## The 22 event types
 | Event | Sent | When RevenueDot sends it | Checked against |
 |---|---|---|---|
 | TEST | yes | `POST .../integrations/webhooks/{id}/test` | purchase shape (`apps/server/test/setup-endpoints.test.ts`) |
@@ -35,6 +35,7 @@ Tier 2 (this change)
 | TRANSFER | yes | a purchase moves to another app user id | `transfer.json` |
 | VIRTUAL_CURRENCY_TRANSACTION | yes | a product grant credits a balance (RevenueCat sends none for API adjustments) | `in-app_currency_transaction.json` |
 | EXPERIMENT_ENROLLMENT | yes | a customer joins an offering experiment | `experiment_enrollment.json` |
+| EXPERIMENT_EXPOSURE | yes, opt-in | a customer in a running or paused experiment views a paywall for the first time | `experiment_exposure.json` |
 | PRICE_INCREASE_CONSENT_REQUIRED | yes | the store asks the customer to accept a higher price | RevenueCat's field table |
 | PRICE_INCREASE_CONSENT_APPROVED | yes | the customer accepted | RevenueCat's field table |
 | SUBSCRIBER_ALIAS | yes, opt-in | a new app user id joins an existing customer | RevenueCat's field table (no sample) |
@@ -43,6 +44,8 @@ Tier 2 (this change)
 | PURCHASE_REDEEMED | yes | a web purchase is redeemed in the app (`prd/web-billing/PRD.md` §4) | `purchase_redeemed.json`, key by key plus `app_user_id` (`packages/contract/test/redemption.test.ts`) |
 
 **SUBSCRIBER_ALIAS.** RevenueCat: "a new App User ID was registered for an existing subscriber", deprecated, "new projects don't receive this webhook", with the common and subscriber identity fields (https://www.revenuecat.com/docs/integrations/webhooks/event-types-and-fields). RevenueDot records it whenever an app user id joins an existing customer: `logIn` of a new id on an anonymous customer, `logIn` that merges the anonymous customer into an existing one, Android's `POST /v1/subscribers/{id}/alias`, and the receipt merges (an anonymous owner merged into the poster, an anonymous poster merged into the owner, and the "share" transfer behaviour). `app_user_id` is the new id. It is always in the customer's event history, but it is delivered only to webhooks and integrations whose event filter names it. A webhook with no filter, like a new RevenueCat project, never gets it.
+
+**EXPERIMENT_EXPOSURE.** RevenueCat: "a customer viewed an experiment's paywall or workflow step for the first time", one per customer, experiment and environment, outside the recommended events so it must be picked by type, triggered by a paywall view, a custom paywall impression or a workflow (https://www.revenuecat.com/docs/integrations/webhooks/event-types-and-fields, sample at https://www.revenuecat.com/docs/integrations/webhooks/sample-events). RevenueDot records it when the SDK posts a `paywall_impression` or `custom_paywall_impression` to `/v1/events` for a customer enrolled in a running or paused experiment, no earlier than a minute before enrolling (the window the experiment results use). The event id is derived from the project, experiment, customer and environment, so later views and resent batches add nothing (`recordExperimentExposures` in `apps/server/src/services/sdk-events.ts`). The body is RevenueCat's sample key for key: `exposure_source` is `paywall_impression` or `custom_paywall_impression`, `offering_id` is the variant's offering, `paywall_id` and `placement_id` come from the view (null when it has none), `aliases` is null when empty, `app_id` is left out when the request had no app, and `iteration_id` and `iteration_number` are always null because RevenueDot experiments have no iterations. RevenueDot has no workflows, so `workflow` never appears. It is in the customer's event history and delivered only to webhooks whose filter names it; RevenueCat also sends it to Amplitude, which RevenueDot's integrations do not yet do.
 
 **TEMPORARY_ENTITLEMENT_GRANT** is RevenueCat granting up to 24 hours of access when it cannot validate a purchase with the store. RevenueDot never grants access it has not verified. During a store outage `POST /v1/receipts` answers 5xx, so the SDK keeps the transaction, retries it, and grants access on the device from the cached product mapping (`prd/offline-entitlements/PRD.md`). The customer keeps access either way, without the server trusting an unchecked purchase token.
 
@@ -70,11 +73,11 @@ Later
 - Dashboard: `/projects/:projectId/integrations/webhooks` (list), `/new`, `/:webhookId` (details and delivery log with retry) and `/:webhookId/edit` (`apps/dashboard/src/pages/setup/Webhooks.tsx`).
 
 ## Tests that prove it
-- `packages/contract/test/webhook-payloads.test.ts` drives one of every sent event type through the real pipeline. It compares keys, nulls and millisecond fields with RevenueCat's samples (17 samples), checks the price-consent pair and SUBSCRIBER_ALIAS against RevenueCat's field table, checks that SUBSCRIBER_ALIAS reaches only webhooks that ask for it, checks promotional events without `app_id`, and checks that the three filter-only types are never produced.
+- `packages/contract/test/webhook-payloads.test.ts` drives one of every sent event type through the real pipeline. It compares keys, nulls and millisecond fields with RevenueCat's samples (18 samples), checks the price-consent pair and SUBSCRIBER_ALIAS against RevenueCat's field table, checks that SUBSCRIBER_ALIAS and EXPERIMENT_EXPOSURE reach only webhooks that ask for them, checks EXPERIMENT_EXPOSURE once per customer, experiment and environment, checks promotional events without `app_id`, and checks that the two filter-only types are never produced.
 - `packages/contract/test/rest-webhooks.test.ts` ("webhooks", 3 tests) covers the Authorization header, a valid HMAC, 200 as the only success, the 5-step retry schedule, and environment and event type filters.
 - `packages/contract/test/v2-catalog.test.ts` ("webhook integrations") covers the one-time signing secret and event type and environment mapping.
 - `packages/contract/test/v2-auth-extensions.test.ts` covers the delivery log, manual retry, and setup health that reports failing endpoints.
-- `apps/server/test/setup-endpoints.test.ts` covers the signed TEST event and all 21 event types in the filter.
+- `apps/server/test/setup-endpoints.test.ts` covers the signed TEST event and all 22 event types in the filter.
 - `apps/dashboard/e2e/setup.spec.ts` creates a webhook with an event filter in the browser, shows the signing secret once, and checks signed deliveries, retry and the test event.
 - Outside this repo, `scripts/e2e-webhook.sh` in `revenuedot/examples` delivers a real signed webhook to 17 sample receivers.
 

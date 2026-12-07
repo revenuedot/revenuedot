@@ -35,6 +35,7 @@ export const EVENT_TYPES: [string, string][] = [
   ["temporary_entitlement_grant", "Temporary access while a store is down."],
   ["virtual_currency_transaction", "An in-app currency balance changes."],
   ["experiment_enrollment", "A customer joins an experiment."],
+  ["experiment_exposure", "A customer in an experiment sees a paywall for the first time (only when selected)."],
   ["purchase_redeemed", "A web purchase is redeemed in the app."],
   ["subscriber_alias", "Two app user IDs are merged (older projects)."],
   ["price_increase_consent_required", "A price increase needs the customer's consent."],

@@ -5,14 +5,14 @@ export type EventType =
   | "TEST" | "INITIAL_PURCHASE" | "RENEWAL" | "CANCELLATION" | "UNCANCELLATION" | "NON_RENEWING_PURCHASE"
   | "SUBSCRIPTION_PAUSED" | "EXPIRATION" | "BILLING_ISSUE" | "PRODUCT_CHANGE" | "SUBSCRIPTION_EXTENDED"
   | "REFUND_REVERSED" | "TRANSFER" | "TEMPORARY_ENTITLEMENT_GRANT" | "VIRTUAL_CURRENCY_TRANSACTION"
-  | "INVOICE_ISSUANCE" | "EXPERIMENT_ENROLLMENT" | "PURCHASE_REDEEMED" | "SUBSCRIBER_ALIAS"
+  | "INVOICE_ISSUANCE" | "EXPERIMENT_ENROLLMENT" | "EXPERIMENT_EXPOSURE" | "PURCHASE_REDEEMED" | "SUBSCRIBER_ALIAS"
   | "PRICE_INCREASE_CONSENT_REQUIRED" | "PRICE_INCREASE_CONSENT_APPROVED";
 
 export const EVENT_TYPES: EventType[] = [
   "TEST", "INITIAL_PURCHASE", "RENEWAL", "CANCELLATION", "UNCANCELLATION", "NON_RENEWING_PURCHASE",
   "SUBSCRIPTION_PAUSED", "EXPIRATION", "BILLING_ISSUE", "PRODUCT_CHANGE", "SUBSCRIPTION_EXTENDED",
   "REFUND_REVERSED", "TRANSFER", "TEMPORARY_ENTITLEMENT_GRANT", "VIRTUAL_CURRENCY_TRANSACTION",
-  "INVOICE_ISSUANCE", "EXPERIMENT_ENROLLMENT", "PURCHASE_REDEEMED", "SUBSCRIBER_ALIAS",
+  "INVOICE_ISSUANCE", "EXPERIMENT_ENROLLMENT", "EXPERIMENT_EXPOSURE", "PURCHASE_REDEEMED", "SUBSCRIBER_ALIAS",
   "PRICE_INCREASE_CONSENT_REQUIRED", "PRICE_INCREASE_CONSENT_APPROVED",
 ];
 
@@ -31,11 +31,12 @@ export const PAYWALL_WEBHOOK_TYPES = [
 
 /**
  * Types delivered only to webhooks and integrations whose event filter names them. SUBSCRIBER_ALIAS is deprecated by
- * RevenueCat and "new projects don't receive this webhook", so an endpoint without a filter never gets it. For an
+ * RevenueCat and "new projects don't receive this webhook", so an endpoint without a filter never gets it.
+ * EXPERIMENT_EXPOSURE is outside RevenueCat's recommended events and must be picked by type, as there. For an
  * integration (not a webhook), naming paywall types adds them to the other events: they never narrow its filter
  * (services/integrations/queue.ts).
  */
-export const OPT_IN_EVENT_TYPES: ReadonlySet<string> = new Set(["SUBSCRIBER_ALIAS", ...FUNNEL_WEBHOOK_TYPES, ...PAYWALL_WEBHOOK_TYPES]);
+export const OPT_IN_EVENT_TYPES: ReadonlySet<string> = new Set(["SUBSCRIBER_ALIAS", "EXPERIMENT_EXPOSURE", ...FUNNEL_WEBHOOK_TYPES, ...PAYWALL_WEBHOOK_TYPES]);
 
 /** Types RevenueDot never produces, because it never has the fact behind them (prd/webhooks/PRD.md). They stay valid filters. */
 export const NEVER_SENT_EVENT_TYPES: ReadonlySet<string> = new Set(["TEMPORARY_ENTITLEMENT_GRANT", "INVOICE_ISSUANCE"]);

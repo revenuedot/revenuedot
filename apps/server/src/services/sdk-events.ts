@@ -3,6 +3,7 @@ import { PAYWALL_WEBHOOK_TYPES } from "@revenuedot/core";
 import { PAYWALL_EVENT_FIELDS } from "@revenuedot/core/integrations";
 import { schema, type DB } from "@revenuedot/db";
 import { queueDeliveries } from "./events.js";
+import { variantsOf } from "./targeting.js";
 
 /**
  * POST /v1/events: the SDKs batch paywall events (`paywall_impression`, `paywall_close`, `paywall_cancel`,
@@ -16,7 +17,8 @@ import { queueDeliveries } from "./events.js";
  * The endpoint takes a public app key, so anyone holding one can post here: batches, events and payloads are capped.
  *
  * Paywall events also go to webhooks and integrations whose event filter names their type (PAYWALL_IMPRESSION …, opt-in;
- * forwardPaywallEvents below). Nothing else is forwarded.
+ * forwardPaywallEvents below). A paywall view by a customer in an experiment also records EXPERIMENT_EXPOSURE
+ * (recordExperimentExposures below). Nothing else is forwarded.
  */
 export const MAX_BODY_BYTES = 512_000;
 const MAX_EVENTS = 500;
@@ -83,7 +85,10 @@ export async function storeSdkEvents(db: DB, opts: {
   });
   await db.insert(schema.sdkEvents).values(rows).onConflictDoNothing();
   // Forwarding never fails the batch (the SDK would resend it forever) and runs after the response when it can.
-  const forward = () => forwardPaywallEvents(db, opts, rows.filter((r) => sdkIds.has(r.id))).catch((e) => console.error("Forwarding paywall events failed", e));
+  const forward = () => Promise.all([
+    forwardPaywallEvents(db, opts, rows.filter((r) => sdkIds.has(r.id))).catch((e) => console.error("Forwarding paywall events failed", e)),
+    recordExperimentExposures(db, opts, rows).catch((e) => console.error("Recording experiment exposures failed", e)),
+  ]);
   if (opts.defer) opts.defer(forward); else await forward();
   return rows.length;
 }
@@ -96,7 +101,12 @@ const PAYWALL_TYPE = new Map<string, string>(PAYWALL_WEBHOOK_TYPES.map((t) => [t
  * SDK sends again finds its rows already there and queues nothing twice.
  */
 async function forwardedId(projectId: string, sdkId: string): Promise<string> {
-  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`paywall-event:${projectId}:${sdkId}`)));
+  return uuidOf(`paywall-event:${projectId}:${sdkId}`);
+}
+
+/** A UUID derived from `key` (SHA-256, version 5 and variant bits set), upper case like every webhook event id. */
+async function uuidOf(key: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
   d[6] = (d[6]! & 0x0f) | 0x50;
   d[8] = (d[8]! & 0x3f) | 0x80;
   const h = Array.from(d.slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -170,5 +180,75 @@ async function forwardPaywallEvents(db: DB, opts: { projectId: string; app: { id
     }).onConflictDoNothing().returning({ id: schema.events.id });
     if (!inserted.length) return;
     await queueDeliveries(db, opts.projectId, id, type, environment.toLowerCase(), r.appId ?? null, opts.now, event);
+  }
+}
+
+/** SDK event types that count as a customer seeing a paywall, with the `exposure_source` RevenueCat names for each. */
+const EXPOSURE_SOURCE = new Map<string, string>([["paywall_impression", "paywall_impression"], ["custom_paywall_impression", "custom_paywall_impression"]]);
+
+/**
+ * EXPERIMENT_EXPOSURE: the first time a customer enrolled in a running or paused experiment views a paywall (a paywall
+ * impression, or a custom paywall impression the app tracks itself). One per customer, experiment and environment, like
+ * RevenueCat: the event id is derived from those three, so later views, resent batches and parallel requests add nothing.
+ * Views from more than a minute before enrolling are not exposures (the experiment results read views the same way).
+ * The body is RevenueCat's sample, key for key: no subscriber_attributes, `aliases` null when empty, `app_id` left out when
+ * the request had no app, and the iteration fields always null because RevenueDot experiments have no iterations.
+ * Recorded in the customer's history; delivered only to webhooks whose filter names it (OPT_IN_EVENT_TYPES).
+ */
+export async function recordExperimentExposures(db: DB, opts: { projectId: string; now: Date }, rows: (typeof schema.sdkEvents.$inferInsert)[]) {
+  const views = rows.filter((r) => EXPOSURE_SOURCE.has(r.type) && r.customerId).sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
+  if (!views.length) return;
+  const customerIds = [...new Set(views.map((r) => r.customerId!))];
+  const EN = schema.experimentEnrollments, X = schema.experiments;
+  const enrolled = await db.select({ customerId: EN.customerId, variant: EN.variant, enrolledAt: EN.enrolledAt, experiment: X }).from(EN)
+    .innerJoin(X, eq(X.id, EN.experimentId))
+    .where(and(inArray(EN.customerId, customerIds), eq(X.projectId, opts.projectId), inArray(X.status, ["running", "paused"])));
+  if (!enrolled.length) return;
+
+  // The first view after enrolling, per customer, experiment and environment.
+  const first = new Map<string, { view: (typeof views)[number]; en: (typeof enrolled)[number] }>();
+  for (const en of enrolled) {
+    for (const view of views) {
+      if (view.customerId !== en.customerId || view.occurredAt.getTime() < en.enrolledAt.getTime() - 60_000) continue;
+      const key = `${en.experiment.id}:${en.customerId}:${view.isSandbox ? "sandbox" : "production"}`;
+      if (!first.has(key)) first.set(key, { view, en });
+    }
+  }
+  if (!first.size) return;
+
+  const ids = [...new Set([...first.values()].map((x) => x.en.customerId))];
+  const offeringIds = [...new Set([...first.values()].flatMap(({ en }) => variantsOf(en.experiment).map((v) => v.offering_id)).filter(Boolean))];
+  const [customers, aliases, offerings] = await Promise.all([
+    db.select({ id: schema.customers.id, original: schema.customers.originalAppUserId }).from(schema.customers).where(inArray(schema.customers.id, ids)),
+    db.select({ c: schema.customerAliases.customerId, a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(inArray(schema.customerAliases.customerId, ids)),
+    offeringIds.length ? db.select({ id: schema.offerings.id, key: schema.offerings.lookupKey }).from(schema.offerings).where(inArray(schema.offerings.id, offeringIds)) : [],
+  ]);
+  const original = new Map(customers.map((c) => [c.id, c.original]));
+  const lookupKey = new Map(offerings.map((o) => [o.id, o.key]));
+  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+
+  for (const [key, { view, en }] of first) {
+    try {
+      const p = view.payload as Record<string, unknown>;
+      const ctx = (p.presented_offering_context && typeof p.presented_offering_context === "object" ? p.presented_offering_context : {}) as Record<string, unknown>;
+      const variant = variantsOf(en.experiment).find((v) => v.id === en.variant);
+      const environment = view.isSandbox ? "SANDBOX" : "PRODUCTION";
+      const id = await uuidOf(`experiment-exposure:${opts.projectId}:${key}`);
+      const names = aliases.filter((a) => a.c === en.customerId).map((a) => a.a);
+      const event: Record<string, unknown> = {
+        event_timestamp_ms: view.occurredAt.getTime(), app_user_id: view.appUserId ?? original.get(en.customerId) ?? null, aliases: names.length ? names : null,
+        original_app_user_id: original.get(en.customerId) ?? view.appUserId ?? null, experiment_id: en.experiment.id, experiment_variant: en.variant,
+        offering_id: (variant && lookupKey.get(variant.offering_id)) ?? null, exposure_source: EXPOSURE_SOURCE.get(view.type),
+        paywall_id: str(p.paywall_id) ?? str(ctx.paywall_id), placement_id: str(ctx.placement_identifier) ?? str(p.placement_identifier),
+        iteration_id: null, iteration_number: null, environment, type: "EXPERIMENT_EXPOSURE", id,
+        ...(view.appId ? { app_id: view.appId } : {}),
+      };
+      const inserted = await db.insert(schema.events).values({
+        id, projectId: opts.projectId, customerId: en.customerId, type: "EXPERIMENT_EXPOSURE", environment: environment.toLowerCase(), appId: view.appId ?? null,
+        payload: { api_version: "1.0", event }, eventTimestampMs: view.occurredAt.getTime(), createdAt: opts.now,
+      }).onConflictDoNothing().returning({ id: schema.events.id });
+      if (!inserted.length) continue;
+      await queueDeliveries(db, opts.projectId, id, "EXPERIMENT_EXPOSURE", environment.toLowerCase(), view.appId ?? null, opts.now, event);
+    } catch (e) { console.error(`Recording experiment exposure ${key} failed`, e); }
   }
 }

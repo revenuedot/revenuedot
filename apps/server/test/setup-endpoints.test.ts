@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { decodeProtectedHeader } from "jose";
 import { eq } from "drizzle-orm";
 import { schema } from "@revenuedot/db";
+import { EVENT_TYPES } from "@revenuedot/core";
 import { harness, type Harness } from "../../../packages/contract/src/harness.js";
 import { createApp } from "../src/app.js";
 import { defaultStores } from "../src/stores/index.js";
@@ -230,12 +231,15 @@ describe("webhook test event", () => {
     expect(received).toEqual(["https://hooks.example.com/offline"]);
   });
 
-  it("accepts all 21 RevenueCat event types in the filter", async () => {
+  it("accepts all 22 RevenueCat event types in the filter", async () => {
     h = await harness();
     const call = server();
-    const r = await call("POST", `${P}/integrations/webhooks`, { name: "All", url: "https://hooks.example.com/a", event_types: ["test", "price_increase_consent_required", "experiment_enrollment", "initial_purchase"] });
+    const all = EVENT_TYPES.map((t) => t.toLowerCase());
+    expect(all).toHaveLength(22);
+    expect(all).toContain("experiment_exposure");
+    const r = await call("POST", `${P}/integrations/webhooks`, { name: "All", url: "https://hooks.example.com/a", event_types: all });
     expect(r.status).toBe(201);
-    expect(r.body.event_types).toEqual(["test", "price_increase_consent_required", "experiment_enrollment", "initial_purchase"]);
+    expect(r.body.event_types).toEqual(all);
     expect((await call("POST", `${P}/integrations/webhooks`, { name: "Bad", url: "https://hooks.example.com/a", event_types: ["nope"] })).status).toBe(400);
   });
 });
