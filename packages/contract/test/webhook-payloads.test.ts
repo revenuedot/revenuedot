@@ -221,12 +221,16 @@ describe("webhook payloads match RevenueCat's samples field by field", () => {
     await h.fetch("/v1/subscribers/outsider");
     const [enrollment] = await h.db.select().from(schema.experimentEnrollments);
     expect(enrollment).toBeDefined();
+    const offeringKey = enrollment!.variant === "a" ? "default" : "promo";
+    const otherKey = offeringKey === "default" ? "promo" : "default";
     const ms = h.now().getTime();
     const view = (id: string, extra: Record<string, unknown> = {}) => ({
-      id, version: 1, type: "paywall_impression", app_user_id: "enrolled", paywall_id: "pw_123", offering_id: "default", timestamp: ms,
+      id, version: 1, type: "paywall_impression", app_user_id: "enrolled", paywall_id: "pw_123", offering_id: offeringKey, timestamp: ms,
       presented_offering_context: { placement_identifier: "onboarding" }, ...extra,
     });
     const batch = [
+      // A paywall of another offering, seen first, is not this experiment's paywall.
+      view("V0", { offering_id: otherKey, paywall_id: "pw_other", timestamp: ms - 5_000 }),
       view("V1"), view("V2", { timestamp: ms + 5_000 }), view("V3", { type: "custom_paywall_impression", timestamp: ms + 10_000 }),
       view("V4", { app_user_id: "outsider" }), view("V5", { type: "paywall_close" }),
     ];
@@ -241,7 +245,6 @@ describe("webhook payloads match RevenueCat's samples field by field", () => {
     const e = (row!.payload as { event: Record<string, unknown> }).event;
     // RevenueCat's sample key for key (jsonb keeps no key order).
     expect(Object.keys(e).sort()).toEqual(Object.keys(fx("experiment_exposure")).sort());
-    const offeringKey = enrollment!.variant === "a" ? "default" : "promo";
     expect(e).toEqual({
       event_timestamp_ms: ms, app_user_id: "enrolled", aliases: ["enrolled"], original_app_user_id: "enrolled", experiment_id: exp.body.id,
       experiment_variant: enrollment!.variant, offering_id: offeringKey, exposure_source: "paywall_impression", paywall_id: "pw_123", placement_id: "onboarding",
@@ -276,5 +279,25 @@ describe("webhook payloads match RevenueCat's samples field by field", () => {
     await h.db.update(schema.experiments).set({ status: "stopped" }).where(eq(schema.experiments.id, exp.body.id));
     expect((await h.fetch("/v1/events", { method: "POST", json: { events: [{ ...early, id: "E2", timestamp: ms }] } })).status).toBe(200);
     expect(await h.db.select().from(schema.events).where(eq(schema.events.type, "EXPERIMENT_EXPOSURE"))).toEqual([]);
+  });
+
+  it("EXPERIMENT_EXPOSURE: a customer merged into another keeps one exposure per experiment", async () => {
+    const call = v2(h);
+    const promo = await call("POST", "/v2/projects/{project_id}/offerings", {}, { json: { lookup_key: "promo", display_name: "Promo" } });
+    const exp = await call("POST", "/v2/projects/{project_id}/experiments", {}, { ext: true, json: { name: "Promo test", offering_a: "ofr_default", offering_b: promo.body.id } });
+    await call("POST", "/v2/projects/{project_id}/experiments/{experiment_id}/actions/start", { experiment_id: exp.body.id }, { ext: true });
+    await h.fetch("/v1/subscribers/existing_user");
+    const anon = "$RCAnonymousID:abcdefabcdefabcdefabcdefabcdefab";
+    await h.fetch(`/v1/subscribers/${encodeURIComponent(anon)}`);
+    await h.fetch(`/v1/subscribers/${encodeURIComponent(anon)}/offerings`);
+    const ms = h.now().getTime();
+    const seen = (id: string, appUserId: string) => ({ id, version: 1, type: "custom_paywall_impression", app_user_id: appUserId, timestamp: ms });
+    expect((await h.fetch("/v1/events", { method: "POST", json: { events: [seen("M1", anon)] } })).status).toBe(200);
+    // logIn from the anonymous id onto an existing user: the anonymous customer, its enrollment and its events move over.
+    expect((await h.fetch("/v1/subscribers/identify", { method: "POST", json: { app_user_id: anon, new_app_user_id: "existing_user" } })).status).toBe(200);
+    expect((await h.fetch("/v1/events", { method: "POST", json: { events: [seen("M2", "existing_user")] } })).status).toBe(200);
+    const rows = await h.db.select().from(schema.events).where(eq(schema.events.type, "EXPERIMENT_EXPOSURE"));
+    expect(rows).toHaveLength(1);
+    expect((rows[0]!.payload as { event: Record<string, unknown> }).event).toMatchObject({ app_user_id: anon, experiment_id: exp.body.id });
   });
 });

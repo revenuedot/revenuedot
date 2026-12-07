@@ -1,9 +1,9 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { PAYWALL_WEBHOOK_TYPES } from "@revenuedot/core";
 import { PAYWALL_EVENT_FIELDS } from "@revenuedot/core/integrations";
 import { schema, type DB } from "@revenuedot/db";
 import { queueDeliveries } from "./events.js";
-import { variantsOf } from "./targeting.js";
+import { byPriority, variantsOf } from "./targeting.js";
 
 /**
  * POST /v1/events: the SDKs batch paywall events (`paywall_impression`, `paywall_close`, `paywall_cancel`,
@@ -187,10 +187,14 @@ async function forwardPaywallEvents(db: DB, opts: { projectId: string; app: { id
 const EXPOSURE_SOURCE = new Map<string, string>([["paywall_impression", "paywall_impression"], ["custom_paywall_impression", "custom_paywall_impression"]]);
 
 /**
- * EXPERIMENT_EXPOSURE: the first time a customer enrolled in a running or paused experiment views a paywall (a paywall
- * impression, or a custom paywall impression the app tracks itself). One per customer, experiment and environment, like
- * RevenueCat: the event id is derived from those three, so later views, resent batches and parallel requests add nothing.
- * Views from more than a minute before enrolling are not exposures (the experiment results read views the same way).
+ * EXPERIMENT_EXPOSURE: a customer enrolled in a running or paused experiment saw that experiment's paywall for the first
+ * time (a paywall impression, or a custom paywall impression the app tracks itself). One per customer, experiment and
+ * environment, like RevenueCat.
+ * - A view counts for an experiment when its `offering_id` is the customer's variant offering or one of the variant's
+ *   placement offerings. A view without an offering counts for the experiment that serves the customer (the first by priority).
+ * - Views from more than a minute before enrolling do not count (the experiment results read views the same way).
+ * - The first such view of a batch is used; an exposure that already exists for the customer, experiment and environment
+ *   (merged customers included) stops it, and the event id derived from the four keys stops parallel requests.
  * The body is RevenueCat's sample, key for key: no subscriber_attributes, `aliases` null when empty, `app_id` left out when
  * the request had no app, and the iteration fields always null because RevenueDot experiments have no iterations.
  * Recorded in the customer's history; delivered only to webhooks whose filter names it (OPT_IN_EVENT_TYPES).
@@ -199,40 +203,59 @@ export async function recordExperimentExposures(db: DB, opts: { projectId: strin
   const views = rows.filter((r) => EXPOSURE_SOURCE.has(r.type) && r.customerId).sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
   if (!views.length) return;
   const customerIds = [...new Set(views.map((r) => r.customerId!))];
-  const EN = schema.experimentEnrollments, X = schema.experiments;
-  const enrolled = await db.select({ customerId: EN.customerId, variant: EN.variant, enrolledAt: EN.enrolledAt, experiment: X }).from(EN)
+  const EN = schema.experimentEnrollments, X = schema.experiments, EV = schema.events;
+  const enrolled = (await db.select({ customerId: EN.customerId, variant: EN.variant, enrolledAt: EN.enrolledAt, experiment: X }).from(EN)
     .innerJoin(X, eq(X.id, EN.experimentId))
-    .where(and(inArray(EN.customerId, customerIds), eq(X.projectId, opts.projectId), inArray(X.status, ["running", "paused"])));
+    .where(and(inArray(EN.customerId, customerIds), eq(X.projectId, opts.projectId), inArray(X.status, ["running", "paused"]))))
+    .sort((a, b) => byPriority(a.experiment, b.experiment));
   if (!enrolled.length) return;
 
-  // The first view after enrolling, per customer, experiment and environment.
-  const first = new Map<string, { view: (typeof views)[number]; en: (typeof enrolled)[number] }>();
+  const variantOf = (en: (typeof enrolled)[number]) => variantsOf(en.experiment).find((v) => v.id === en.variant);
+  const offeringIds = [...new Set(enrolled.flatMap((en) => { const v = variantOf(en); return v ? [v.offering_id, ...Object.values(v.placements ?? {})] : []; }).filter((x): x is string => !!x))];
+  const offerings = offeringIds.length ? await db.select({ id: schema.offerings.id, key: schema.offerings.lookupKey }).from(schema.offerings).where(inArray(schema.offerings.id, offeringIds)) : [];
+  const lookupKey = new Map(offerings.map((o) => [o.id, o.key]));
+  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+  const ctxOf = (p: Record<string, unknown>) => (p.presented_offering_context && typeof p.presented_offering_context === "object" ? p.presented_offering_context : {}) as Record<string, unknown>;
+  const shownOffering = (view: (typeof views)[number]) => str((view.payload as Record<string, unknown>).offering_id);
+  const servedBy = new Map<string, string>(); // customer -> the experiment that serves their offerings (first by priority)
+  for (const en of enrolled) if (!servedBy.has(en.customerId)) servedBy.set(en.customerId, en.experiment.id);
+
+  // The first matching view after enrolling, per customer, experiment and environment.
+  const first = new Map<string, { view: (typeof views)[number]; en: (typeof enrolled)[number]; env: "sandbox" | "production" }>();
   for (const en of enrolled) {
+    const v = variantOf(en);
+    const keys = new Set([v?.offering_id, ...Object.values(v?.placements ?? {})].filter((x): x is string => !!x).map((id) => lookupKey.get(id) ?? id));
     for (const view of views) {
       if (view.customerId !== en.customerId || view.occurredAt.getTime() < en.enrolledAt.getTime() - 60_000) continue;
-      const key = `${en.experiment.id}:${en.customerId}:${view.isSandbox ? "sandbox" : "production"}`;
-      if (!first.has(key)) first.set(key, { view, en });
+      const shown = shownOffering(view);
+      if (shown ? !keys.has(shown) : servedBy.get(en.customerId) !== en.experiment.id) continue;
+      const env = view.isSandbox ? "sandbox" as const : "production" as const;
+      const key = `${en.experiment.id}:${en.customerId}:${env}`;
+      if (!first.has(key)) first.set(key, { view, en, env });
     }
   }
   if (!first.size) return;
 
+  // Exposures already recorded (a merged customer brings theirs along): one indexed read, before anything else is loaded.
   const ids = [...new Set([...first.values()].map((x) => x.en.customerId))];
-  const offeringIds = [...new Set([...first.values()].flatMap(({ en }) => variantsOf(en.experiment).map((v) => v.offering_id)).filter(Boolean))];
-  const [customers, aliases, offerings] = await Promise.all([
-    db.select({ id: schema.customers.id, original: schema.customers.originalAppUserId }).from(schema.customers).where(inArray(schema.customers.id, ids)),
-    db.select({ c: schema.customerAliases.customerId, a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(inArray(schema.customerAliases.customerId, ids)),
-    offeringIds.length ? db.select({ id: schema.offerings.id, key: schema.offerings.lookupKey }).from(schema.offerings).where(inArray(schema.offerings.id, offeringIds)) : [],
+  const done = new Set((await db.select({ c: EV.customerId, env: EV.environment, x: sql<string | null>`${EV.payload}->'event'->>'experiment_id'` }).from(EV)
+    .where(and(inArray(EV.customerId, ids), eq(EV.type, "EXPERIMENT_EXPOSURE")))).map((r) => `${r.x}:${r.c}:${r.env}`));
+  for (const k of [...first.keys()]) if (done.has(k)) first.delete(k);
+  if (!first.size) return;
+
+  const left = [...new Set([...first.values()].map((x) => x.en.customerId))];
+  const [customers, aliases] = await Promise.all([
+    db.select({ id: schema.customers.id, original: schema.customers.originalAppUserId }).from(schema.customers).where(inArray(schema.customers.id, left)),
+    db.select({ c: schema.customerAliases.customerId, a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(inArray(schema.customerAliases.customerId, left)),
   ]);
   const original = new Map(customers.map((c) => [c.id, c.original]));
-  const lookupKey = new Map(offerings.map((o) => [o.id, o.key]));
-  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 
-  for (const [key, { view, en }] of first) {
+  for (const [key, { view, en, env }] of first) {
     try {
       const p = view.payload as Record<string, unknown>;
-      const ctx = (p.presented_offering_context && typeof p.presented_offering_context === "object" ? p.presented_offering_context : {}) as Record<string, unknown>;
-      const variant = variantsOf(en.experiment).find((v) => v.id === en.variant);
-      const environment = view.isSandbox ? "SANDBOX" : "PRODUCTION";
+      const ctx = ctxOf(p);
+      const variant = variantOf(en);
+      const environment = env === "sandbox" ? "SANDBOX" : "PRODUCTION";
       const id = await uuidOf(`experiment-exposure:${opts.projectId}:${key}`);
       const names = aliases.filter((a) => a.c === en.customerId).map((a) => a.a);
       const event: Record<string, unknown> = {
@@ -244,11 +267,11 @@ export async function recordExperimentExposures(db: DB, opts: { projectId: strin
         ...(view.appId ? { app_id: view.appId } : {}),
       };
       const inserted = await db.insert(schema.events).values({
-        id, projectId: opts.projectId, customerId: en.customerId, type: "EXPERIMENT_EXPOSURE", environment: environment.toLowerCase(), appId: view.appId ?? null,
+        id, projectId: opts.projectId, customerId: en.customerId, type: "EXPERIMENT_EXPOSURE", environment: env, appId: view.appId ?? null,
         payload: { api_version: "1.0", event }, eventTimestampMs: view.occurredAt.getTime(), createdAt: opts.now,
       }).onConflictDoNothing().returning({ id: schema.events.id });
       if (!inserted.length) continue;
-      await queueDeliveries(db, opts.projectId, id, "EXPERIMENT_EXPOSURE", environment.toLowerCase(), view.appId ?? null, opts.now, event);
+      await queueDeliveries(db, opts.projectId, id, "EXPERIMENT_EXPOSURE", env, view.appId ?? null, opts.now, event);
     } catch (e) { console.error(`Recording experiment exposure ${key} failed`, e); }
   }
 }
