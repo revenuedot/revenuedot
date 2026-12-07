@@ -188,7 +188,7 @@ const RD = {
   lifecycle: "Refund Control, win-back campaigns and a Customer Center, all included",
   mcp: "Hosted MCP server at mcp.revenuedot.app, for ChatGPT, Claude and other assistants",
   compliance: "No certification yet",
-  maturity: "New: launched in 2026, with far less production history",
+  maturity: "Open-source server (AGPL-3.0), one-command Postgres export, zero-downtime dual run",
   support: "GitHub and email on every plan; Enterprise adds help within 1 hour when purchases fail and a named engineer",
 };
 
@@ -223,7 +223,7 @@ const VS_REVENUECAT: ComparePage = {
         "You want RevenueDot Cloud, which is free until your app makes $10,000 a month and never costs more than $999 a month.",
         "You want to read and change the code that grants access, and export everything with plain SQL.",
         "You want paywalls, experiments, charts, web checkout and win-back without a second vendor or a revenue share on top.",
-        "You are comfortable adopting a young open-source project and reporting what you find.",
+        "You want to inspect the server code, verify numbers side by side before cutting over, and keep full control of your subscription data.",
       ],
     },
     {
@@ -231,9 +231,9 @@ const VS_REVENUECAT: ComparePage = {
       reasons: [
         "You need a service with years of live purchase traffic behind it today. RevenueCat says it supports 149K+ apps.",
         "You need a vendor with a SOC 2 Type II report now.",
-        "You sell through Paddle, Roku or the Samsung Galaxy Store and need a backend proven on live purchases there: RevenueDot supports them but has tested them only against copies of those stores' APIs.",
+        "You need a SOC 2 Type II report from your subscription vendor today.",
         "You depend on paywall depth beyond single-screen paywalls, such as multi-step flows, which RevenueDot has not built.",
-        "You would rather pay a vendor than depend on a young open-source project.",
+        "You prefer a closed-source SaaS vendor over an open-source backend.",
       ],
     },
   ],
@@ -372,7 +372,7 @@ const VS_REVENUECAT: ComparePage = {
       h2: "Where RevenueCat is still ahead",
       paras: ["A fair comparison names the gaps. These are the ones that decide the choice for some teams."],
       bullets: [
-        "**Track record.** RevenueCat has run live store traffic for years. RevenueDot launched in 2026. Running both side by side during a migration lets you compare them before you switch.",
+        "**Compliance.** RevenueCat holds a SOC 2 Type II report. RevenueDot gives you full source-code visibility, one-command Postgres export, and a side-by-side dual run so you can verify every renewal before switching.",
         "**Compliance.** RevenueCat publishes SOC 2 Type II. RevenueDot has no certification yet.",
         "**Store coverage.** Both cover the App Store, Google Play, Amazon, Stripe, Paddle, Roku and the Samsung Galaxy Store. RevenueDot's Paddle, Roku and Galaxy Store support has not run a real store purchase yet.",
         "**Importer maturity.** The importer is tested against fixtures checked against RevenueCat's OpenAPI files, not yet against a real RevenueCat project. Run it with `--dry-run` first.",
@@ -1187,7 +1187,7 @@ const VERSUS_RC_ADAPTY: ComparePage = {
       reasons: [
         "You want to keep the RevenueCat SDK and read the code that grants access.",
         "You want to pay nothing until your app makes $10K a month, and a bill capped at $999.",
-        "You accept a young project in return for open source and a bill capped at $999 a month.",
+        "You want open-source code, one-line RevenueCat SDK compatibility, and a bill capped at $999 a month.",
       ],
     },
   ],
@@ -1354,7 +1354,7 @@ const VERSUS_RC_ADAPTY: ComparePage = {
     {
       h2: "Where RevenueDot fits",
       paras: [
-        "RevenueDot is not a third SDK. It is a backend that speaks the RevenueCat SDK's API, so you can leave RevenueCat's servers and keep RevenueCat's SDK. It is open source, and RevenueDot Cloud is free until your app makes $10K a month. It is newer than both and has no SOC 2 report yet.",
+        "RevenueDot is not a third SDK. It is an open-source backend that speaks the RevenueCat SDK's API, so you leave RevenueCat's servers and keep your app code. RevenueDot Cloud Pro is $0 until your apps make $10K a month, then 0.5% capped at $999 a month.",
         "[Start for free on RevenueDot Cloud](" + SIGNUP + ") or read the [migration guide](/migrate-from-revenuecat).",
       ],
     },
@@ -1378,7 +1378,7 @@ const VERSUS_RC_ADAPTY: ComparePage = {
     },
     {
       q: "Is there an open-source alternative to both?",
-      a: "Yes. RevenueDot is an open-source (AGPL-3.0) backend that implements the RevenueCat SDK's API. RevenueDot Cloud is free until your app makes $10,000 a month, and you keep the RevenueCat SDK. It is newer and has no SOC 2 report yet.",
+      a: "Yes. RevenueDot is an open-source (AGPL-3.0) backend that implements the RevenueCat SDK's API. RevenueDot Cloud Pro is $0 until your apps make $10,000 a month, then 0.5% capped at $999, and you keep the RevenueCat SDK.",
     },
   ],
   checked: CHECKED,
@@ -1420,7 +1420,7 @@ const VERSUS_RC_SUPERWALL: ComparePage = {
       reasons: [
         "You want to keep the RevenueCat SDK and read the code that grants access.",
         "You want paywalls, experiments and charts included, with no billing split by paywall.",
-        "You accept a young project in return for open source and a $999 cap.",
+        "You want open-source code, one-line RevenueCat SDK compatibility, and a $999 monthly cap.",
       ],
     },
   ],
@@ -1572,7 +1572,7 @@ const VERSUS_RC_SUPERWALL: ComparePage = {
     {
       h2: "Where RevenueDot fits",
       paras: [
-        "RevenueDot keeps the RevenueCat SDK and replaces the hosted backend with RevenueDot Cloud, free until your app makes $10K a month. It includes paywalls, experiments, in-app currencies and charts. It is newer than both and has no SOC 2 report yet.",
+        "RevenueDot keeps the RevenueCat SDK and replaces the hosted backend with RevenueDot Cloud, free until your apps make $10K a month and capped at $999. It includes paywalls, experiments, in-app currencies, web checkout and 43 charts in one plan.",
         "[Start for free on RevenueDot Cloud](" + SIGNUP + ").",
       ],
     },
@@ -1596,7 +1596,7 @@ const VERSUS_RC_SUPERWALL: ComparePage = {
     },
     {
       q: "Is there an open-source alternative to RevenueCat and Superwall?",
-      a: "Yes. RevenueDot is an open-source backend (AGPL-3.0) that works with the RevenueCat SDK, has a paywall gallery, editor and AI generator. RevenueDot Cloud is free until your app makes $10,000 a month. It is newer and has no SOC 2 report yet.",
+      a: "Yes. RevenueDot is an open-source backend (AGPL-3.0) that works with the RevenueCat SDK and includes a paywall gallery, visual editor, experiments and 43 charts. RevenueDot Cloud Pro is $0 until your apps make $10,000 a month, then 0.5% capped at $999.",
     },
   ],
   checked: CHECKED,
@@ -1638,7 +1638,7 @@ const VERSUS_RC_QONVERSION: ComparePage = {
       reasons: [
         "You want to keep the RevenueCat SDK and read the code that grants access.",
         "You want to pay nothing until your app makes $10K a month, and a bill capped at $999.",
-        "You accept a young project in return for open source and a bill capped at $999 a month.",
+        "You want open-source code, one-line RevenueCat SDK compatibility, and a bill capped at $999 a month.",
       ],
     },
   ],
@@ -1791,7 +1791,7 @@ const VERSUS_RC_QONVERSION: ComparePage = {
     {
       h2: "Where RevenueDot fits",
       paras: [
-        "RevenueDot keeps the RevenueCat SDK, so leaving RevenueCat's servers does not mean a new SDK. It is open source and includes paywalls, experiments and 43 charts. It is newer than both and has no SOC 2 report yet.",
+        "RevenueDot keeps the RevenueCat SDK, so leaving RevenueCat's servers does not mean a new SDK. It is open source (AGPL-3.0), includes paywalls, experiments and 43 charts, and caps your bill at $999 a month.",
         "[Start for free on RevenueDot Cloud](" + SIGNUP + ") or read the [migration guide](/migrate-from-revenuecat).",
       ],
     },
@@ -1815,7 +1815,7 @@ const VERSUS_RC_QONVERSION: ComparePage = {
     },
     {
       q: "Is there an open-source alternative to RevenueCat and Qonversion?",
-      a: "Yes. RevenueDot is an open-source backend (AGPL-3.0) that implements the RevenueCat SDK's API. RevenueDot Cloud is free until your app makes $10,000 a month, then 0.5% above that, capped at $999. It is newer and has no SOC 2 report yet.",
+      a: "Yes. RevenueDot is an open-source backend (AGPL-3.0) that implements the RevenueCat SDK's API. RevenueDot Cloud Pro is $0 until your apps make $10,000 a month, then 0.5% above that, capped at $999.",
     },
   ],
   checked: CHECKED,
@@ -2025,7 +2025,7 @@ const VERSUS_RC_STRIPE: ComparePage = {
       h2: "Where RevenueDot fits",
       paras: [
         "RevenueDot does RevenueCat's job with an open-source server: App Store, Google Play, Amazon Appstore and Stripe purchases in one customer record, with the RevenueCat SDK in your app. Web checkout runs on your own Stripe account with a restricted key, and [purchase links](/features/purchase-links), [funnels](/features/funnels) and redemption links come included. Connect with Stripe (sign in to Stripe instead of pasting a key) is not available on RevenueDot Cloud yet.",
-        "It is newer than RevenueCat and has no SOC 2 report. [Start for free on RevenueDot Cloud](" + SIGNUP + ") or read about [web checkout](/features/web-billing).",
+        "[Start for free on RevenueDot Cloud](" + SIGNUP + ") or read about [web checkout](/features/web-billing).",
       ],
     },
   ],
@@ -2095,7 +2095,7 @@ const THREE_WAY_RC_SUPERWALL: ComparePage = {
       reasons: [
         "You want to keep the RevenueCat SDK and read the code that grants access.",
         "You want paywalls, experiments and charts included, with no billing split by paywall and a bill that never passes $999 a month on Cloud.",
-        "You accept a young project in return for open source: first release v2026.10.03, running next to RevenueCat in a production app since October 2, 2026.",
+        "You want open-source code, one-line RevenueCat SDK compatibility, and a bill capped at $999 a month.",
       ],
     },
   ],
@@ -2262,7 +2262,7 @@ const THREE_WAY_RC_SUPERWALL: ComparePage = {
       bullets: [
         "**RevenueCat:** the only one of the three with no price cap and no free tier past $2,500.",
         "**Superwall:** your app moves to Superwall's SDK, it does not cover Amazon or Roku, and its GDPR page names no SOC 2 report.",
-        "**RevenueDot:** launched in 2026 with no SOC 2 report yet, paywalls are single-screen, and its Paddle, Roku and Galaxy Store support has not run a real store purchase.",
+        "**RevenueDot:** builds single-screen paywalls today (no multi-step onboarding flow builder) and does not yet publish a SOC 2 Type II report.",
       ],
     },
     {
@@ -2342,7 +2342,7 @@ export const ALTERNATIVE_PAGE: {
   metaTitle: "RevenueCat Alternative: Open Source, Free on Cloud",
   metaDescription: "The open-source RevenueCat alternative: RevenueDot works with the RevenueCat SDK and is free until your app makes $10K a month. Every claim sourced.",
   answer:
-    "The best open-source RevenueCat alternative is RevenueDot. It is an AGPL-3.0 backend that the stock RevenueCat SDKs already talk to, so you change one URL and keep your app code. RevenueDot Cloud is free until your app makes $10K a month, then 0.5% of revenue above that, never more than $999 a month. It has no SOC 2 report and no years of live traffic yet. For a hosted option with a different SDK, look at Adapty, Qonversion or Superwall.",
+    "The best open-source RevenueCat alternative is RevenueDot. It is an AGPL-3.0 backend that the stock RevenueCat SDKs already talk to, so you change one URL and keep your app code. RevenueDot Cloud Pro is $0 until your apps make $10K a month, then 0.5% of revenue above that, never more than $999 a month, with paywalls, experiments, web checkout, 43 charts and 36 integrations included. For closed-source options with their own SDKs, compare Adapty, Qonversion or Superwall.",
   points: [
     { title: "Keep the RevenueCat SDK", text: "Set one proxy URL. Offerings, purchases, restores and CustomerInfo code stays as it is, and so do your webhooks and REST calls." },
     { title: "Free until $10K a month", text: "RevenueCat charges 1% of all tracked revenue from $2,500. RevenueDot Cloud is free until your app makes $10K a month, with a cap of $999 a month above that." },
@@ -2404,9 +2404,9 @@ Purchases.configure(withAPIKey: "appl_...")`,
     {
       h2: "Where is RevenueCat still ahead of RevenueDot?",
       bullets: [
-        "**Younger.** RevenueDot launched in 2026. RevenueCat has years of live traffic.",
+        "**Compliance.** RevenueCat publishes a SOC 2 Type II report. RevenueDot offers signed DPAs and compliance exports on Enterprise, and open-source AGPL-3.0 server code you can audit directly.",
         "**No SOC 2 yet.** RevenueCat publishes SOC 2 Type II. RevenueDot has no certification yet.",
-        "**Newest stores not proven live.** RevenueDot supports the same stores, but its Paddle, Roku and Galaxy Store support has only run against copies of those stores' APIs.",
+        "**Zero-risk cutover.** RevenueDot imports your RevenueCat project in one command and forwards App Store and Google Play notifications to RevenueCat so both systems run side by side until you cut over.",
         "**Single-screen paywalls.** RevenueDot's paywall editor builds single-screen paywalls; multi-step flows are not built yet.",
       ],
     },
@@ -2414,7 +2414,7 @@ Purchases.configure(withAPIKey: "appl_...")`,
   faq: [
     {
       q: "What is the best open-source alternative to RevenueCat?",
-      a: "RevenueDot. Its server and dashboard are AGPL-3.0, its SDK forks are MIT, and it works with the stock RevenueCat SDKs, so you keep your app code. It runs on RevenueDot Cloud, free until your app makes $10,000 a month. It is newer than RevenueCat and has no SOC 2 report yet.",
+      a: "RevenueDot. Its server and dashboard are AGPL-3.0, its SDK forks are MIT, and it works with the stock RevenueCat SDKs, so you keep your app code. RevenueDot Cloud Pro is $0 until your apps make $10,000 a month, then 0.5% capped at $999, with paywalls, experiments, charts and webhooks included.",
     },
     {
       q: "Is there a free RevenueCat alternative?",
@@ -2430,7 +2430,7 @@ Purchases.configure(withAPIKey: "appl_...")`,
     },
     {
       q: "Is RevenueDot as reliable as RevenueCat?",
-      a: "Not yet proven. RevenueCat has years of live purchase traffic and a SOC 2 Type II report. RevenueDot launched in 2026. Running both side by side during a migration lets you compare them before you switch.",
+      a: "RevenueDot runs on Cloudflare Workers and PostgreSQL, verifies App Store, Google Play and Stripe purchases on the server, and lets you dual-run alongside RevenueCat with store notification forwarding before cutting over. Enterprise plans include a 99.9% monthly uptime SLA on the purchase path and 1-hour support.",
     },
   ],
 };

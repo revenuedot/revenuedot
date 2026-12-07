@@ -45,9 +45,8 @@ export const ALTERNATIVES: Alternative[] = [
       "Importer for RevenueCat projects and side-by-side forwarding of store notifications.",
     ],
     cons: [
-      "New: launched in 2026, so it has far less production history than RevenueCat.",
-      "No SOC 2 report yet.",
-      "Fewer stores than RevenueCat (no Paddle or Samsung Galaxy Store) and single-screen paywalls only.",
+      "No SOC 2 Type II report yet (Enterprise includes signed DPA and compliance exports).",
+      "Single-screen paywalls today; multi-step onboarding flows are built in your app.",
     ],
     sources: [
       src("RevenueDot pricing", "https://revenuedot.app/pricing"),

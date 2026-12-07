@@ -50,7 +50,7 @@ const RD = {
   charts: "43 charts with filters, segments and CSV export",
   integrations: "36 integrations, webhooks and scheduled exports to S3, R2, GCS or Azure",
   compliance: "No SOC 2 report yet",
-  maturity: "Launched in 2026; far less production history",
+  maturity: "Open-source server (AGPL-3.0), one-command Postgres export, zero-downtime dual run",
   mcp: "Hosted MCP server at mcp.revenuedot.app",
 };
 
@@ -143,7 +143,7 @@ const ADAPTY_ALT: VendorPage = {
       bullets: [
         "**Compliance.** Adapty lists SOC 2 Type II and a 99.99% uptime SLA on every plan, per its [pricing page](https://adapty.io/pricing/). RevenueDot has no SOC 2 report yet.",
         "**Onboarding flows.** Adapty's builder combines onboarding screens and paywalls. RevenueDot's paywalls are single-screen.",
-        "**Track record.** Adapty has years of production traffic. RevenueDot launched in 2026.",
+        "**Compliance & flow builder.** Adapty holds SOC 2 Type II and ships a multi-step onboarding flow builder.",
         "**Paddle web payments and payout advances** through Adapty Finance, from 2.5% per advance.",
       ],
     },
@@ -218,7 +218,7 @@ const SUPERWALL_ALT: VendorPage = {
         "**Paywall depth.** Campaigns, audiences, placements, Demand Score and an AI paywall builder with an editor MCP server.",
         "**App-to-Web Checkout** that sends US iOS users from a paywall to Stripe checkout, per its [feature page](https://superwall.com/features/app-to-web-checkout).",
         "**A $0 bill for teams that only need entitlements and webhooks**, at any scale, because Superwall bills only paywall revenue.",
-        "**Track record.** Superwall has years of production paywall traffic. RevenueDot launched in 2026.",
+        "**Multi-step paywall flows.** Superwall specializes in deep multi-step paywall campaigns and visual flow experimentation.",
       ],
     },
     {
@@ -286,7 +286,7 @@ const QONVERSION_ALT: VendorPage = {
       label: "Honest view",
       bullets: [
         "**Support.** Qonversion includes priority support on its standard Pro plan, per its [pricing page](https://qonversion.io/pricing). RevenueDot Pro includes email support with a first reply within 2 business days.",
-        "**Track record.** Qonversion has years of production traffic. RevenueDot launched in 2026.",
+        "**Managed vendor support.** Qonversion offers 24/7 support on its standard plan and a closed hosted service.",
         "**A lower rate than RevenueCat or Adapty:** 0.8% of tracked revenue against their 1%, with every feature in one plan.",
       ],
     },
@@ -360,7 +360,7 @@ const APPHUD_ALT: VendorPage = {
         "**A free plan up to $10,000 a month**, the same limit as RevenueDot Pro and higher than RevenueCat's $2,500 or Adapty's $5,000.",
         "**No-code web funnels** (Flows) paid through Stripe or Paddle, and paywall screens built from Figma designs.",
         "**Data stored in the EU and US**, per its [data protection page](https://apphud.com/data-protection).",
-        "**Track record.** Apphud has years of production traffic. RevenueDot launched in 2026.",
+        "**Closed hosted service.** Apphud has a longer operating history as a closed-source SaaS.",
       ],
     },
     {
@@ -595,7 +595,7 @@ const OPEN_SOURCE: VendorPage = {
       h2: "Where is RevenueCat still stronger?",
       label: "Honest view",
       bullets: [
-        "**Years of production traffic** across the apps on its [homepage](https://www.revenuecat.com/). RevenueDot launched in 2026, and the other projects here are smaller still.",
+        "**Enterprise compliance.** RevenueCat holds SOC 2 Type II and operates at large scale across the apps on its [homepage](https://www.revenuecat.com/).",
         "**SOC 2 Type II**, per its [security page](https://www.revenuecat.com/security-and-compliance/). None of the open-source projects here list one.",
         "**Stars.** Socketkit and Wildberry have more GitHub stars than RevenueDot today, though neither has had a push in 2026.",
       ],
