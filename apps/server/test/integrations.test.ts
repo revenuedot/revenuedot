@@ -128,13 +128,13 @@ describe("delivery", () => {
     await run(f);
     const D = schema.integrationDeliveries;
     let [d] = await h.db.select().from(D);
-    expect([d!.status, d!.attempts, d!.nextAttemptAt.getTime() - start]).toEqual(["pending", 1, 5 * MIN]);
-    for (const [i, wait] of [10, 20, 40, 80].entries()) {
+    expect([d!.status, d!.attempts, d!.nextAttemptAt.getTime() - start]).toEqual(["pending", 1, 2.5 * MIN]);
+    for (const [i, wait] of [5, 10, 20, 40].entries()) {
       h.setNow(new Date(d!.nextAttemptAt.getTime()));
       await run(f);
       [d] = await h.db.select().from(D);
       expect(d!.attempts).toBe(i + 2);
-      if (i < 3) expect(d!.nextAttemptAt.getTime() - h.now().getTime()).toBe(wait * MIN);
+      if (i < 4) expect(d!.nextAttemptAt.getTime() - h.now().getTime()).toBe(wait * MIN);
     }
     h.setNow(new Date(d!.nextAttemptAt.getTime()));
     await run(f);
@@ -265,7 +265,7 @@ describe("delivery", () => {
     await tick(h.db, h.now(), f, { encryptionKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(9))) });
     const [d] = await h.db.select().from(schema.integrationDeliveries);
     expect([d!.status, d!.attempts, d!.lastError]).toEqual(["pending", 1, "The credentials were encrypted with a different key (REVENUEDOT_ENCRYPTION_KEY or REVENUEDOT_SIGNING_KEY changed). Enter them again."]);
-    expect(d!.nextAttemptAt.getTime()).toBe(h.now().getTime() + 5 * MIN);
+    expect(d!.nextAttemptAt.getTime()).toBe(h.now().getTime() + 2.5 * MIN);
   });
 });
 
@@ -307,7 +307,7 @@ describe("delivery under load and misconfiguration", () => {
     await run(f);
     const D = schema.integrationDeliveries;
     let [d] = await h.db.select().from(D);
-    expect([d!.status, d!.attempts, d!.nextAttemptAt.getTime() - h.now().getTime()]).toEqual(["pending", 1, 5 * MIN]);
+    expect([d!.status, d!.attempts, d!.nextAttemptAt.getTime() - h.now().getTime()]).toEqual(["pending", 1, 2.5 * MIN]);
     const retried = await call("POST", `/integrations/partners/${slack.id}/deliveries/${d!.id}/retry`);
     expect(retried.status).toBe(200);
     expect(retried.body).toMatchObject({ status: "pending", attempts: 0, next_attempt_at: h.now().getTime() });

@@ -1237,7 +1237,7 @@ struct SettingsView: View {
     metaDescription:
       "Receive purchase, renewal, cancellation and refund webhooks as signed JSON, retried 5 times, with a delivery log and test events. Same format as RevenueCat's.",
     answer:
-      "RevenueDot sends each subscription event, such as a purchase, renewal, cancellation or refund, to your URL as JSON. Each delivery carries an HMAC signature, is retried after 5, 10, 20, 40 and 80 minutes, and shows in a delivery log with a Retry button. Moving from RevenueCat? The payload follows its webhook format, so existing handlers work unchanged.",
+      "RevenueDot sends each subscription event, such as a purchase, renewal, cancellation or refund, to your URL as JSON. Each delivery carries an HMAC signature, is retried after 2.5, 5, 10, 20 and 40 minutes, and shows in a delivery log with a Retry button. Moving from RevenueCat? The payload follows its webhook format, so existing handlers work unchanged.",
     shot: {
       src: "screens/webhooks-light.png",
       dark: "screens/webhooks-dark.png",
@@ -1322,7 +1322,7 @@ export function verifySignature(rawBody, header, secret, { now = new Date(), tol
       },
       {
         q: "What happens when my webhook endpoint is down?",
-        a: "RevenueDot retries after 5, 10, 20, 40 and 80 minutes, six attempts in all, then marks the delivery failed. Only HTTP 200 counts as delivered, and each attempt waits at most 60 seconds. The delivery log shows every attempt, and you can retry a delivery by hand.",
+        a: "RevenueDot retries after 2.5, 5, 10, 20 and 40 minutes, six attempts in all, then marks the delivery failed. Only HTTP 200 counts as delivered, and each attempt waits at most 60 seconds. The delivery log shows every attempt, and you can retry a delivery by hand.",
       },
       {
         q: "Can I receive each event only once?",
@@ -1562,7 +1562,7 @@ export function verifySignature(rawBody, header, secret, { now = new Date(), tol
       },
       {
         q: "What happens when a partner's API is down?",
-        a: "Timeouts, rate limits and server errors retry after 5, 10, 20, 40 and 80 minutes. Other 4xx answers fail at once because the same request cannot work, and the delivery log lets you fix the setting and replay failed sends.",
+        a: "Timeouts, rate limits and server errors retry after 2.5, 5, 10, 20 and 40 minutes. Other 4xx answers fail at once because the same request cannot work, and the delivery log lets you fix the setting and replay failed sends.",
       },
       {
         q: "Are my partner API keys safe?",

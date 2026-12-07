@@ -5,8 +5,13 @@ import { notMoving } from "./archive/moving.js";
 
 const { webhookDeliveries, webhooks, events } = schema;
 
-/** Retry schedule after a failed attempt: 5, 10, 20, 40, 80 minutes (RevenueCat's), then give up. */
-export const RETRY_MINUTES = [5, 10, 20, 40, 80];
+/**
+ * Retry schedule after a failed attempt: 2.5, 5, 10, 20, 40 minutes (RevenueCat's, about 80 minutes in all:
+ * https://www.revenuecat.com/docs/integrations/webhooks), then give up. Each retry is due at an absolute time and goes
+ * out at the first job run after it: within 30 seconds on Node (REVENUEDOT_TICK_INTERVAL_MS), within a minute on the
+ * Worker's cron, so the 2.5-minute retry leaves 2.5 to 3.5 minutes after the failure.
+ */
+export const RETRY_MINUTES = [2.5, 5, 10, 20, 40];
 
 async function hmacHex(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);

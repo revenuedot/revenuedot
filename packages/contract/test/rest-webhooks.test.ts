@@ -86,15 +86,17 @@ describe("webhooks", () => {
     const [d] = await h.db.select().from(schema.webhookDeliveries);
     expect(d!.status).toBe("delivered");
   });
-  it("retries at 5, 10, 20, 40, 80 minutes, then fails", async () => {
+  it("retries after 2.5, 5, 10, 20 and 40 minutes, then fails", async () => {
+    expect(RETRY_MINUTES).toEqual([2.5, 5, 10, 20, 40]);
     await addHook();
     await buy("wh_user2", "pro_monthly", new Date("2026-09-01T11:00:00Z"));
     const fail: typeof fetch = async () => new Response("no", { status: 500 });
     let t = h.now();
     await tick(h.db, t, fail);
-    for (const m of RETRY_MINUTES) {
+    for (const [i, m] of [2.5, 5, 10, 20, 40].entries()) {
       const [d] = await h.db.select().from(schema.webhookDeliveries);
       expect(d!.status).toBe("pending");
+      expect(d!.attempts).toBe(i + 1);
       expect(d!.nextAttemptAt.getTime() - t.getTime()).toBe(m * 60_000);
       t = d!.nextAttemptAt;
       await tick(h.db, t, fail);
@@ -102,6 +104,19 @@ describe("webhooks", () => {
     const [d] = await h.db.select().from(schema.webhookDeliveries);
     expect(d!.status).toBe("failed");
     expect(d!.attempts).toBe(6);
+  });
+  it("the every-minute job sends the 2.5-minute retry at its third run after the failure", async () => {
+    await addHook();
+    await buy("wh_cron", "pro_monthly", new Date("2026-09-01T11:00:00Z"));
+    const sent: Date[] = [];
+    const fail = (at: Date): typeof fetch => async () => { sent.push(at); return new Response("no", { status: 500 }); };
+    const t0 = h.now();
+    const at = (min: number) => new Date(t0.getTime() + min * 60_000);
+    for (const m of [0, 1, 2, 3]) await tick(h.db, at(m), fail(at(m)));
+    expect(sent.map((d) => (d.getTime() - t0.getTime()) / 60_000)).toEqual([0, 3]);
+    const [d] = await h.db.select().from(schema.webhookDeliveries);
+    expect([d!.status, d!.attempts]).toEqual(["pending", 2]);
+    expect(d!.nextAttemptAt.getTime()).toBe(at(8).getTime());
   });
   it("enabled: false set through the v2 API pauses deliveries; queued retries resume when it is enabled again", async () => {
     await addHook();

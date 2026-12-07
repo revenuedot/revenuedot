@@ -98,7 +98,7 @@ describe("integration failing: 10 failed deliveries in a row", () => {
     await events(1);
     const down = () => new Response("busy", { status: 503 });
     await run(down);
-    for (const wait of [5, 10, 20, 40, 80]) { s.advance(wait * 60_000); await run(down); }
+    for (const wait of [2.5, 5, 10, 20, 40]) { s.advance(wait * 60_000); await run(down); }
     const [row] = await s.db.select().from(schema.integrations).where(eq(schema.integrations.id, integ.id));
     const [d] = await s.db.select().from(schema.integrationDeliveries);
     expect([d!.status, d!.attempts]).toEqual(["failed", 6]);

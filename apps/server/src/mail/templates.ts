@@ -195,7 +195,7 @@ const ALERT_COPY: Record<AlertKind, { open: (a: AlertInfo) => { subject: string;
     open: (a) => ({
       subject: `Webhook ${a.subjectName} is failing`,
       heading: `Webhook ${a.subjectName} is failing`,
-      body: [`The last 5 deliveries to the webhook ${a.subjectName} in ${a.projectName} failed. RevenueDot keeps retrying each event 5 times over about 2.5 hours, then gives up; you can resend failed deliveries from the delivery log.`],
+      body: [`The last 5 deliveries to the webhook ${a.subjectName} in ${a.projectName} failed. RevenueDot keeps retrying each event 5 times over about 80 minutes, then gives up; you can resend failed deliveries from the delivery log.`],
     }),
     resolved: (a) => ({ subject: `Resolved: webhook ${a.subjectName}`, heading: `Webhook ${a.subjectName} works again`, body: [`A delivery to ${a.subjectName} in ${a.projectName} succeeded. Check the delivery log for events that failed earlier.`] }),
   },
@@ -206,7 +206,7 @@ const ALERT_COPY: Record<AlertKind, { open: (a: AlertInfo) => { subject: string;
       body: [
         `Events from ${a.projectName} are not reaching the integration ${integrationLabel(a)}.`,
         ...(a.facts ?? []),
-        "RevenueDot retries an event 5 times over about 2.5 hours when the partner times out or answers with a server error. Fix the settings, then use Replay failed in the delivery log to send the failed events again.",
+        "RevenueDot retries an event 5 times over about 80 minutes when the partner times out or answers with a server error. Fix the settings, then use Replay failed in the delivery log to send the failed events again.",
       ],
     }),
     resolved: (a) => a.idle

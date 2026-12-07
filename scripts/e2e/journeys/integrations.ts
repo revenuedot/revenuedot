@@ -494,17 +494,17 @@ const journey: Journey = {
 
       // ---------- D. partner errors: retry schedule, manual retry, replay ----------
       c.begin("D. partner errors, retry and replay");
-      // Amplitude answers 500: a temporary error, retried on the webhook schedule (5 minutes first).
+      // Amplitude answers 500: a temporary error, retried on the webhook schedule (2.5 minutes first).
       fails.set("api2.amplitude.com", { status: 500, left: 1 });
       const ampId = idOf.get("amplitude")!;
       const t500 = await dev.v2("POST", `/integrations/partners/${ampId}/test`, { app_user_id: buyer });
       const d500 = await until(async () => (await deliveriesOf(ampId)).find((x) => x.id === t500.id && x.last_error), { timeoutMs: 60_000 });
-      c.check("Amplitude HTTP 500: the delivery waits for its next attempt in 5 minutes, with the error logged", d500?.status === "pending" && d500.response_status === 500 && /^HTTP 500/.test(d500.last_error) && Math.abs(d500.next_attempt_at - Date.now() - 5 * 60_000) < 60_000, d500);
+      c.check("Amplitude HTTP 500: the delivery waits for its next attempt in 2.5 minutes, with the error logged", d500?.status === "pending" && d500.response_status === 500 && /^HTTP 500/.test(d500.last_error) && Math.abs(d500.next_attempt_at - Date.now() - 2.5 * 60_000) < 60_000, d500);
       let ampRow = await intRow(ampId);
       c.check("integrations row counts the failure and keeps the error", ampRow.consecutive_failures === 1 && /^HTTP 500/.test(ampRow.last_error ?? ""), { failures: ampRow.consecutive_failures, error: ampRow.last_error });
       // RevenueCat's dashboard sends a failed or retrying event at once on Retry; a delivery waiting for its scheduled retry is no exception.
       const ampRetry = await dev.v2r("POST", `/integrations/partners/${ampId}/deliveries/${t500.id}/retry`);
-      c.check("Retry of the delivery waiting for its 5-minute retry is accepted (200, not 409)", ampRetry.status === 200 && ampRetry.body.status === "pending", { status: ampRetry.status, body: ampRetry.body });
+      c.check("Retry of the delivery waiting for its 2.5-minute retry is accepted (200, not 409)", ampRetry.status === 200 && ampRetry.body.status === "pending", { status: ampRetry.status, body: ampRetry.body });
       const dAmpRetry = await until(async () => (await deliveriesOf(ampId)).find((x) => x.id === t500.id && x.status === "delivered"), { timeoutMs: 60_000 });
       c.check("the retried Amplitude delivery is sent now and delivered with HTTP 200", dAmpRetry?.response_status === 200, dAmpRetry);
       // Segment answers 400: a permanent error, failed at once.
@@ -537,7 +537,7 @@ const journey: Journey = {
       const evReplay = (await eventsById([t400b.event_id]))[0]!;
       await verifyEvent("D-replay", evReplay, capFrom, outFrom, {}, ["segment"]);
       ampRow = await intRow(ampId);
-      note("amplitude", { phase: "D", status: "HTTP 500 → pending, retry in 5 min; manual Retry sent it at once and it was delivered", detail: d500?.last_error ?? "" });
+      note("amplitude", { phase: "D", status: "HTTP 500 → pending, retry in 2.5 min; manual Retry sent it at once and it was delivered", detail: d500?.last_error ?? "" });
       note("segment", { phase: "D", status: "HTTP 400 → failed; retry and replay delivered", detail: "" });
 
       // ---------- E. connections that send no events ----------

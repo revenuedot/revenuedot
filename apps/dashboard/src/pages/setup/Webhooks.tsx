@@ -203,7 +203,7 @@ export function WebhookNew() {
   return (
     <Shell title="New webhook" crumbs={crumbs}>
       <div className="page narrow">
-        <PageHead title="New webhook" sub="RevenueDot posts each purchase event to your URL within seconds. Failed deliveries retry after 5, 10, 20, 40 and 80 minutes." />
+        <PageHead title="New webhook" sub="RevenueDot posts each purchase event to your URL within seconds. Failed deliveries retry after 2.5, 5, 10, 20 and 40 minutes." />
         <WebhookForm pid={pid} />
       </div>
     </Shell>
@@ -240,7 +240,7 @@ export function WebhookList() {
   return (
     <Shell title="Webhooks" crumbs={crumbs}>
       <div className="page">
-        <PageHead title="Webhooks" sub="Your server gets a signed POST for every purchase event. Only HTTP 200 counts as delivered; anything else retries after 5, 10, 20, 40 and 80 minutes." actions={hooks.data?.length ? add : undefined} />
+        <PageHead title="Webhooks" sub="Your server gets a signed POST for every purchase event. Only HTTP 200 counts as delivered; anything else retries after 2.5, 5, 10, 20 and 40 minutes." actions={hooks.data?.length ? add : undefined} />
         {hooks.isLoading && <div className="panel pb subtle">Loading webhooks…</div>}
         {hooks.isError && <div className="banner err" role="alert">The webhooks could not be loaded: {errMsg(hooks.error)}</div>}
         {hooks.data && !hooks.data.length && (

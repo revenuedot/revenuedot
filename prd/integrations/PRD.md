@@ -13,7 +13,7 @@
 Essential (this change)
 - One fan-out: an event queues to webhooks and to every enabled integration whose filters match (environment, app, event types) and that sends that kind of event.
 - Credentials sealed at rest, never returned by the API (only "configured" and the last four characters).
-- The webhook retry schedule (5, 10, 20, 40, 80 minutes), a delivery log with the scrubbed request and the partner's answer, manual retry, bulk replay, and a test event.
+- The webhook retry schedule (2.5, 5, 10, 20, 40 minutes), a delivery log with the scrubbed request and the partner's answer, manual retry, bulk replay, and a test event.
 - Exports: every 4, 6, 8 or 12 hours, daily or weekly, incremental or full, CSV (gzip or plain) or Parquet, to S3, R2, GCS (service account or HMAC key), Azure Blob Storage or email, with a column picker per table, run now, run history and a bucket check.
 
 Later
