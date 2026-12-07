@@ -52,6 +52,7 @@ Lifecycle steps. Integrations name trials apart from paid purchases; we derive t
 | product_change | PRODUCT_CHANGE | `rc_product_change_event` | `rc_product_change` | not sent |
 | purchase_redeemed | PURCHASE_REDEEMED | `rc_purchase_redeemed` (Segment, Amplitude, Mixpanel) | not sent | not sent |
 | experiment_enrollment | EXPERIMENT_ENROLLMENT | `rc_experiment_enrollment_event` (Amplitude) | not sent | not sent |
+| experiment_exposure | EXPERIMENT_EXPOSURE (opt-in; on for a new Amplitude integration) | `$exposure` (Amplitude only, as in RevenueCat): `flag_key` = experiment id, `variant`, `offering_id`, `exposure_source`, `paywall_id`, `placement_id`, `iteration_*` null | not sent | not sent |
 | test | TEST (the Send test button) | `rc_test_event` | `rc_test` | `Subscribe` |
 
 - Every analytics and AppsFlyer name can be overridden per step (`event_names`). Adjust uses the event tokens you create in Adjust, one per step; a step without a token is not sent.

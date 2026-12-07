@@ -116,3 +116,31 @@ test("paywall events: opt PostHog in, post a paywall impression from the SDK, se
     fake.server.close();
   }
 });
+
+test("experiment exposures: a new Amplitude integration sends them; unticking the box turns them off and keeps paywall events", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const req = page.request;
+  const stamp = Date.now();
+  await json(req, "POST", "/auth/signup", { email: `exposure-${stamp}@revenuedot.test`, password: `e2e-${stamp}-pw`, name: "Exposure e2e", project_name: "Exposure e2e" });
+  const pid: string = (await json(req, "GET", "/auth/me")).projects[0].id;
+  const saved = async () => ((await json(req, "GET", `/v2/projects/${pid}/integrations/partners`)).items[0].event_types as string[]).sort();
+
+  await page.goto(`/projects/${pid}/integrations/amplitude`);
+  await page.getByLabel("API key", { exact: true }).fill("amp_e2e_key");
+  const box = page.getByRole("group", { name: "Experiments" }).getByLabel("Send experiment exposures");
+  await expect(box).toBeChecked();
+  await expect(page.getByRole("group", { name: "Experiments" }).getByText("$exposure", { exact: true })).toBeVisible();
+  await page.getByRole("group", { name: "Paywall events" }).getByLabel("Send paywall events").check();
+  await page.getByRole("button", { name: "Connect Amplitude" }).click();
+  await expect(page.getByText("Amplitude is connected.")).toBeVisible();
+  expect(await saved()).toEqual(["experiment_exposure", "paywall_cancel", "paywall_close", "paywall_component_interacted", "paywall_exit_offer", "paywall_impression"]);
+
+  await box.uncheck();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  expect(await saved()).toEqual(["paywall_cancel", "paywall_close", "paywall_component_interacted", "paywall_exit_offer", "paywall_impression"]);
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Experiments" }).getByLabel("Send experiment exposures")).not.toBeChecked();
+  expect(errors).toEqual([]);
+});

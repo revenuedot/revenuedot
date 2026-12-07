@@ -83,7 +83,7 @@ export type WebhookEvent = Record<string, any>;
 export type Concept =
   | "initial_purchase" | "trial_started" | "trial_converted" | "trial_cancelled" | "renewal" | "cancellation" | "uncancellation"
   | "non_subscription_purchase" | "subscription_paused" | "expiration" | "billing_issue" | "product_change" | "transfer"
-  | "purchase_redeemed" | "experiment_enrollment" | "refund_reversed" | "test"
+  | "purchase_redeemed" | "experiment_enrollment" | "experiment_exposure" | "refund_reversed" | "test"
   | "funnel_viewed" | "funnel_step_completed" | "funnel_purchase"
   | "paywall_impression" | "paywall_close" | "paywall_cancel" | "paywall_exit_offer" | "paywall_component_interacted"
   | "paywall_purchase_initiated" | "paywall_purchase_error";
@@ -91,7 +91,7 @@ export type Concept =
 export const CONCEPTS: Concept[] = [
   "initial_purchase", "trial_started", "trial_converted", "trial_cancelled", "renewal", "cancellation", "uncancellation",
   "non_subscription_purchase", "subscription_paused", "expiration", "billing_issue", "product_change", "transfer",
-  "purchase_redeemed", "experiment_enrollment", "refund_reversed", "test",
+  "purchase_redeemed", "experiment_enrollment", "experiment_exposure", "refund_reversed", "test",
   "funnel_viewed", "funnel_step_completed", "funnel_purchase",
   "paywall_impression", "paywall_close", "paywall_cancel", "paywall_exit_offer", "paywall_component_interacted",
   "paywall_purchase_initiated", "paywall_purchase_error",
@@ -112,6 +112,7 @@ export function conceptOf(e: WebhookEvent): Concept | null {
     case "TRANSFER": return "transfer";
     case "PURCHASE_REDEEMED": return "purchase_redeemed";
     case "EXPERIMENT_ENROLLMENT": return "experiment_enrollment";
+    case "EXPERIMENT_EXPOSURE": return "experiment_exposure";
     case "REFUND_REVERSED": return "refund_reversed";
     case "TEST": return "test";
     case "FUNNEL_VIEWED": return "funnel_viewed";

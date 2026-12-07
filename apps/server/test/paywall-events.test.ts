@@ -100,6 +100,64 @@ describe("paywall events from /v1/events", () => {
     expect((e!.payload as any).event).toMatchObject({ environment: "SANDBOX", aliases: ["user_42"], original_app_user_id: "user_42", subscriber_attributes: {} });
   });
 
+  it("EXPERIMENT_EXPOSURE reaches Amplitude as $exposure with flag_key and variant, on by default for a new Amplitude integration only", async () => {
+    const promo = await v2("POST", "/offerings", { lookup_key: "promo", display_name: "Promo" });
+    const exp = await v2("POST", "/experiments", { name: "Promo test", offering_a: "ofr_default", offering_b: promo.body.id });
+    expect(exp.status).toBe(201);
+    await v2("POST", `/experiments/${exp.body.id}/actions/start`);
+    // A new Amplitude integration has exposures on; Mixpanel (not an exposure destination in RevenueCat) does not get them,
+    // and an Amplitude integration saved with an explicit filter without the type stays off.
+    const amp = await v2("POST", "/integrations/partners", { type: "amplitude", settings: { api_key: "amp_key" } });
+    expect(amp.status).toBe(201);
+    expect(amp.body.event_types).toEqual(["experiment_exposure"]);
+    const ampOff = await v2("POST", "/integrations/partners", { type: "amplitude", name: "Amplitude (no exposures)", event_types: ["initial_purchase"], settings: { api_key: "amp_key_2" } });
+    expect(ampOff.status).toBe(201);
+    await v2("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: "mp_token" } });
+    await h.fetch("/v1/subscribers/enrolled/offerings");
+    const [enrollment] = await h.db.select().from(schema.experimentEnrollments);
+    expect(enrollment).toBeDefined();
+    await setAttributes(h.db, enrollment!.customerId, { $amplitudeUserId: { value: "amp_user_9", updated_at_ms: 1 } }, h.now());
+    const offeringKey = enrollment!.variant === "a" ? "default" : "promo";
+    expect((await post([{ ...impression("X1"), app_user_id: "enrolled", offering_id: offeringKey }])).status).toBe(200);
+
+    const [exposure] = await h.db.select().from(schema.events).where(eq(schema.events.type, "EXPERIMENT_EXPOSURE"));
+    expect(exposure).toBeDefined();
+    const queued = await h.db.select().from(schema.integrationDeliveries).where(eq(schema.integrationDeliveries.eventId, exposure!.id));
+    expect(queued.map((d) => d.integrationId)).toEqual([amp.body.id]);
+
+    const seen: { url: string; body: string }[] = [];
+    const f = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      seen.push({ url: String(input), body: String(init.body ?? "") });
+      return new Response(JSON.stringify({ code: 200, events_ingested: 1 }), { status: 200 });
+    }) as typeof fetch;
+    await tick(h.db, h.now(), f, { encryptionKey: KEY, publicUrl: "https://app.example.com" });
+    // Amplitude also gets the experiment enrollment (a regular event); the exposure goes only to the integration that has it on.
+    const sent = seen.filter((s) => s.url.includes("amplitude")).map((s) => JSON.parse(s.body)).filter((b) => b.events[0].event_type === "$exposure");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].api_key).toBe("amp_key");
+    const ev = sent[0].events[0];
+    expect(ev).toMatchObject({ event_type: "$exposure", user_id: "amp_user_9", insert_id: exposure!.id, time: ts(), partner_id: "revenuedot" });
+    expect(ev.event_properties).toEqual({
+      subscriber_attributes: { $amplitudeUserId: { value: "amp_user_9", updated_at_ms: 1 } }, revenue: null, environment: "PRODUCTION",
+      flag_key: exp.body.id, variant: enrollment!.variant, offering_id: offeringKey, exposure_source: "paywall_impression", paywall_id: "pw_spring",
+      placement_id: "onboarding", iteration_id: null, iteration_number: null, app_id: "app_ios",
+    });
+    expect(ev).not.toHaveProperty("revenue");
+    expect(ev).not.toHaveProperty("user_properties");
+    const log = await v2("GET", `/integrations/partners/${amp.body.id}/deliveries`);
+    expect(log.body.items.find((d: any) => d.event_type === "EXPERIMENT_EXPOSURE")).toMatchObject({ status: "delivered", sent_as: "$exposure" });
+  });
+
+  it("an experiment exposure named in an integration's filter adds to it instead of narrowing it", () => {
+    const row = (eventTypes: string[] | null) => ({ kind: "amplitude", environment: "both", appId: null, eventTypes }) as never;
+    const o = (type: string) => ({ type, environment: "production", appId: null, event: { type, period_type: "NORMAL" } });
+    expect(matches(row(["EXPERIMENT_EXPOSURE"]), o("INITIAL_PURCHASE"))).toBe(true);
+    expect(matches(row(["EXPERIMENT_EXPOSURE"]), o("EXPERIMENT_EXPOSURE"))).toBe(true);
+    expect(matches(row(null), o("EXPERIMENT_EXPOSURE"))).toBe(false);
+    expect(matches(row(["RENEWAL", "EXPERIMENT_EXPOSURE"]), o("INITIAL_PURCHASE"))).toBe(false);
+    expect(matches({ kind: "mixpanel", environment: "both", appId: null, eventTypes: ["EXPERIMENT_EXPOSURE"] } as never, o("EXPERIMENT_EXPOSURE"))).toBe(false);
+  });
+
   it("paywall types add to an integration's filter instead of narrowing it; funnel types still narrow it", () => {
     const row = (eventTypes: string[] | null) => ({ kind: "amplitude", environment: "both", appId: null, eventTypes }) as never;
     const o = (type: string) => ({ type, environment: "production", appId: null, event: { type, period_type: "NORMAL" } });

@@ -168,6 +168,7 @@ export const INTEGRATIONS_A: IntegrationPage[] = [
       "The identity is `$amplitudeUserId` as `user_id` and `$amplitudeDeviceId` as `device_id` when your app sets them, otherwise the app user id as `user_id`.",
       "Each event sets the user property `rc_subscription_status` and carries `platform` (iOS, Android, Web and so on) and `country`.",
       "Sandbox events are sent only when you save a **Sandbox API key** for a second Amplitude project.",
+      "Experiment exposures go out as `$exposure`, the event Amplitude Experiment reads, with `flag_key` (the experiment id), `variant`, `offering_id`, `exposure_source`, `paywall_id` and `placement_id`: one per customer, experiment and environment, the first time a customer in an experiment sees its paywall. A new Amplitude integration has **Send experiment exposures** on; untick it to stop them.",
       "Paywall events are opt-in: tick **Send paywall events** to get `paywall_impression`, `paywall_close`, `paywall_cancel`, `paywall_exit_offer` and `paywall_component_interacted`, plus RevenueDot's `paywall_purchase_initiated` and `paywall_purchase_error`. They carry the paywall, offering and session, and no revenue.",
     ],
     setup: [

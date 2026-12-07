@@ -17,7 +17,8 @@ import { AppleAdsPanel } from "../ads/AppleAdsPanel";
  * saved secrets show only their last characters. Connected integrations have a deliveries switch, "Send test event",
  * event name overrides, and the delivery log with the request, the partner's answer, Retry and "Replay failed".
  * Segment, Amplitude, Mixpanel and PostHog also have a "Paywall events" group: the opt-in paywall types, which are
- * added to the integration's event types (they never narrow it; services/integrations/queue.ts).
+ * added to the integration's event types (they never narrow it; services/integrations/queue.ts). Amplitude also has
+ * "Send experiment exposures" (EXPERIMENT_EXPOSURE as `$exposure`, added the same way), on for a new integration.
  * GAPS vs RevenueCat: one integration per type in this page (the API allows several); no per-event toggles beyond the
  * event-type filter of the API.
  */
@@ -51,6 +52,8 @@ function IntegrationForm({ pid, spec, current, onSaved }: { pid: string; spec: I
   const steps = (INTEGRATION_EVENTS[kind] === "all" ? [] : INTEGRATION_EVENTS[kind] as Concept[]).filter((c) => c !== "test");
   const paywallSteps: Concept[] = steps.filter((c) => PAYWALL_CONCEPTS.includes(c));
   const [paywall, setPaywall] = useState<string[]>(() => (current?.event_types ?? []).filter((t) => PAYWALL_CONCEPTS.includes(t as Concept)));
+  const exposureStep = steps.includes("experiment_exposure");
+  const [exposure, setExposure] = useState(() => (current ? (current.event_types ?? []).includes("experiment_exposure") : true));
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -70,8 +73,9 @@ function IntegrationForm({ pid, spec, current, onSaved }: { pid: string; spec: I
     }
     const json: Record<string, unknown> = { settings, environment: env === "both" ? null : env, app_id: appId || null };
     if (spec.event_names) json.event_names = Object.fromEntries(Object.entries(names).filter(([, v]) => v.trim()));
-    // The paywall types replace the saved ones; every other type in the filter is kept as it is.
-    if (paywallSteps.length) json.event_types = [...(current?.event_types ?? []).filter((t) => !PAYWALL_CONCEPTS.includes(t as Concept)), ...paywallSteps.filter((c) => paywall.includes(c))];
+    // The paywall types and experiment exposures replace the saved ones; every other type in the filter is kept as it is.
+    const optional = (t: string) => PAYWALL_CONCEPTS.includes(t as Concept) || (exposureStep && t === "experiment_exposure");
+    if (paywallSteps.length || exposureStep) json.event_types = [...(current?.event_types ?? []).filter((t) => !optional(t)), ...paywallSteps.filter((c) => paywall.includes(c)), ...(exposureStep && exposure ? ["experiment_exposure"] : [])];
     if (!current) json.type = spec.type;
     setBusy(true);
     setError(null);
@@ -171,6 +175,13 @@ function IntegrationForm({ pid, spec, current, onSaved }: { pid: string; spec: I
                   ))}
                 </div>
               )}
+            </fieldset>
+          )}
+          {exposureStep && (
+            <fieldset className="stack tight" id="f-exposure" style={{ border: 0, padding: 0, margin: 0 }}>
+              <legend className="flabel">Experiments</legend>
+              <Check checked={exposure} onChange={setExposure} label="Send experiment exposures"
+                hint={<>The first time a customer in an experiment sees its paywall, once per experiment and environment. Sent as <span className="mono">{names.experiment_exposure?.trim() || defaultEventName(kind, "experiment_exposure")}</span> with the experiment as <span className="mono">flag_key</span> and the variant as <span className="mono">variant</span>.</>} />
             </fieldset>
           )}
           {spec.event_names && (
