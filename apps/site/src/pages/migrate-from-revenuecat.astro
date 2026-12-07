@@ -48,11 +48,26 @@ const faq = [
 
   <section class="section first tight">
     <div class="wrap">
+      <div class="head">
+        <p class="label">Zero-downtime switch</p>
+        <h2 class="h2">How do I migrate off RevenueCat without losing subscribers?</h2>
+        <p class="lede">Import your existing RevenueCat project in minutes, run both backends side by side with store notification forwarding, and ship a one-line proxy URL change when the numbers match.</p>
+      </div>
       <div class="grid"><div class="gi cols-3">
-        <a class="cell step" href="#import"><p class="num">01</p><h2 class="h3">Import</h2><p>Copy the catalog, SDK keys, customers and history with one command.</p></a>
-        <a class="cell step" href="#dual-run"><p class="num">02</p><h2 class="h3">Run side by side</h2><p>Forward every App Store and Google Play notification to RevenueCat.</p></a>
-        <a class="cell step" href="#switch"><p class="num">03</p><h2 class="h3">Switch</h2><p>Set the proxy URL in your next release, or swap to a fork package.</p></a>
+        <a class="cell step" href="#import"><p class="num">01</p><h3 class="h3">Import</h3><p>Copy the catalog, SDK keys, customers and history with one command.</p></a>
+        <a class="cell step" href="#dual-run"><p class="num">02</p><h3 class="h3">Run side by side</h3><p>Forward every App Store and Google Play notification to RevenueCat.</p></a>
+        <a class="cell step" href="#switch"><p class="num">03</p><h3 class="h3">Switch</h3><p>Set the proxy URL in your next release, or swap to a fork package.</p></a>
       </div></div>
+      <div class="table-wrap" style="margin-top:32px"><table>
+        <thead><tr><th scope="col">Migration item</th><th scope="col">How RevenueDot handles it</th><th scope="col">Risk to live users</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Apps and public SDK keys</th><td>Copied automatically (same <code>appl_</code>, <code>goog_</code>, <code>rcb_</code> keys)</td><td>None — shipped app builds keep working</td></tr>
+          <tr><th scope="row">Products, entitlements, offerings</th><td>Imported with metadata and current offering</td><td>None — paywall identifiers stay unchanged</td></tr>
+          <tr><th scope="row">Customers, aliases and active subscriptions</th><td>Imported idempotently; verified customer-by-customer with <code>import verify</code></td><td>None — active subscribers keep access</td></tr>
+          <tr><th scope="row">Renewals and refunds during transition</th><td>RevenueDot receives App Store v2 &amp; Google RTDN and forwards unchanged to RevenueCat</td><td>None — instant rollback by restoring URLs</td></tr>
+          <tr><th scope="row">App code changes</th><td>One line: <code>Purchases.proxyURL</code> (no SDK replacement or rewrite)</td><td>None — rolls out on your normal release schedule</td></tr>
+        </tbody>
+      </table></div>
     </div>
   </section>
 

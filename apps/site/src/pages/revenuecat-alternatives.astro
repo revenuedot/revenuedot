@@ -43,6 +43,11 @@ const PRICING_CROPS = [
   </div>
   <section class="section tight first" id="summary">
     <div class="wrap">
+      <div class="head">
+        <p class="label">Side-by-side summary</p>
+        <h2 class="h2 sm">What are the best RevenueCat alternatives in 2026?</h2>
+        <p class="lede">Every option compared by monthly cost at $50K and $100K in tracked revenue, SDK compatibility and open-source server availability.</p>
+      </div>
       <div class="table-wrap"><table>
         <thead><tr><th scope="col">Option</th><th scope="col">Best for</th><th scope="col">Pricing</th><th scope="col">Open source</th></tr></thead>
         <tbody>{ALTERNATIVES.map((a) => <tr><th scope="row"><a href={`#${id(a.name)}`}>{a.name}</a></th><td set:html={md(a.bestFor)} /><td set:html={md(a.pricing)} /><td set:html={md(a.openSource)} /></tr>)}</tbody>

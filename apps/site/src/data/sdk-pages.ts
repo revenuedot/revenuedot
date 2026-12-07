@@ -370,6 +370,23 @@ Purchases.sharedInstance.syncPurchases()`,
     ],
     blocks: [
       {
+        h2: "What is the best in-app purchase library for React Native and Expo?",
+        paras: [
+          "For iOS and Android subscriptions in React Native or Expo, you either wire up raw client bindings (`expo-iap` or `react-native-iap`) and build your own receipt-validation and webhook server, or use a subscription backend. RevenueDot gives you an open-source backend with the same `react-native-purchases` API, a Test Store that works inside Expo Go, and $0 pricing until $10,000 a month.",
+        ],
+        table: {
+          head: ["Capability", "RevenueDot", "RevenueCat", "expo-iap / react-native-iap"],
+          rows: [
+            ["Works in Expo Go", "Yes (built-in Test Store)", "Yes (Test Store)", "Requires custom dev build"],
+            ["Server receipt & renewal validation", "Included (App Store, Google Play, Stripe)", "Included", "Build and host yourself"],
+            ["Cross-platform entitlements & webhooks", "Included (36 integrations)", "Included", "Build and host yourself"],
+            ["Paywall editor & A/B experiments", "Included in Pro", "Included / paid add-ons", "Not included"],
+            ["Price at $10K / $50K / $100K mo", "$0 / $200 / $450 (cap $999)", "$100 / $500 / $1,000 (no cap)", "$0 library + your server costs"],
+            ["Open-source server", "Yes (AGPL-3.0)", "No (SDK only)", "Client library only"],
+          ],
+        },
+      },
+      {
         h2: "How to add subscriptions to a React Native app with RevenueDot",
         label: "Steps",
         steps: [
@@ -536,6 +553,23 @@ await Purchases.syncPurchasesForResult();`,
       { title: "Paywalls", text: "`purchases_ui_flutter` from the same tag shows paywalls you design in the dashboard." },
     ],
     blocks: [
+      {
+        h2: "What is the best way to add subscriptions to a Flutter app?",
+        paras: [
+          "Flutter's official `in_app_purchase` plugin triggers native StoreKit and Google Play purchase sheets, but leaves server-side receipt verification, renewals, grace periods, refunds and cross-device entitlements to you. RevenueDot handles the full server and paywall layer with the `purchases_flutter` API, works on iOS, Android and Flutter web, and costs $0 until your apps make $10,000 a month.",
+        ],
+        table: {
+          head: ["Capability", "RevenueDot", "RevenueCat", "in_app_purchase (official plugin)"],
+          rows: [
+            ["Server receipt & renewal validation", "Included (App Store, Google Play, Stripe)", "Included", "Build and host yourself"],
+            ["Cross-platform entitlements & webhooks", "Included (36 integrations)", "Included", "Build and host yourself"],
+            ["Paywalls, charts & experiments", "Included in Pro (43 charts)", "Included / paid add-ons", "Not included"],
+            ["Test without store accounts", "Yes (built-in Test Store)", "Yes (Test Store)", "Requires store sandbox setup"],
+            ["Price at $10K / $50K / $100K mo", "$0 / $200 / $450 (cap $999)", "$100 / $500 / $1,000 (no cap)", "$0 plugin + your server costs"],
+            ["Open-source server", "Yes (AGPL-3.0)", "No (SDK only)", "Client plugin only"],
+          ],
+        },
+      },
       {
         h2: "How to add subscriptions to a Flutter app with RevenueDot",
         label: "Steps",

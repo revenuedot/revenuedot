@@ -45,7 +45,11 @@ const faq = [
   </div>
   <section class="section" id="table" slot="after">
     <div class="wrap">
-      <div class="head"><p class="label">At a glance</p><h2 class="h2 sm">Monthly fee at common revenue levels</h2></div>
+      <div class="head">
+        <p class="label">At a glance</p>
+        <h2 class="h2 sm">How much does RevenueCat cost at $50K, $100K and $250K a month?</h2>
+        <p class="lede">At $50,000 a month in gross store revenue, RevenueCat costs $500 a month ($6,000 a year) while RevenueDot Pro costs $200 a month ($2,400 a year), saving $3,600 a year. At $250,000 a month, RevenueCat costs $2,500 a month against RevenueDot's $999 monthly cap.</p>
+      </div>
       <div class="table-wrap"><table>
         <thead><tr><th scope="col">Monthly tracked revenue</th>{VENDORS.map((v) => <th scope="col">{v.name}</th>)}</tr></thead>
         <tbody>{levels.map((m) => <tr><th scope="row" class="num-cell">{usd(m)}</th>{VENDORS.map((v) => <td class="num-cell">{usd(cost(v, m))}</td>)}</tr>)}</tbody>

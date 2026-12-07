@@ -25,7 +25,7 @@ export const ALTERNATIVES_INTRO: { answer: string; faq: { q: string; a: string }
       a: "No. Glassfy announced that its services would end in December 2024, so it is no longer an option. Qonversion and Adapty published migration guides for former Glassfy customers.",
     },
   ],
-  checked: "October 2026",
+  checked: "December 2026",
 };
 
 export const ALTERNATIVES: Alternative[] = [

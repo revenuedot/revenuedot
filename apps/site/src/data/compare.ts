@@ -2351,7 +2351,24 @@ export const ALTERNATIVE_PAGE: {
   ],
   blocks: [
     {
-      h2: "Why teams leave RevenueCat",
+      h2: "What is the best RevenueCat alternative in 2026?",
+      paras: [
+        "For apps that want to keep the RevenueCat SDK, cap their monthly bill at $999 and own an open-source backend, RevenueDot is the closest drop-in replacement. At $50,000 a month in tracked revenue, RevenueCat charges $500 a month ($6,000 a year) while RevenueDot Pro costs $200 a month ($2,400 a year). At $250,000 a month, RevenueCat is $2,500 a month against RevenueDot's $999 cap.",
+      ],
+      table: {
+        head: ["Platform", "Free up to", "$50K / mo", "$100K / mo", "$250K / mo", "Keep RevenueCat SDK", "Open-source server"],
+        rows: [
+          ["RevenueDot Pro", "$10,000 / mo", "$200", "$450", "$999 (cap)", "Yes (1-line proxy URL)", "Yes (AGPL-3.0)"],
+          ["RevenueCat", "$2,500 / mo", "$500", "$1,000", "$2,500", "Native", "No (SDKs MIT)"],
+          ["Adapty", "$5,000 / mo", "$500+", "$1,000+", "$2,500+", "No (new SDK)", "No (SDKs MIT)"],
+          ["Qonversion", "$7,000 / mo", "$400", "$800", "$2,000", "No (new SDK)", "No (SDKs MIT)"],
+          ["Superwall", "Infra free; $10K paywall rev", "$0–$500+", "$0–$1,000+", "$0–$2,500+", "No (new SDK)", "No (SDKs MIT)"],
+          ["Apphud", "$10,000 / mo", "$495+", "$990+", "Enterprise", "No (new SDK)", "No (SDKs MIT)"],
+        ],
+      },
+    },
+    {
+      h2: "Why do teams leave RevenueCat?",
       paras: ["Three reasons come up again and again: the bill, who owns the data, and how hard it is to leave."],
       bullets: [
         "**The cost cliff.** RevenueCat is free to $2,500 monthly tracked revenue, then charges 1% of all of it, before the stores take their cut. That is $500 a month at $50,000 and $10,000 at $1,000,000. Its [pricing FAQ](https://www.revenuecat.com/pricing/) gives $25 for $2,500, and [a staff reply](https://community.revenuecat.com/general-questions-7/questions-about-pro-plan-payments-3618) confirms the 1% covers the whole amount.",
@@ -2361,7 +2378,7 @@ export const ALTERNATIVE_PAGE: {
       evidence: [E.rcPrice, E.rcStaff, E.rcGdpr, E.adLimits],
     },
     {
-      h2: "How RevenueDot keeps the RevenueCat SDK",
+      h2: "How does RevenueDot keep the RevenueCat SDK?",
       paras: [
         "RevenueDot is a server that answers the same API the RevenueCat SDKs call, so your app keeps the SDK and talks to a different host. The SDKs have a proxy URL setting built for this. RevenueDot also publishes hard forks of all ten SDKs that default to its host and verify its response signatures.",
       ],
@@ -2374,7 +2391,7 @@ Purchases.configure(withAPIKey: "appl_...")`,
       },
     },
     {
-      h2: "Moving from RevenueCat takes an afternoon of setup and one release",
+      h2: "How long does moving from RevenueCat take?",
       label: "Migration",
       paras: ["The work is an import, a side-by-side run and a release. The app change is one line."],
       steps: [
@@ -2385,7 +2402,7 @@ Purchases.configure(withAPIKey: "appl_...")`,
       visual: "importer",
     },
     {
-      h2: "What is different from RevenueCat",
+      h2: "Where is RevenueCat still ahead of RevenueDot?",
       bullets: [
         "**Younger.** RevenueDot launched in 2026. RevenueCat has years of live traffic.",
         "**No SOC 2 yet.** RevenueCat publishes SOC 2 Type II. RevenueDot has no certification yet.",

@@ -5,6 +5,15 @@ import { SITE_MODIFIED } from "./modified";
 const ORG_ID = `${SITE.url}/#organization`;
 const APP_ID = `${SITE.url}/#software`;
 
+const SAME_AS = [
+  SITE.org,
+  SITE.github,
+  SITE.mcp,
+  "https://github.com/revenuedot/docs",
+  "https://www.npmjs.com/org/revenuedot",
+  "https://alternativeto.net/software/revenuedot/",
+];
+
 export function organization() {
   return {
     "@type": "Organization",
@@ -12,7 +21,7 @@ export function organization() {
     name: SITE.name,
     url: SITE.url,
     logo: { "@type": "ImageObject", url: `${SITE.url}/android-chrome-512.png`, width: 512, height: 512 },
-    sameAs: [SITE.org, SITE.github],
+    sameAs: SAME_AS,
     contactPoint: [
       { "@type": "ContactPoint", contactType: "customer support", email: SITE.email.hello },
       { "@type": "ContactPoint", contactType: "security", email: SITE.email.security },
@@ -38,7 +47,7 @@ export function softwareApplication() {
     license: "https://www.gnu.org/licenses/agpl-3.0.html",
     isAccessibleForFree: true,
     publisher: { "@id": ORG_ID },
-    sameAs: [SITE.github],
+    sameAs: SAME_AS,
     offers: [
       {
         "@type": "Offer",
