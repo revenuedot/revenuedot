@@ -259,7 +259,7 @@ const VS_REVENUECAT: ComparePage = {
     {
       topic: "Price",
       cells: [
-        "Pro: free until $10K a month, then 0.5% above that, capped at $999",
+        "Pro billing is live: $0 until $10K a month, then 0.5% above that, capped at $999",
         "Free to $2,500 monthly tracked revenue, then 1% of all tracked revenue, not only the part above $2,500",
       ],
       sources: [RC_PRICING, RC_STAFF],

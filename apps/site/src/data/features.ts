@@ -1889,12 +1889,12 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
     name: "AI connectors",
     card: "Connect ChatGPT, Claude, Cursor and Codex to your project with one URL and OAuth, with 38 tools.",
     label: "Feature",
-    title: "Connect ChatGPT, Claude and Cursor to your subscription data with an MCP server",
-    metaTitle: "Connect ChatGPT, Claude and Cursor via MCP",
+    title: "Set up in-app subscriptions with an AI coding agent and MCP server",
+    metaTitle: "Set Up In-App Subscriptions With an AI Coding Agent & MCP",
     metaDescription:
-      "Connect ChatGPT, Claude, Claude Code, Codex or Cursor to RevenueDot with OAuth. 38 tools set up your catalog, find customers, debug webhooks and read revenue.",
+      "Use Claude Code, Cursor, Codex or ChatGPT to set up in-app subscriptions end to end via RevenueDot's 38-tool MCP server, Agent Skills plugin and Test Store.",
     answer:
-      "RevenueDot has a hosted MCP server at https://mcp.revenuedot.app/mcp that connects ChatGPT, Claude, Claude Code, Codex and Cursor to your project with OAuth. Its 38 tools set up your catalog, find customers, grant access, debug webhooks and read revenue. You pick one project and one access level: read only, read and change, or money actions.",
+      "Yes: an AI coding agent (Claude Code, Cursor or Codex) can set up in-app subscriptions end to end using RevenueDot's hosted MCP server at https://mcp.revenuedot.app/mcp, the revenuedot/agent-skills plugin and the built-in Test Store. Its 38 tools create products, entitlements, offerings and webhooks, verify purchases without an App Store Connect or Play Console account, and inspect live revenue. You still sign Apple and Google developer agreements, upload store keys in the dashboard and submit the app.",
     shot: {
       src: "screens/ai-light.png",
       dark: "screens/ai-dark.png",
@@ -1908,6 +1908,33 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
       { title: "No secrets in chat", text: "No tool accepts a store key, a password or an API key. You add those in the dashboard." },
     ],
     blocks: [
+      {
+        h2: "Can an AI coding agent set up in-app subscriptions for your app?",
+        paras: [
+          "Yes. An AI coding agent can install the SDK, wire up the paywall and entitlement checks, create your catalog through MCP and verify the purchase flow against RevenueDot's Test Store before you touch App Store Connect or Google Play Console.",
+        ],
+        table: {
+          head: ["Step", "Handled by the AI agent", "Handled by you"],
+          rows: [
+            ["SDK & paywall code", "Installs the RevenueDot SDK (iOS, Android, React Native/Expo, Flutter) and writes purchase, restore and entitlement checks", "Reviews the diff and tests on device"],
+            ["Catalog & offerings", "Creates products, entitlements, offerings and packages via the 38-tool MCP server", "Confirms final prices and trial lengths"],
+            ["Local purchase testing", "Runs end-to-end purchases, renewals and expirations against the Test Store (works in Expo Go and simulators)", "No App Store Connect or Play Console account needed yet"],
+            ["Store credentials & release", "Verifies store connections with verify-store-credentials and debugs webhook deliveries", "Signs Apple/Google agreements, adds store keys in the dashboard and submits to App Review"],
+          ],
+        },
+      },
+      {
+        h2: "How AI coding agent setup compares: RevenueDot vs RevenueCat vs Superwall",
+        table: {
+          head: ["Capability", "RevenueDot", "RevenueCat", "Superwall"],
+          rows: [
+            ["Hosted MCP server", "https://mcp.revenuedot.app/mcp (38 tools, OAuth 2.1, open source MIT)", "https://mcp.revenuecat.ai/mcp (OAuth or API v2 key, closed source)", "None documented"],
+            ["Agent plugin / CLI", "revenuedot/agent-skills plugin + free no-account knowledge MCP at mcp.revenuedot.app/kit/mcp", "RevenueCat/ai-toolkit (MCP + agent skills for Claude Code, Cursor, Codex, Gemini CLI, VS Code)", "npx superwall integrate for Claude Code and Codex"],
+            ["Test without store accounts", "Built-in Test Store works in simulators and Expo Go", "Test Store supported", "Sandbox / store accounts"],
+            ["Pricing", "Pro: $0 until $10K/mo, then 0.5% above $10K, capped at $999/mo", "$0 until $2,500/mo, then 1% of all tracked revenue", "Free subscription layer; 1% on paywall revenue above $10K/mo"],
+          ],
+        },
+      },
       {
         h2: "How do you connect each assistant to RevenueDot?",
         table: {
@@ -1964,6 +1991,10 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
     ],
     howTo: "How to connect Claude Code to your RevenueDot project",
     faq: [
+      {
+        q: "Can an AI coding agent set up in-app subscriptions for my app?",
+        a: "Yes. With RevenueDot's MCP server (https://mcp.revenuedot.app/mcp) and the revenuedot/agent-skills plugin, Claude Code, Cursor or Codex can install the SDK, build the paywall and entitlement checks, create products and offerings, and verify purchases against the Test Store. You still complete Apple Developer and Google Play Console agreements, upload store keys in the dashboard and submit the app.",
+      },
       {
         q: "How do I connect ChatGPT to my subscription data?",
         a: "Turn on developer mode in ChatGPT's settings, add an MCP connector with https://mcp.revenuedot.app/mcp and choose OAuth. Sign in with your RevenueDot account, pick one project and choose what ChatGPT may do. Then ask about customers, webhooks or revenue in chat.",
