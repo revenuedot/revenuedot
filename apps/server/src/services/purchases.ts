@@ -203,8 +203,8 @@ async function recordTransfer(db: DB, ctx: ApplyContext, from: CustomerRow, to: 
     extra: { transferred_from: fromAliases.map((r) => r.a), transferred_to: toAliases.map((r) => r.a) } });
 }
 
-async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPurchase, { kind: "non_subscription" }>, ctx: ApplyContext) {
-  const [existing] = await db.select().from(nonSubscriptions)
+async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPurchase, { kind: "non_subscription" }>, ctx: ApplyContext, known?: typeof nonSubscriptions.$inferSelect) {
+  const [existing] = known ? [known] : await db.select().from(nonSubscriptions)
     .where(and(eq(nonSubscriptions.projectId, ctx.projectId), eq(nonSubscriptions.store, p.store), eq(nonSubscriptions.storeTransactionId, p.storeTransactionId))).limit(1);
   let owner = customer;
   let transferFrom: CustomerRow | undefined;
@@ -222,10 +222,13 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   if (existing) await db.update(nonSubscriptions).set(values).where(eq(nonSubscriptions.id, existing.id));
   else {
     id = newId("", 10);
-    // A store webhook and the app's receipt for the same purchase can arrive together: whichever inserts second applies
-    // the purchase again as an existing one instead of failing (a 500 on POST /v1/receipts).
-    const [row] = await db.insert(nonSubscriptions).values({ id, ...values }).onConflictDoNothing().returning({ id: nonSubscriptions.id });
-    if (!row) return applyOneTime(db, customer, p, ctx);
+    // A store webhook and the app's receipt for the same purchase can arrive together: whichever inserts second gets the
+    // stored row back from this write (a no-op update; never a cached read) and applies the purchase as an existing one,
+    // instead of failing with a 500 on POST /v1/receipts. Once, since the row is passed in.
+    const [row] = await db.insert(nonSubscriptions).values({ id, ...values })
+      .onConflictDoUpdate({ target: [nonSubscriptions.projectId, nonSubscriptions.store, nonSubscriptions.storeTransactionId], set: { id: sql`${nonSubscriptions.id}` } })
+      .returning();
+    if (row && row.id !== id) return applyOneTime(db, customer, p, ctx, row);
   }
   const next = nonSubRowToDomain({ id: id!, ...values } as typeof nonSubscriptions.$inferSelect);
   const subject = {

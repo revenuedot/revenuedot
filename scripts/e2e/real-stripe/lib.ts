@@ -137,8 +137,9 @@ export async function payCheckout(url: string, o: { email: string; card?: string
     await page.goto(url, { waitUntil: "domcontentloaded" });
     const findForm = async () => {
       for (let i = 0; i < 90; i++) {
-        for (const f of page.frames()) {
-          if (await f.locator(`${CARD}, ${EMAIL}, #payment-method-label-card, [data-testid=payment-form-submit-button]`).count().catch(() => 0)) return f;
+        // The frame with the card number wins; else the one with the payment-method list or the Pay button.
+        for (const sel of [CARD, "#payment-method-label-card, [data-testid=payment-form-submit-button]", EMAIL]) {
+          for (const f of page.frames()) if (await f.locator(sel).count().catch(() => 0)) return f;
         }
         await page.waitForTimeout(500);
       }
