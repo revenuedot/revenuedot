@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { isAnonymous } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import type { AppRecord } from "../../context.js";
@@ -114,6 +114,9 @@ export async function syncSubscription(ctx: SyncCtx, token: string, opts: { refu
       if (!(e instanceof GoogleApiError && e.kind === "invalid_token")) throw e;
     }
   }
+  // A refund or a scheduled pause comes from the notification or the v1 read, which Google's v2 read never reports: a
+  // later v2 read stored by another request does not carry it, so this write must not be refused as the older read.
+  if (opts.refundAt || (opts.pauseScheduleFor && p.autoResumeDate)) p.storeVersion = null;
   if (opts.refundAt) {
     const isCurrentOrder = !opts.voidedOrderId || opts.voidedOrderId === p.storeTransactionId;
     if (isCurrentOrder) {
@@ -139,7 +142,9 @@ export async function syncSubscription(ctx: SyncCtx, token: string, opts: { refu
   // pause): RevenueCat reports RENEWAL, not a new purchase. Moving the stored end to now keeps the event a RENEWAL.
   const newOrder = !!row && row.storeTransactionId !== p.storeTransactionId && !!p.expiresDate && p.expiresDate > now;
   if (newOrder && row!.expiresDate && row!.expiresDate < now) {
-    await db.update(subscriptions).set({ expiresDate: now }).where(eq(subscriptions.id, row!.id));
+    // Only while the stored period is still the ended one: a request that read the new order later may have stored it
+    // already (this request's own write is then refused as the older read), and its end must stay.
+    await db.update(subscriptions).set({ expiresDate: now }).where(and(eq(subscriptions.id, row!.id), sql`${subscriptions.storeTransactionId} IS NOT DISTINCT FROM ${row!.storeTransactionId}`, lt(subscriptions.expiresDate, now)));
   }
 
   const applied = await applyFromStore(db, { projectId: app.projectId, appId: app.id, purchase: p, now, createIfUnknown: createIfUnknown(app), appUserIdHint: hint });

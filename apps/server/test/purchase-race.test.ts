@@ -982,6 +982,20 @@ describe("a sale event recorded at a placeholder price of 0", () => {
     expect(t!.revenueUsd).toBe(0);
   });
 
+  it("a placeholder recorded the sale first; the request that knows the 0 is final releases its held deliveries", async () => {
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", "hold_late_final", new Date(NOW));
+    await applyPurchases(h.db, customer, [period(0)], ctx("hold_late_final"));
+    expect((await h.db.select().from(schema.webhookDeliveries)).map((d) => d.nextAttemptAt.getTime())).toEqual([NOW + 120_000]);
+    // The same sale read again with an older stored state (both requests read before either wrote).
+    const { recordEvent } = await import("../src/services/events.js");
+    const [ev] = await h.db.select().from(schema.events).where(eq(schema.events.type, "INITIAL_PURCHASE"));
+    const p = (ev!.payload as { event: Record<string, unknown> }).event;
+    await recordEvent(h.db, { projectId: "proj1", appId: "app_ios", customer, appUserId: "hold_late_final", derived: { type: "INITIAL_PURCHASE" } as never,
+      subject: { store: "stripe", productId: "pro_monthly", periodType: "normal", purchasedAt: new Date(NOW), expiresAt: new Date(NOW + 30 * DAY), transactionId: String(p.transaction_id), originalTransactionId: SUB, isSandbox: true, isFamilyShare: false, price: { amount: 0, currency: "USD" }, priceUsd: 0 } as never,
+      now: new Date(NOW + 5000), priceFinal: true });
+    expect((await h.db.select().from(schema.webhookDeliveries)).map((d) => d.nextAttemptAt.getTime())).toEqual([NOW + 5000]);
+  });
+
   it("a one-time Checkout purchase at 0 (a completed session) goes out at once", async () => {
     const { customer } = await getOrCreateCustomer(h.db, "proj1", "hold_once", new Date(NOW));
     const once = { kind: "non_subscription", store: "stripe", productIdentifier: "lifetime", storeTransactionId: "pi_free", isSandbox: true, isConsumable: false,

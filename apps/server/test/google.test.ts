@@ -557,4 +557,38 @@ describe("Google Play: a request that read the subscription before another one w
     expect((await e.call(`/v1/notifications/google/${e.h.ids.androidApp}`, { method: "POST", json: note(7) })).status).toBe(200);
     expect((await e.events()).map((x) => x.type).filter((t) => t !== "SUBSCRIBER_ALIAS")).toEqual(["INITIAL_PURCHASE", "CANCELLATION", "UNCANCELLATION"]);
   });
+
+  async function race(first: number, second: number, before: () => void, between: () => void) {
+    before();
+    const late = pausedDb(e.h.db);
+    const slowApp = createApp({ db: late.db, now: e.h.now, stores: { ...defaultStores(), play_store: e.store }, fetch: e.g.fetch, encryptionKey: TEST_ENCRYPTION_KEY });
+    const a = Promise.resolve(slowApp.fetch(new Request(`http://localhost/v1/notifications/google/${e.h.ids.androidApp}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(note(first)),
+    })));
+    await late.reached;
+    await new Promise((r) => setTimeout(r, 5));
+    between();
+    expect((await e.call(`/v1/notifications/google/${e.h.ids.androidApp}`, { method: "POST", json: note(second) })).status).toBe(200);
+    late.release();
+    expect((await a).status).toBe(200);
+    return (await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "tok_order")))[0]!;
+  }
+
+  it("a recovery read by two requests whose access had ended: the stored new period keeps its end", async () => {
+    e.g.subs.set("tok_order", sub({ start: T0, expiry: MONTH_END, order: "GPA.2000-0000-0000-00001", ack: true }));
+    expect((await e.receipt({ app_user_id: "g_order", fetch_token: "tok_order", product_ids: ["pro"], platform_product_ids: PRO, price: 9.99, currency: "USD" })).status).toBe(200);
+    e.h.setNow(new Date(MONTH_END.getTime() + 3 * DAY)); // on hold since the end of the month
+    const next = new Date(MONTH_END.getTime() + 33 * DAY);
+    const renewed = () => e.g.subs.set("tok_order", sub({ start: T0, expiry: next, order: "GPA.2000-0000-0000-00001..1", ack: true }));
+    const row = await race(1, 2, renewed, renewed);
+    expect([row.storeTransactionId, row.expiresDate?.getTime()]).toEqual(["GPA.2000-0000-0000-00001..1", next.getTime()]);
+  });
+
+  it("a revocation (refund) that read before another request still records the refund", async () => {
+    e.g.subs.set("tok_order", sub({ start: T0, expiry: MONTH_END, order: "GPA.2000-0000-0000-00001", ack: true }));
+    expect((await e.receipt({ app_user_id: "g_order", fetch_token: "tok_order", product_ids: ["pro"], platform_product_ids: PRO, price: 9.99, currency: "USD" })).status).toBe(200);
+    const row = await race(12, 2, () => {}, () => {});
+    expect(row.refundedAt).not.toBeNull();
+    expect((await e.events("CANCELLATION")).map((x) => x.cancel_reason)).toEqual(["CUSTOMER_SUPPORT"]);
+  });
 });

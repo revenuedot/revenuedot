@@ -75,7 +75,15 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
     // Two requests recording the same change at once (both read the state before it): the unique key keeps one event,
     // and only the request whose insert landed queues the webhooks. Decided by the write, never by a (cached) read.
     const inserted = await db.insert(events).values(row).onConflictDoNothing().returning({ id: events.id });
-    if (!inserted.length) return null;
+    if (!inserted.length) {
+      // A request that read the sale before Stripe settled it recorded it first, held as a placeholder of 0. This one
+      // knows the 0 is final (a 100% coupon): the held deliveries go out now. Found by a write, not a cached read.
+      if (opts.priceFinal && SALE_EVENTS.has(type)) {
+        const [held] = await db.update(events).set({ id: sql`${events.id}` }).where(and(eq(events.projectId, projectId), eq(events.dedupKey, dedupKey))).returning({ id: events.id });
+        if (held) await releaseHeld(db, held.id, now);
+      }
+      return null;
+    }
   } else await db.insert(events).values(row);
   // A sale announced at a placeholder price of 0 waits for the paid amount before its webhooks go out (see SETTLE_MS).
   const held = !opts.priceFinal && placeholderSale(type, event);
