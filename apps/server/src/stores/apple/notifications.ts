@@ -4,7 +4,7 @@ import { newId, type Store } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import type { AppRecord, Deps } from "../../context.js";
 import { RCError } from "../../errors.js";
-import { applyFromStore } from "../../services/purchases.js";
+import { applyFromStore, recordPastRefund } from "../../services/purchases.js";
 import { adoptImportedChain } from "../../services/imported-chains.js";
 import { handleConsumptionRequest, noteAppleRefund, noteRefundDeclined } from "../../services/refunds.js";
 import type { AppRow } from "../types.js";
@@ -141,7 +141,11 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
   if (!STATE_CHANGES.has(n.notificationType)) return !!existing;
   // An older period (e.g. a refund of a past renewal) never rolls the chain back; RevenueCat reports only the latest period.
   if (existing?.kind === "subscription" && existing.row.purchaseDate.getTime() > tx.purchaseDate && existing.row.storeTransactionId !== tx.transactionId) {
-    if (n.notificationType === "REFUND") await noteAppleRefund(deps.db, app.projectId, store, tx.transactionId, tx.revocationDate ? new Date(tx.revocationDate) : now);
+    if (n.notificationType === "REFUND") {
+      const at = tx.revocationDate ? new Date(tx.revocationDate) : now;
+      await recordPastRefund(deps.db, { projectId: app.projectId, store, storeTransactionId: tx.transactionId, at, now });
+      await noteAppleRefund(deps.db, app.projectId, store, tx.transactionId, at);
+    }
     return true;
   }
   const purchase = fromTransaction(tx, {

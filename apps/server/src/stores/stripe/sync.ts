@@ -1,7 +1,7 @@
 import type { DB } from "@revenuedot/db";
 import type { AppRecord } from "../../context.js";
 import { productInfo } from "../../repo/catalog.js";
-import { applyFromStore } from "../../services/purchases.js";
+import { applyFromStore, recordPastRefund } from "../../services/purchases.js";
 import { mergeSnapshot, nonSubRowOf, nonSubRowToVerified, rowPrice, subRowOf } from "../rows.js";
 import { idOf, type StripeCharge, type StripeCheckoutSession, type StripeClient, type StripeEvent, type StripeInvoice } from "./api.js";
 import { registerOnOf } from "./index.js";
@@ -45,6 +45,8 @@ export async function syncSubscription(ctx: SyncCtx, subId: string, opts: { meta
     throw e;
   }
   if (row) p = mergeSnapshot(p, row, now);
+  // A refund of an earlier invoice: that sale leaves revenue, the chain stays on its current period.
+  if (opts.refund && opts.refund.invoiceId !== p.storeTransactionId) await recordPastRefund(db, { projectId: app.projectId, store: "stripe", storeTransactionId: opts.refund.invoiceId, at: opts.refund.at, now });
   if (opts.refund && opts.refund.invoiceId === p.storeTransactionId) {
     p.refundedAt = row?.refundedAt ?? opts.refund.at;
     if (p.expiresDate) p.expiresDate = minDate(p.expiresDate, p.refundedAt);

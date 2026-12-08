@@ -330,6 +330,13 @@
       "when": 1796370502310,
       "tag": "0049_chart_rollup_batches",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796697847215,
+      "tag": "0050_sale_event_dedup",
+      "breakpoints": true
     }
   ]
 }

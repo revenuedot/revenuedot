@@ -6,6 +6,7 @@ import type { StoreAdapter } from "../types.js";
 import { hasServiceAccount, type GooglePlayClient } from "./api.js";
 import { googleClientFor } from "./index.js";
 import { applyVoided } from "./sync.js";
+import { recordPastRefund } from "../../services/purchases.js";
 import { credentialFailureOf, recordCredentialFailure } from "../../services/credential-health.js";
 import { withStoreSecrets } from "../../services/store-secrets.js";
 
@@ -32,7 +33,12 @@ export async function scanVoidedPurchases(db: DB, app: AppRecord, client: Google
     const [sub] = await db.select().from(subscriptions)
       .where(and(eq(subscriptions.projectId, app.projectId), eq(subscriptions.store, "play_store"), eq(subscriptions.storeKey, v.purchaseToken))).limit(1);
     if (sub) {
-      if (sub.refundedAt || (v.orderId && sub.storeTransactionId && v.orderId !== sub.storeTransactionId)) continue;
+      if (v.orderId && sub.storeTransactionId && v.orderId !== sub.storeTransactionId) {
+        // An earlier renewal's order was voided: that sale leaves revenue, the chain stays on its current period.
+        if (await recordPastRefund(db, { projectId: app.projectId, store: "play_store", storeTransactionId: v.orderId, at: ctx.eventTime, now })) applied++;
+        continue;
+      }
+      if (sub.refundedAt) continue;
       const r = await applyVoided(ctx, { purchaseToken: v.purchaseToken, orderId: v.orderId, productType: 1, refundType: v.refundType });
       if (r.status === "processed") applied++;
       continue;

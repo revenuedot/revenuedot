@@ -292,6 +292,18 @@ describe("Stripe webhooks", () => {
     expect(await e.events("REFUND_REVERSED")).toHaveLength(0);
   });
 
+  it("a refund of an earlier invoice takes that sale out of revenue and leaves the current period alone (#202 review)", async () => {
+    await bought();
+    e.h.setNow(at(30));
+    renew({ from: at(30), to: at(60), invoiceId: "in_2" });
+    await e.webhook("invoice.paid", e.st.invoices.get("in_2"));
+    e.h.setNow(at(31));
+    await e.webhook("charge.refunded", charge({ amount: 999, invoice: "in_1First", refundAt: at(31) }));
+    await e.webhook("charge.refunded", charge({ amount: 999, invoice: "in_1First", refundAt: at(31) })); // Stripe retries
+    expect((await txns()).map((t) => [t.storeTransactionId, t.kind, t.revenueUsd]).sort()).toEqual([["in_1First", "purchase", 9.99], ["in_1First", "refund", -9.99], ["in_2", "renewal", 9.99]]);
+    expect((await info("web_user_1")).subscriber.entitlements.pro!.expires_date).toBe("2026-10-31T12:00:00Z");
+  });
+
   it("a refunded one-time purchase is found through its PaymentIntent (API 2025-03-31: charges no longer name the invoice)", async () => {
     e.st.sessions.set("cs_life", checkoutSession({ id: "cs_life", mode: "payment", pi: "pi_1Life", items: [{ price: PRICE_LIFETIME, amount: 4999 }] }));
     await e.receipt({ app_user_id: "web_user_1", fetch_token: "cs_life" });

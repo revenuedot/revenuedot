@@ -1,7 +1,7 @@
 import type { DB } from "@revenuedot/db";
 import type { AppRecord } from "../../context.js";
 import { productInfo } from "../../repo/catalog.js";
-import { applyFromStore } from "../../services/purchases.js";
+import { applyFromStore, recordPastRefund } from "../../services/purchases.js";
 import { mergeSnapshot, nonSubRowOf, nonSubRowToVerified, rowPrice, subRowOf } from "../rows.js";
 import { paddleEnvOf, type PaddleAdjustment, type PaddleClient, type PaddleEvent, type PaddleTransaction } from "./api.js";
 import { mapRead, readSubscription } from "./index.js";
@@ -43,6 +43,8 @@ export async function syncSubscription(ctx: SyncCtx, subId: string, opts: { cust
   }
   const freshExpires = p.expiresDate;
   if (row) p = mergeSnapshot(p, row, now);
+  // A refund of an earlier period: that sale leaves revenue, the chain stays on its current period.
+  if (opts.refund?.at && opts.refund.transactionId !== p.storeTransactionId) await recordPastRefund(db, { projectId: app.projectId, store: p.store, storeTransactionId: opts.refund.transactionId, at: opts.refund.at, now });
   if (opts.refund && opts.refund.transactionId === p.storeTransactionId) {
     if (opts.refund.at) {
       p.refundedAt = row?.refundedAt ?? opts.refund.at;

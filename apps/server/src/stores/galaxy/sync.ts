@@ -1,7 +1,7 @@
 import type { DB } from "@revenuedot/db";
 import type { AppRecord } from "../../context.js";
 import { productInfo } from "../../repo/catalog.js";
-import { applyFromStore } from "../../services/purchases.js";
+import { applyFromStore, recordPastRefund } from "../../services/purchases.js";
 import { appUserIdOf, mergeSnapshot, nonSubRowOf, rowPrice, subRowOf } from "../rows.js";
 import type { VerifiedPurchase, VerifiedSubscription } from "../types.js";
 import type { GalaxyClient } from "./api.js";
@@ -27,6 +27,8 @@ async function apply(ctx: SyncCtx, p: VerifiedPurchase, o: { testPay: boolean; r
       p.billingIssuesDetectedAt = row.billingIssuesDetectedAt;
       p.cancelReason = "BILLING_ERROR";
     }
+    // A refund of an earlier period: that sale leaves revenue, the chain stays on its current period.
+    if (o.refundOrderId && o.refundOrderId !== p.storeTransactionId) await recordPastRefund(db, { projectId: app.projectId, store: "galaxy", storeTransactionId: o.refundOrderId, at: o.refundAt ?? now, now });
     if (o.refundOrderId && o.refundOrderId === p.storeTransactionId) {
       p.refundedAt = row?.refundedAt ?? o.refundAt ?? now;
       if (p.expiresDate && p.expiresDate > p.refundedAt) p.expiresDate = p.refundedAt;
