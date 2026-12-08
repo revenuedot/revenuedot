@@ -57,7 +57,7 @@ const excluded = <Tb extends object>(table: Tb, cols: readonly (keyof Tb & strin
 
 const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "isConsumable", "purchaseDate", "refundedAt", "priceAmount", "priceCurrency", "priceUsd", "countryCode"] as const satisfies readonly (keyof NonSubRow)[];
 /** Columns of a new subscription row the import does not set (database defaults). */
-const SUB_DEFAULTS = { presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null } satisfies Partial<SubRow>;
+const SUB_DEFAULTS = { priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null } satisfies Partial<SubRow>;
 
 const same = (x: unknown, v: unknown) => (v instanceof Date || x instanceof Date ? (x as Date | null)?.getTime?.() === (v as Date | null)?.getTime?.() : x === v);
 export function sameState(a: Record<string, unknown>, b: Record<string, unknown>) {

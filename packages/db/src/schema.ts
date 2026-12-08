@@ -360,6 +360,8 @@ export const subscriptions = pgTable("subscriptions", {
   priceAmount: doublePrecision("price_amount"),
   priceCurrency: text("price_currency"),
   priceUsd: doublePrecision("price_usd"),
+  /** Tax inside `price_amount` as the store reported it for this period (Stripe), so a sale recorded from this row keeps it. */
+  priceTax: doublePrecision("price_tax"),
   countryCode: text("country_code"),
   autoRenewProductId: text("auto_renew_product_id"),
   /** Promotional grants: the entitlement they unlock. */
@@ -452,7 +454,13 @@ export const events = pgTable("events", {
   payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
   eventTimestampMs: bigint("event_timestamp_ms", { mode: "number" }).notNull(),
   createdAt: created(),
-}, (t) => [index("events_project_time").on(t.projectId, t.eventTimestampMs), index("events_customer_time").on(t.customerId, t.eventTimestampMs, t.id), index("events_project_created").on(t.projectId, t.createdAt, t.id)]);
+  /**
+   * One sale, one event: `<type>:<webhook store>:<transaction id>` on INITIAL_PURCHASE, RENEWAL and NON_RENEWING_PURCHASE
+   * (services/events.ts saleEventKey). Two requests recording the same period insert one row; the other insert does nothing.
+   */
+  dedupKey: text("dedup_key"),
+}, (t) => [index("events_project_time").on(t.projectId, t.eventTimestampMs), index("events_customer_time").on(t.customerId, t.eventTimestampMs, t.id), index("events_project_created").on(t.projectId, t.createdAt, t.id),
+  uniqueIndex("events_dedup").on(t.projectId, t.dedupKey).where(sql`${t.dedupKey} IS NOT NULL`)]);
 
 export const webhooks = pgTable("webhooks", {
   id: text("id").primaryKey(),

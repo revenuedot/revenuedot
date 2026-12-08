@@ -64,10 +64,57 @@ const PRICE_CONSENT_EVENTS = new Set<string>(["PRICE_INCREASE_CONSENT_REQUIRED",
  *   `environment`, `currency`, `country_code`.
  * All timestamps are epoch milliseconds.
  */
-export async function recordEvent(db: DB, opts: {
+export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_version: string; event: Record<string, unknown> } | null> {
+  const { projectId, appId, customer, now } = opts;
+  const { id, type, environment, event } = await buildEvent(db, opts);
+  const payload = { api_version: "1.0", event };
+  const dedupKey = saleEventKey(type, event);
+  const row = { id, projectId, customerId: customer.id, type, environment: environment.toLowerCase(), appId, payload, eventTimestampMs: now.getTime(), createdAt: await createdAtFor(db, customer.id, now), dedupKey };
+  if (dedupKey) {
+    // Two requests recording the same sale at once (both read the previous period): the unique key keeps one event, and
+    // only the request whose insert landed queues the webhooks. Decided by the write, never by a (cached) read.
+    const inserted = await db.insert(events).values(row).onConflictDoNothing().returning({ id: events.id });
+    if (!inserted.length) return null;
+  } else await db.insert(events).values(row);
+  await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event);
+  return payload;
+}
+
+/** Events that announce a sale: one per store transaction (`events.dedup_key`). */
+const SALE_EVENTS = new Set<string>(["INITIAL_PURCHASE", "RENEWAL", "NON_RENEWING_PURCHASE"]);
+
+/** The de-duplication key of a sale event, `<type>:<webhook store>:<transaction id>` (migration 0050 backfills the same). */
+export function saleEventKey(type: string, event: Record<string, unknown>): string | null {
+  if (!SALE_EVENTS.has(type) || typeof event.store !== "string" || typeof event.transaction_id !== "string" || !event.transaction_id) return null;
+  return `${type}:${event.store}:${event.transaction_id}`;
+}
+
+/** The fields of a lifecycle event that depend on the money that moved. */
+const MONEY_FIELDS = ["currency", "price", "price_in_purchased_currency", "tax_percentage", "takehome_percentage", "commission_percentage"] as const;
+
+/**
+ * A sale event recorded at a placeholder price of 0 takes the paid amount: its money fields are rewritten in place, so
+ * the webhooks and integrations (which send the stored payload when they go out) carry what was paid. Only an event that
+ * still says 0 changes. Returns whether one did.
+ */
+export async function repriceZeroSaleEvent(db: DB, opts: EventOptions): Promise<boolean> {
+  const { type, event } = await buildEvent(db, opts);
+  const key = saleEventKey(type, event);
+  if (!key || !event.price) return false;
+  const money = Object.fromEntries(MONEY_FIELDS.map((k) => [k, event[k] ?? null]));
+  const rows = await db.update(events).set({ payload: sql`jsonb_set(${events.payload}, '{event}', (${events.payload}->'event') || ${JSON.stringify(money)}::jsonb)` })
+    .where(and(eq(events.projectId, opts.projectId), eq(events.dedupKey, key), sql`coalesce((${events.payload}->'event'->>'price')::double precision, 0) = 0`))
+    .returning({ id: events.id });
+  return rows.length > 0;
+}
+
+type EventOptions = {
   projectId: string; appId: string | null; customer: CustomerRow; appUserId: string; derived: DerivedEvent; subject: EventSubject; now: Date;
   extra?: Record<string, unknown>;
-}) {
+};
+
+/** The webhook body of a lifecycle event (not stored). */
+async function buildEvent(db: DB, opts: EventOptions) {
   const { projectId, appId, customer, appUserId, derived, now } = opts;
   const subject: EventSubject = derived.fromProduct
     ? { ...opts.subject, productId: derived.fromProduct.productId, productPlanId: derived.fromProduct.productPlanId ?? null }
@@ -135,13 +182,7 @@ export async function recordEvent(db: DB, opts: {
     if (type === "PRODUCT_CHANGE" && derived.newProductId) event.new_product_id = derived.newProductId;
     Object.assign(event, opts.extra ?? {});
   }
-  const payload = { api_version: "1.0", event };
-  await db.insert(events).values({
-    id, projectId, customerId: customer.id, type, environment: environment.toLowerCase(), appId,
-    payload, eventTimestampMs: now.getTime(), createdAt: await createdAtFor(db, customer.id, now),
-  });
-  await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event);
-  return payload;
+  return { id, type, environment, event };
 }
 
 /**
