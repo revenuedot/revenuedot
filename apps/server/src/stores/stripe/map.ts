@@ -5,7 +5,7 @@ import { idOf, StripeApiError, type StripeCheckoutSession, type StripeInvoice, t
 export interface Catalog { productType: (storeId: string) => string | null; productDuration: (storeId: string) => string | null }
 
 /** What the chain looked like before (the stored row), for periods Stripe has started but not been paid for. */
-export interface StoredPeriod { storeTransactionId: string | null; purchaseDate: Date; price: Price | null }
+export interface StoredPeriod { storeTransactionId: string | null; purchaseDate: Date; price: Price | null; storeVersion?: Date | null }
 
 /** Currencies Stripe counts in whole units (https://docs.stripe.com/currencies#zero-decimal). */
 const ZERO_DECIMAL = new Set(["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"]);
@@ -175,12 +175,15 @@ export function mapSubscription(sub: StripeSubscription, ctx: { catalog: Catalog
   if (sub.pause_collection && resumes && resumes > now) autoResumeDate = resumes;
 
   const periodType: PeriodType = trial ? "trial" : "normal";
+  // The version of the stored period: the invoice that names it (a later invoice of the same period is a newer state),
+  // or the stored period's own version when the period comes from what is stored (a proration or an unpaid renewal).
+  const storeVersion = inv && storeTransactionId === inv.id ? sec(inv.created) : storeTransactionId === stored?.storeTransactionId ? stored?.storeVersion ?? null : null;
   return {
     ...offerOfInvoice(trial, renewalUnpaid || proration ? null : inv, stored),
     kind: "subscription", store: "stripe", storeKey: sub.id, productIdentifier: productId, productPlanIdentifier: null,
     isSandbox: !sub.livemode, purchaseDate, originalPurchaseDate: origin, expiresDate, periodType,
     unsubscribeDetectedAt, billingIssuesDetectedAt, gracePeriodExpiresDate, refundedAt: null, autoResumeDate,
-    storeTransactionId, originalTransactionId: sub.id, price, countryCode: country, autoRenewProductId: productId, cancelReason,
+    storeTransactionId, originalTransactionId: sub.id, price, countryCode: country, autoRenewProductId: productId, cancelReason, storeVersion,
   };
 }
 

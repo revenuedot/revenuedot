@@ -1,7 +1,8 @@
 import { commissionRateFor } from "./commission.js";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { OPT_IN_EVENT_TYPES, commission, productKeysFor, rcDate, splitGross, taxShare, webhookStore, type DerivedEvent, type EventType, type Store } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { aliasesOf, type CustomerRow } from "../repo/customers.js";
 import { entitlementMap } from "../repo/catalog.js";
 import { enrollmentsOf } from "./targeting.js";
@@ -68,17 +69,37 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
   const { projectId, appId, customer, now } = opts;
   const { id, type, environment, event } = await buildEvent(db, opts);
   const payload = { api_version: "1.0", event };
-  const dedupKey = saleEventKey(type, event);
+  const dedupKey = opts.dedupKey ?? saleEventKey(type, event);
   const row = { id, projectId, customerId: customer.id, type, environment: environment.toLowerCase(), appId, payload, eventTimestampMs: now.getTime(), createdAt: await createdAtFor(db, customer.id, now), dedupKey };
   if (dedupKey) {
-    // Two requests recording the same sale at once (both read the previous period): the unique key keeps one event, and
-    // only the request whose insert landed queues the webhooks. Decided by the write, never by a (cached) read.
+    // Two requests recording the same change at once (both read the state before it): the unique key keeps one event,
+    // and only the request whose insert landed queues the webhooks. Decided by the write, never by a (cached) read.
     const inserted = await db.insert(events).values(row).onConflictDoNothing().returning({ id: events.id });
     if (!inserted.length) return null;
   } else await db.insert(events).values(row);
-  await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event);
+  // A sale announced at a placeholder price of 0 waits for the paid amount before its webhooks go out (see SETTLE_MS).
+  const held = placeholderSale(type, event);
+  await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event, held ? new Date(now.getTime() + SETTLE_MS) : now);
+  // The paid request may have repriced the event between its insert and these deliveries: release them if so.
+  if (held) await releaseHeld(db, id, now, true);
   return payload;
 }
+
+/**
+ * How long the webhooks and integrations of a sale recorded at a placeholder price of 0 (a paid period read while its
+ * Stripe invoice was still open) wait before their first attempt. The request carrying the paid amount usually lands
+ * within seconds and reprices the stored event, which releases them at once (repriceZeroSaleEvent); otherwise they go
+ * out after this window with what is stored then. RevenueCat never corrects a sent event's price, so neither do we:
+ * the price is settled before the first send instead. A sale that really costs 0 (a 100% coupon) is sent after the wait.
+ */
+export const SETTLE_MS = 2 * 60_000;
+
+/**
+ * A Stripe sale event whose price is a placeholder of 0 (not a trial, which is free). Only Stripe reads a period before it
+ * is paid; another store's 0 (a Google deferred replacement) is final and goes out at once.
+ */
+const placeholderSale = (type: string, event: Record<string, unknown>) =>
+  SALE_EVENTS.has(type) && event.store === "STRIPE" && event.period_type !== "TRIAL" && (event.price_in_purchased_currency === 0 || (event.price_in_purchased_currency == null && event.price === 0));
 
 /** Events that announce a sale: one per store transaction (`events.dedup_key`). */
 const SALE_EVENTS = new Set<string>(["INITIAL_PURCHASE", "RENEWAL", "NON_RENEWING_PURCHASE"]);
@@ -105,12 +126,29 @@ export async function repriceZeroSaleEvent(db: DB, opts: EventOptions): Promise<
   const rows = await db.update(events).set({ payload: sql`jsonb_set(${events.payload}, '{event}', (${events.payload}->'event') || ${JSON.stringify(money)}::jsonb)` })
     .where(and(eq(events.projectId, opts.projectId), eq(events.dedupKey, key), sql`coalesce((${events.payload}->'event'->>'price')::double precision, 0) = 0`))
     .returning({ id: events.id });
+  // Settled: the held webhooks and integrations go out now, with the paid amount.
+  for (const r of rows) await releaseHeld(db, r.id, opts.now);
   return rows.length > 0;
+}
+
+/**
+ * Brings the first attempt of an event's waiting deliveries forward to `now` (never back: one already due stays due).
+ * `ifPriced`: only when the stored event no longer says 0, checked in the same write.
+ */
+async function releaseHeld(db: DB, eventId: string, now: Date, ifPriced = false) {
+  const priced = (col: AnyPgColumn) => ifPriced
+    ? sql`EXISTS (SELECT 1 FROM ${events} WHERE ${events.id} = ${col} AND coalesce((${events.payload}->'event'->>'price')::double precision, 0) <> 0)` : sql`true`;
+  await db.update(webhookDeliveries).set({ nextAttemptAt: now })
+    .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.status, "pending"), eq(webhookDeliveries.attempts, 0), gt(webhookDeliveries.nextAttemptAt, now), priced(webhookDeliveries.eventId)));
+  await db.update(schema.integrationDeliveries).set({ nextAttemptAt: now })
+    .where(and(eq(schema.integrationDeliveries.eventId, eventId), eq(schema.integrationDeliveries.status, "pending"), eq(schema.integrationDeliveries.attempts, 0), gt(schema.integrationDeliveries.nextAttemptAt, now), priced(schema.integrationDeliveries.eventId)));
 }
 
 type EventOptions = {
   projectId: string; appId: string | null; customer: CustomerRow; appUserId: string; derived: DerivedEvent; subject: EventSubject; now: Date;
   extra?: Record<string, unknown>;
+  /** The change's de-duplication key (events.dedup_key); sales default to saleEventKey. */
+  dedupKey?: string | null;
 };
 
 /** The webhook body of a lifecycle event (not stored). */
@@ -212,17 +250,17 @@ export async function recordRawEvent(db: DB, opts: {
  * Queues the event to every enabled webhook whose filters match, and (when the stored `event` body is passed) to every
  * enabled third-party integration that sends this event type (services/integrations/queue.ts).
  */
-export async function queueDeliveries(db: DB, projectId: string, eventId: string, type: EventType | string, environment: string, appId: string | null, now: Date = new Date(), event?: Record<string, unknown>) {
+export async function queueDeliveries(db: DB, projectId: string, eventId: string, type: EventType | string, environment: string, appId: string | null, now: Date = new Date(), event?: Record<string, unknown>, firstAttemptAt: Date = now) {
   const hooks = await db.select().from(webhooks).where(and(eq(webhooks.projectId, projectId), eq(webhooks.enabled, true)));
   for (const h of hooks) {
     if (h.environment !== "both" && h.environment !== environment) continue;
     if (h.appId && h.appId !== appId) continue;
     if (h.eventTypes && h.eventTypes.length && !h.eventTypes.includes(type)) continue;
     if (OPT_IN_EVENT_TYPES.has(type) && !(h.eventTypes ?? []).includes(type)) continue;
-    await db.insert(webhookDeliveries).values({ id: crypto.randomUUID(), webhookId: h.id, eventId, nextAttemptAt: now, createdAt: now }).onConflictDoNothing();
+    await db.insert(webhookDeliveries).values({ id: crypto.randomUUID(), webhookId: h.id, eventId, nextAttemptAt: firstAttemptAt, createdAt: now }).onConflictDoNothing();
   }
   // Integrations are never allowed to fail the purchase or webhook path that recorded the event.
-  if (event) await queueIntegrationDeliveries(db, { projectId, eventId, type, environment, appId, event, now }).catch((e) => console.error(`integration fan-out for event ${eventId} failed`, e));
+  if (event) await queueIntegrationDeliveries(db, { projectId, eventId, type, environment, appId, event, now, firstAttemptAt }).catch((e) => console.error(`integration fan-out for event ${eventId} failed`, e));
 }
 
 /**

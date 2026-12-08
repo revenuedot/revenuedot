@@ -10,11 +10,13 @@ import { schema, type DB } from "@revenuedot/db";
  */
 export async function queueIntegrationDeliveries(db: DB, o: {
   projectId: string; eventId: string; type: string; environment: string; appId: string | null; event: Record<string, unknown>; now: Date;
+  /** When the first attempt is due (a sale waiting for its paid amount, services/events.ts SETTLE_MS); default now. */
+  firstAttemptAt?: Date;
 }) {
   const rows = await db.select().from(schema.integrations).where(and(eq(schema.integrations.projectId, o.projectId), eq(schema.integrations.enabled, true)));
   for (const i of rows) {
     if (!matches(i, o)) continue;
-    await db.insert(schema.integrationDeliveries).values({ id: crypto.randomUUID(), integrationId: i.id, eventId: o.eventId, nextAttemptAt: o.now, createdAt: o.now }).onConflictDoNothing();
+    await db.insert(schema.integrationDeliveries).values({ id: crypto.randomUUID(), integrationId: i.id, eventId: o.eventId, nextAttemptAt: o.firstAttemptAt ?? o.now, createdAt: o.now }).onConflictDoNothing();
   }
 }
 

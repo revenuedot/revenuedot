@@ -74,13 +74,20 @@ export async function startStack(dbName: string, port: number, env: Record<strin
     }
     throw new Error(`server did not start:\n${hideUrls(readFileSync(logFile, "utf8")).slice(-3000)}`);
   };
+  const gone = async () => {
+    for (let i = 0; i < 40; i++) {
+      try { await fetch(`${base}/v1/health`, { signal: AbortSignal.timeout(500) }); } catch { return; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  };
   const kill = () => { if (child?.pid) { try { process.kill(-child.pid, "SIGTERM"); } catch { /* gone */ } } };
   await launch({});
   const sql = postgres(databaseUrl, { max: 2, onnotice: () => {} });
   return {
     base, databaseUrl, mails: smtp.mails, sql, logFile,
     restart: async (extra = {}) => { kill(); await new Promise((r) => setTimeout(r, 1000)); await launch(extra); },
-    stop: async () => { kill(); await sql.end(); await smtp.close(); await dropDatabase(name); },
+    // Wait for the server to let go of the port, so a run started right after never talks to this one (whose database is gone).
+    stop: async () => { kill(); await sql.end(); await smtp.close(); await gone(); await dropDatabase(name); },
   };
 }
 
@@ -128,22 +135,49 @@ export function forward(key: string, url: string): { stop: () => void; ready: Pr
  * `payment-*Input` ids; the older page had `#cardNumber` and friends on the page itself. Both are handled: the form is
  * whichever frame holds the card number or the payment-method list.
  */
-export async function payCheckout(url: string, o: { email: string; card?: string; expectUrl?: RegExp }): Promise<{ finalUrl: string; error?: string; screenshot?: string }> {
+/**
+ * A headless browser Stripe's hosted Checkout draws its payment form in. Playwright's default headless binary
+ * (chromium-headless-shell, the old headless mode) announces itself as "HeadlessChrome" and Checkout's Elements iframe
+ * never rendered there (3 failed runs, 2026-12). The full Chromium in the new headless mode (`channel: "chromium"`), a
+ * desktop Chrome user agent, a desktop viewport, English locale and no automation flag give it the browser it expects.
+ * Still headless: no window opens. Needs Playwright's full Chromium once per machine:
+ * `pnpm --filter @revenuedot/dashboard exec playwright install chromium`.
+ */
+export async function checkoutBrowser() {
   const chromium = (createRequire(join(ROOT, "apps/dashboard/package.json"))("playwright") as typeof import("playwright")).chromium;
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: "chromium", headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const major = browser.version().split(".")[0];
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 1000 }, locale: "en-US", timezoneId: "America/Los_Angeles", colorScheme: "light",
+    userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+  });
+  return { browser, context, newPage: () => context.newPage(), close: () => browser.close() };
+}
+
+export async function payCheckout(url: string, o: { email: string; card?: string; expectUrl?: RegExp }): Promise<{ finalUrl: string; error?: string; screenshot?: string }> {
+  const b = await checkoutBrowser();
   const CARD = "#payment-numberInput, #cardNumber", EMAIL = "#linkAuthentication-emailInput, #email";
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
-    await page.goto(url, { waitUntil: "domcontentloaded" });
+    const page = await b.newPage();
+    await page.goto(url, { waitUntil: "load" });
+    // The frame with the card number wins; else the one with the payment-method list or the Pay button.
+    const scan = async () => {
+      for (const sel of [CARD, "#payment-method-label-card, [data-testid=payment-form-submit-button]", EMAIL]) {
+        for (const f of page.frames()) if (await f.locator(sel).count().catch(() => 0)) return f;
+      }
+      return null;
+    };
     const findForm = async () => {
+      // Checkout loads its Elements iframe after the page: wait up to 45 s, reloading once at 20 s if nothing came.
       for (let i = 0; i < 90; i++) {
-        // The frame with the card number wins; else the one with the payment-method list or the Pay button.
-        for (const sel of [CARD, "#payment-method-label-card, [data-testid=payment-form-submit-button]", EMAIL]) {
-          for (const f of page.frames()) if (await f.locator(sel).count().catch(() => 0)) return f;
-        }
+        const f = await scan();
+        if (f) return f;
+        if (i === 40) await page.reload({ waitUntil: "load" }).catch(() => null);
         await page.waitForTimeout(500);
       }
-      throw new Error(`Checkout's payment form did not appear: ${(await page.locator("body").innerText().catch(() => "")).slice(0, 300)}`);
+      const shot = join(ROOT, "scripts/e2e/real-stripe/build", `checkout-noform-${Date.now()}.png`);
+      await page.screenshot({ path: shot, fullPage: true }).catch(() => null);
+      throw new Error(`Checkout's payment form did not appear (${shot}): ${(await page.locator("body").innerText().catch(() => "")).slice(0, 300)}`);
     };
     const form = await findForm();
     const email = form.locator(EMAIL).first();
@@ -165,21 +199,41 @@ export async function payCheckout(url: string, o: { email: string; card?: string
     if (await name.count() && await name.isVisible()) await name.fill("Real Stripe Test");
     const zip = form.locator("#payment-postalCodeInput, #billingPostalCode").first();
     if (await zip.count() && await zip.isVisible()) await zip.fill("94107");
-    const optIn = form.locator("#payment-linkOptInInput");
-    if (await optIn.count() && await optIn.isChecked().catch(() => false)) await optIn.uncheck().catch(() => null);
-    await form.locator("[data-testid=payment-form-submit-button], button.SubmitButton, button[type=submit]").first().click();
+    // Link's "save my information" box can come up ticked once the card is complete; ticked, Checkout wants a phone number
+    // ("Your phone number is incomplete") and the payment never goes through. Untick it in every frame that has one.
+    const linkOptOut = async () => {
+      for (const f of page.frames()) try {
+        const boxes = [...await f.locator("#payment-linkOptInInput, #enableStripePass, input[name=enableStripePass], input[type=checkbox][id*=linkOptIn i]").all(),
+          ...await f.getByRole("checkbox", { name: /save my info|faster checkout|securely save/i }).all()];
+        for (const box of boxes) if (await box.isChecked().catch(() => false)) await box.uncheck({ force: true }).catch(() => null);
+      } catch { /* the frame went away (the page is moving on) */ }
+    };
+    const submit = () => form.locator("[data-testid=payment-form-submit-button], button.SubmitButton, button[type=submit]").first().click();
     const end = o.expectUrl ?? /real-stripe\.test|localhost/;
-    try { await page.waitForURL(end, { timeout: 60_000 }); } catch { /* declined or still on the page */ }
+    await linkOptOut();
+    await submit();
+    try { await page.waitForURL(end, { timeout: 30_000, waitUntil: "commit" }); } catch { /* declined, asked for a phone, or still on the page */ }
+    if (!end.test(page.url())) {
+      const phone = await form.getByText(/phone number/i).first().isVisible().catch(() => false);
+      if (phone) { await linkOptOut(); await submit(); }
+      try { await page.waitForURL(end, { timeout: phone ? 60_000 : 30_000, waitUntil: "commit" }); } catch { /* declined or still on the page */ }
+    }
     if (end.test(page.url())) return { finalUrl: page.url() };
     // Not paid: keep a picture of the page for the person reading the run.
     const shot = join(ROOT, "scripts/e2e/real-stripe/build", `checkout-${Date.now()}.png`);
-    await page.screenshot({ path: shot, fullPage: true }).catch(() => null);
+    await page.screenshot({ path: shot }).catch(() => null);
     let err: string | undefined;
     for (const f of [form, page.mainFrame()]) {
       err ??= await f.locator(".p-FieldError, .FieldError, .ConfirmPayment-Error, [role=alert]").filter({ hasText: /\S/ }).first().innerText({ timeout: 2000 }).catch(() => undefined);
     }
-    return { finalUrl: page.url(), error: err, screenshot: shot };
-  } finally { await browser.close(); }
+    // What Checkout's form held when it did not pay: its checkboxes and phone fields (Link's opt-in shows here).
+    const fields: string[] = [];
+    for (const f of page.frames()) {
+      fields.push(...await f.evaluate(() => [...document.querySelectorAll("input[type=checkbox], input[type=tel]")].map((i) =>
+        `${i.type}#${i.id}[${(i as HTMLInputElement).name}] checked=${(i as HTMLInputElement).checked} visible=${(i as HTMLElement).offsetParent !== null}`)).catch(() => [] as string[]));
+    }
+    return { finalUrl: page.url(), error: err, screenshot: shot, fields } as { finalUrl: string; error?: string; screenshot?: string };
+  } finally { await b.close(); }
 }
 
 /** Removes what a run made in the Stripe sandbox (everything created after `since`, in seconds): clocks and customers (their

@@ -14,7 +14,7 @@ export type Expandable<T> = string | T | null;
 export interface StripePrice { id: string; product: Expandable<{ id: string }>; unit_amount?: number | null; currency?: string; currency_options?: Record<string, { unit_amount?: number | null }> | null; recurring?: { interval?: string; interval_count?: number } | null; type?: string }
 export interface StripeSubscriptionItem { id?: string; price: StripePrice; quantity?: number | null; current_period_start?: number; current_period_end?: number }
 export interface StripeInvoice {
-  id: string; object?: "invoice"; status?: string | null; paid?: boolean; amount_paid?: number; amount_due?: number; total?: number; currency?: string;
+  id: string; object?: "invoice"; created?: number; status?: string | null; paid?: boolean; amount_paid?: number; amount_due?: number; total?: number; currency?: string;
   /** Tax charged (Stripe Tax or tax rates): `total_taxes` on API versions from 2025-03-31, `tax` before; `total_excluding_tax` on both. */
   tax?: number | null; total_taxes?: Array<{ amount?: number }> | null; total_excluding_tax?: number | null;
   billing_reason?: string | null; subscription?: Expandable<{ id: string }>; parent?: { subscription_details?: { subscription?: Expandable<{ id: string }> } | null } | null;

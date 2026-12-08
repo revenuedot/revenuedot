@@ -243,7 +243,10 @@ export async function applyRows(db: DB, projectId: string, table: string, column
       }
     }
     const json = `[${batch.join(",")}]`;
-    const res = await db.execute(sql`INSERT INTO ${ident(table)} (${target}${fillCols}) SELECT ${source}${fillVals} FROM json_populate_recordset(NULL::${ident(table)}, ${json}::json) r WHERE ${inScope} ON CONFLICT (${pk}) ${onConflict}`);
+    // Restored events keep the dedup keys they carry (a keyless duplicate stays keyless): the live-insert trigger of
+    // migration 0051 skips rows written while revenuedot.restoring is set, which lasts for this statement only.
+    const restoring = table === "events" ? sql` AND (SELECT set_config('revenuedot.restoring', 'on', true)) IS NOT NULL` : sql``;
+    const res = await db.execute(sql`INSERT INTO ${ident(table)} (${target}${fillCols}) SELECT ${source}${fillVals} FROM json_populate_recordset(NULL::${ident(table)}, ${json}::json) r WHERE ${inScope}${restoring} ON CONFLICT (${pk}) ${onConflict}`);
     written += Number((res as { rowCount?: number; count?: number }).rowCount ?? (res as { count?: number }).count ?? 0);
   }
   // Experiments from an archive written before migration 0031 (no variants column): upgrade them as the migration did,

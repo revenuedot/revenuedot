@@ -236,7 +236,7 @@ export function sdkRoutes(deps: Deps) {
     const verified = input.fetchToken ? await adapter.verify(storeApp, input, await productInfo(deps.db, app.id), {
       storedPeriod: async (store, storeKey) => {
         const row = await subRowOf(deps.db, app.projectId, store, storeKey);
-        return row ? { storeTransactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, price: rowPrice(row) } : null;
+        return row ? { storeTransactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, price: rowPrice(row), storeVersion: row.storeVersion } : null;
       },
     }) : [];
     // A re-posted Amazon or Stripe purchase keeps what notifications recorded (a refund, the first billing issue), like a re-read in a notification.
