@@ -146,3 +146,126 @@ describe("one purchase applied by several requests at once", () => {
     });
   });
 });
+
+// A Stripe period can be read twice at once: one request while its invoice is still open (a placeholder price of 0) and
+// one after it was paid (two webhooks, or Stripe's webhook and the app's POST /v1/receipts). Whatever the order, the
+// sale is worth what was paid, recorded once, announced once.
+describe("a placeholder price of 0 and the paid amount for one period, at once", () => {
+  const SUB = "sub_zero";
+  const period = (amount: number) => ({
+    kind: "subscription", store: "stripe", storeKey: SUB, productIdentifier: "pro_monthly", isSandbox: true,
+    purchaseDate: new Date(NOW), originalPurchaseDate: new Date(NOW), expiresDate: new Date(NOW + 30 * DAY),
+    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "in_zero", originalTransactionId: SUB,
+    unsubscribeDetectedAt: null, price: { amount, currency: "USD" },
+  }) as unknown as VerifiedPurchase;
+  const ctx = (user: string, fromDevice = false) => ({ projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice });
+
+  /**
+   * `db` whose first `method` on `table` waits, once built and awaited, until `release()`: the request is paused at that
+   * write while another one runs. `reached` resolves when it gets there.
+   */
+  function pausedAt(db: DB, method: "insert" | "update", table: PgTable) {
+    let release!: () => void, reached!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const at = new Promise<void>((r) => { reached = r; });
+    let used = false;
+    const wrap = (b: object): unknown => new Proxy(b, {
+      get(t, k) {
+        const v = Reflect.get(t, k);
+        if (k === "then") return (ok: (x: unknown) => unknown, ko: (e: unknown) => unknown) => { reached(); return gate.then(() => (v as Function).call(t, ok, ko)); };
+        if (typeof v !== "function") return v;
+        return (...a: unknown[]) => { const r = (v as Function).apply(t, a); return r && typeof r === "object" ? wrap(r) : r; };
+      },
+    });
+    const paused = new Proxy(db, {
+      get(target, k) {
+        const v = Reflect.get(target, k);
+        if (k === method) return (t: PgTable) => {
+          const b = (v as (t: PgTable) => object).call(target, t);
+          if (t !== table || used) return b;
+          used = true;
+          return wrap(b);
+        };
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    return { db: paused as DB, reached: at, release };
+  }
+
+  beforeEach(async () => {
+    await h.db.insert(schema.webhooks).values({ id: "wh_zero", projectId: "proj1", name: "Backend", url: "https://hooks.example.com/rd", signingSecret: "whsec_zero" });
+  });
+
+  async function expectPaid(user: string) {
+    const [sub] = await h.db.select().from(schema.subscriptions).where(and(eq(schema.subscriptions.projectId, "proj1"), eq(schema.subscriptions.storeKey, SUB)));
+    expect([sub!.priceAmount, sub!.priceUsd]).toEqual([9.99, 9.99]);
+    const txns = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.projectId, "proj1"), eq(schema.transactions.storeTransactionId, "in_zero")));
+    expect(txns.map((t) => [t.kind, t.revenueUsd, t.priceAmount])).toEqual([["purchase", 9.99, 9.99]]);
+    const events = await h.db.select().from(schema.events).where(and(eq(schema.events.projectId, "proj1"), eq(schema.events.type, "INITIAL_PURCHASE")));
+    expect(events).toHaveLength(1);
+    const deliveries = await h.db.select().from(schema.webhookDeliveries).where(eq(schema.webhookDeliveries.eventId, events[0]!.id));
+    expect(deliveries).toHaveLength(1);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toHaveLength(1);
+    // What the dashboard reads: the customer's total revenue and the Revenue chart.
+    const [cust] = await h.db.select().from(schema.customers).where(eq(schema.customers.id, sub!.customerId));
+    const { customerSummary } = await import("../src/services/customer-summary.js");
+    expect((await customerSummary(h.db, cust!, user, new Date(NOW))).sandbox_revenue_in_usd).toBe(9.99);
+    const res = await h.fetch("/v2/projects/proj1/charts/revenue?resolution=day&start_date=2026-09-01&end_date=2026-09-01&aggregate=total&environment=sandbox", { key: h.ids.secretKey });
+    expect(res.status).toBe(200);
+    expect((await res.json() as { summary: { total: { Revenue: number } } }).summary.total.Revenue).toBeCloseTo(9.99, 2);
+    return events[0]!;
+  }
+
+  it("the placeholder stores the period, the paid request runs before the placeholder announces the sale", async () => {
+    const user = "zero_a";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    const open = pausedAt(h.db, "update", schema.customers); // right after the period is written
+    const first = applyPurchases(open.db, customer, [period(0)], ctx(user));
+    await open.reached;
+    await applyPurchases(h.db, customer, [period(9.99)], ctx(user, true));
+    open.release();
+    await first;
+    const event = await expectPaid(user);
+    expect((event.payload as { event: { price: number } }).event.price).toBe(9.99);
+  });
+
+  it("the paid request runs after the placeholder announced the sale but before it recorded the transaction", async () => {
+    const user = "zero_b";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    const open = pausedAt(h.db, "insert", schema.transactions);
+    const first = applyPurchases(open.db, customer, [period(0)], ctx(user));
+    await open.reached;
+    await applyPurchases(h.db, customer, [period(9.99)], ctx(user, true));
+    open.release();
+    await first;
+    await expectPaid(user);
+  });
+
+  it("the paid amount is stored first: a placeholder arriving later, or one that read the period before it was paid, keeps it", async () => {
+    const user = "zero_c";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period(9.99)], ctx(user, true));
+    await applyPurchases(h.db, customer, [period(0)], ctx(user));
+    // A placeholder that read the paid period before it existed (Hyperdrive's cached empty read) gets it from its insert.
+    const stale = pausedAt(h.db, "insert", schema.subscriptions);
+    stale.release();
+    await applyPurchases(new Proxy(stale.db, { get: (t, k) => (k === "select" ? (...a: unknown[]) => {
+      const b = (h.db.select as (...x: unknown[]) => { from: (t: unknown) => unknown })(...a);
+      return new Proxy(b, { get: (x, m) => (m === "from" ? (tbl: unknown) => (tbl === schema.subscriptions ? { where: () => ({ limit: async () => [] }) } : x.from(tbl)) : Reflect.get(x, m)) });
+    } : Reflect.get(t, k)) }) as DB, customer, [period(0)], ctx(user));
+    await expectPaid(user);
+  });
+
+  it("a placeholder that read the stored placeholder before the paid request corrected it does not write 0 over the paid amount", async () => {
+    const user = "zero_d";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period(0)], ctx(user)); // invoice.created: the period at 0
+    const late = pausedAt(h.db, "update", schema.subscriptions); // a second open-invoice webhook, paused at its write
+    const second = applyPurchases(late.db, customer, [period(0)], ctx(user));
+    await late.reached;
+    await applyPurchases(h.db, customer, [period(9.99)], ctx(user, true)); // invoice.paid
+    late.release();
+    await second;
+    await expectPaid(user);
+  });
+});
