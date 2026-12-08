@@ -191,7 +191,9 @@ export function partnerIntegrationRoutes(r: V2Router, deps: Deps) {
     const now = deps.now();
     const [row] = await db.insert(schema.integrations).values({
       id: newId("intg_", 14), projectId, kind: b.type, name: b.name ?? spec.name, enabled: b.enabled ?? true,
-      environment: b.environment === undefined ? spec.environment : b.environment ?? "both", appId: b.app_id ?? null, eventTypes: types(b.event_types) ?? null,
+      environment: b.environment === undefined ? spec.environment : b.environment ?? "both", appId: b.app_id ?? null,
+      // A new Amplitude integration sends experiment exposures unless the filter is given, as in RevenueCat.
+      eventTypes: b.event_types === undefined && b.type === "amplitude" ? ["EXPERIMENT_EXPOSURE"] : types(b.event_types) ?? null,
       settings, secrets: merged.sealed, secretHints: merged.hints, eventNames: cleanNames(b.event_names), createdAt: now, updatedAt: now,
     }).returning();
     return c.json(integrationShape(row!), 201);

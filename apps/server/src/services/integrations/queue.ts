@@ -20,12 +20,14 @@ export async function queueIntegrationDeliveries(db: DB, o: {
 
 type Row = typeof schema.integrations.$inferSelect;
 
-const PAYWALL_TYPES: ReadonlySet<string> = new Set(PAYWALL_WEBHOOK_TYPES);
+/** Opt-in types that add to an integration's filter instead of narrowing it. */
+const ADDITIVE_TYPES: ReadonlySet<string> = new Set([...PAYWALL_WEBHOOK_TYPES, "EXPERIMENT_EXPOSURE"]);
 
 /**
- * An integration's event filter: opt-in types are sent only when named. Paywall types named in it add to the other
- * events instead of narrowing the filter, so ticking "Send paywall events" keeps every purchase event flowing. Every
- * other type (funnel and alias types included) narrows it as before: a funnel-only filter still means funnel events only.
+ * An integration's event filter: opt-in types are sent only when named. Paywall types and EXPERIMENT_EXPOSURE named in
+ * it add to the other events instead of narrowing the filter, so ticking "Send paywall events" or "Send experiment
+ * exposures" keeps every purchase event flowing. Every other type (funnel and alias types included) narrows it as
+ * before: a funnel-only filter still means funnel events only.
  */
 export function matches(i: Row, o: { type: string; environment: string; appId: string | null; event: Record<string, unknown> }) {
   if (i.environment !== "both" && i.environment !== o.environment) return false;
@@ -33,7 +35,7 @@ export function matches(i: Row, o: { type: string; environment: string; appId: s
   const filter = i.eventTypes ?? [];
   if (OPT_IN_EVENT_TYPES.has(o.type)) { if (!filter.includes(o.type)) return false; }
   else {
-    const regular = filter.filter((t) => !PAYWALL_TYPES.has(t));
+    const regular = filter.filter((t) => !ADDITIVE_TYPES.has(t));
     if (regular.length && !regular.includes(o.type)) return false;
   }
   return sendsEvent(i.kind as IntegrationKind, o.event);

@@ -119,11 +119,13 @@ describe("Batch D catalogue", () => {
       }
     }
     expect(INTEGRATIONS.find((s) => s.kind === "google_tag_manager")!.fields.find((f) => f.key === "server_container_url")).toMatchObject({ url: true, required: true });
-    expect(WEBHOOK_ADAPTER_EVENTS).toEqual(CONCEPTS.filter((c) => c !== "experiment_enrollment" && !c.startsWith("paywall_")));
+    expect(WEBHOOK_ADAPTER_EVENTS).toEqual(CONCEPTS.filter((c) => !c.startsWith("experiment_") && !c.startsWith("paywall_")));
   });
 
   it("queues only the steps each partner sends", () => {
     expect(sendsEvent("superwall", { type: "EXPERIMENT_ENROLLMENT" })).toBe(false);
+    // RevenueCat sends experiment exposures to webhooks and Amplitude only.
+    for (const s of INTEGRATIONS) expect(sendsEvent(s.kind, { type: "EXPERIMENT_EXPOSURE" }), s.kind).toBe(s.kind === "amplitude");
     expect(sendsEvent("appstack", { type: "TRANSFER" })).toBe(true);
     expect(sendsEvent("appstack", { type: "SUBSCRIPTION_EXTENDED" })).toBe(false);
     expect(sendsEvent("asapty", { type: "TEST" })).toBe(false);

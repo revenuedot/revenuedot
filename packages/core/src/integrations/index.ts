@@ -5,7 +5,7 @@ import { MARKETING_PARTNERS } from "./partners-marketing.js";
 import { CONNECTION_PARTNERS } from "./partners-connections.js";
 import { buildSlack, SLACK_EVENTS } from "./slack.js";
 import { buildSegment, SEGMENT_EVENTS } from "./segment.js";
-import { buildAmplitude, AMPLITUDE_EVENTS } from "./amplitude.js";
+import { buildAmplitude, amplitudeName, AMPLITUDE_EVENTS } from "./amplitude.js";
 import { buildMixpanel, MIXPANEL_EVENTS } from "./mixpanel.js";
 import { buildPostHog, POSTHOG_EVENTS } from "./posthog.js";
 import { buildFirebase, FIREBASE_NAMES } from "./firebase.js";
@@ -130,8 +130,9 @@ export const INTEGRATION_EVENTS: Record<IntegrationKind, Concept[] | "all"> = {
 export function sendsEvent(kind: IntegrationKind, event: WebhookEvent): boolean {
   const list = INTEGRATION_EVENTS[kind] as Concept[] | "all" | undefined;
   if (!list) return false;
-  if (list === "all") return true;
   const c = conceptOf(event);
+  // RevenueCat sends experiment exposures to webhooks and Amplitude only, so tools that take every type (BigQuery) do not get them.
+  if (list === "all") return c !== "experiment_exposure";
   return !!c && list.includes(c);
 }
 export const integrationSpec = (k: string) => INTEGRATIONS.find((s) => s.kind === k);
@@ -175,7 +176,7 @@ export const STEP_LABELS: Record<Concept, string> = {
   initial_purchase: "Initial purchase", trial_started: "Trial started", trial_converted: "Trial converted", trial_cancelled: "Trial cancelled",
   renewal: "Renewal", cancellation: "Cancellation or refund", uncancellation: "Uncancellation", non_subscription_purchase: "One-time purchase",
   subscription_paused: "Subscription paused", expiration: "Expiration", billing_issue: "Billing issue", product_change: "Product change",
-  transfer: "Transfer", purchase_redeemed: "Web purchase redeemed", experiment_enrollment: "Experiment enrollment", refund_reversed: "Refund reversed", test: "Test event",
+  transfer: "Transfer", purchase_redeemed: "Web purchase redeemed", experiment_enrollment: "Experiment enrollment", experiment_exposure: "Experiment exposure", refund_reversed: "Refund reversed", test: "Test event",
   funnel_viewed: "Funnel viewed", funnel_step_completed: "Funnel step completed", funnel_purchase: "Funnel purchase",
   paywall_impression: "Paywall shown", paywall_close: "Paywall closed", paywall_cancel: "Paywall purchase cancelled",
   paywall_exit_offer: "Paywall exit offer shown", paywall_component_interacted: "Paywall control changed",
@@ -189,5 +190,6 @@ export function defaultEventName(kind: IntegrationKind, c: Concept): string | nu
   if (kind === "meta") return META_NAMES[c] ?? null;
   if (kind === "firebase") return FIREBASE_NAMES[c] ?? null;
   if (kind === "slack" || kind === "bigquery" || kind === "adjust") return null;
+  if (kind === "amplitude") return amplitudeName(c);
   return defaultAnalyticsName(c);
 }

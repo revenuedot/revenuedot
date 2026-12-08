@@ -1087,7 +1087,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
             ["`TRANSFER`", "Yes", "A purchase moves to another app user ID"],
             ["`VIRTUAL_CURRENCY_TRANSACTION`", "Yes", "A product grant credits a balance"],
             ["`EXPERIMENT_ENROLLMENT`", "Yes", "A customer joins an offering experiment"],
-            ["`EXPERIMENT_EXPOSURE`", "Opt-in", "A customer in an experiment sees a paywall for the first time; only webhooks that name it get it"],
+            ["`EXPERIMENT_EXPOSURE`", "Opt-in", "A customer in an experiment sees a paywall for the first time; only webhooks that name it get it (Amplitude gets it as `$exposure`)"],
             ["`PRICE_INCREASE_CONSENT_REQUIRED`", "Yes", "The store asks the customer to accept a higher price"],
             ["`PRICE_INCREASE_CONSENT_APPROVED`", "Yes", "The customer accepted the higher price"],
             ["`PURCHASE_REDEEMED`", "Yes", "A web purchase is redeemed in the app with a redemption link"],

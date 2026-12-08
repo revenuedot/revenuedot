@@ -14,11 +14,11 @@ import {
  * Steps: every lifecycle step webhooks get except experiment enrollments (CONCEPTS minus `experiment_enrollment`) and
  * paywall events (RevenueDot sends those to Segment, Amplitude, Mixpanel and PostHog, like RevenueCat).
  * The partners on the adapter take subscription and revenue events for attribution and paywall revenue; none of them
- * documents RevenueCat Experiments enrollments, which carry no money and would only add noise to their reports.
+ * documents RevenueCat Experiments enrollments or exposures (RevenueCat sends exposures to webhooks and Amplitude only), which carry no money and would only add noise to their reports.
  * Sandbox events carry `environment: SANDBOX` in the body; whether they are sent is the integration's environment filter.
  */
 
-export const WEBHOOK_ADAPTER_EVENTS: Concept[] = CONCEPTS.filter((c) => c !== "experiment_enrollment" && !isPaywallConcept(c));
+export const WEBHOOK_ADAPTER_EVENTS: Concept[] = CONCEPTS.filter((c) => c !== "experiment_enrollment" && c !== "experiment_exposure" && !isPaywallConcept(c));
 
 export interface PartnerWebhookOptions {
   /** The partner's name, for skip reasons. */
