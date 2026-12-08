@@ -2,6 +2,7 @@ import { commissionRateFor } from "./commission.js";
 import { and, eq, gt, sql } from "drizzle-orm";
 import { OPT_IN_EVENT_TYPES, commission, productKeysFor, rcDate, splitGross, taxShare, webhookStore, type DerivedEvent, type EventType, type Store } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { aliasesOf, type CustomerRow } from "../repo/customers.js";
 import { entitlementMap } from "../repo/catalog.js";
 import { enrollmentsOf } from "./targeting.js";
@@ -77,8 +78,10 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
     if (!inserted.length) return null;
   } else await db.insert(events).values(row);
   // A sale announced at a placeholder price of 0 waits for the paid amount before its webhooks go out (see SETTLE_MS).
-  const at = placeholderSale(type, event) ? new Date(now.getTime() + SETTLE_MS) : now;
-  await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event, at);
+  const held = placeholderSale(type, event);
+  await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event, held ? new Date(now.getTime() + SETTLE_MS) : now);
+  // The paid request may have repriced the event between its insert and these deliveries: release them if so.
+  if (held) await releaseHeld(db, id, now, true);
   return payload;
 }
 
@@ -91,9 +94,12 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
  */
 export const SETTLE_MS = 2 * 60_000;
 
-/** A sale event whose price is a placeholder of 0 (not a trial, which is free). */
+/**
+ * A Stripe sale event whose price is a placeholder of 0 (not a trial, which is free). Only Stripe reads a period before it
+ * is paid; another store's 0 (a Google deferred replacement) is final and goes out at once.
+ */
 const placeholderSale = (type: string, event: Record<string, unknown>) =>
-  SALE_EVENTS.has(type) && event.period_type !== "TRIAL" && (event.price_in_purchased_currency === 0 || (event.price_in_purchased_currency == null && event.price === 0));
+  SALE_EVENTS.has(type) && event.store === "STRIPE" && event.period_type !== "TRIAL" && (event.price_in_purchased_currency === 0 || (event.price_in_purchased_currency == null && event.price === 0));
 
 /** Events that announce a sale: one per store transaction (`events.dedup_key`). */
 const SALE_EVENTS = new Set<string>(["INITIAL_PURCHASE", "RENEWAL", "NON_RENEWING_PURCHASE"]);
@@ -125,12 +131,17 @@ export async function repriceZeroSaleEvent(db: DB, opts: EventOptions): Promise<
   return rows.length > 0;
 }
 
-/** Brings the first attempt of an event's waiting deliveries forward to `now` (never back: one already due stays due). */
-async function releaseHeld(db: DB, eventId: string, now: Date) {
+/**
+ * Brings the first attempt of an event's waiting deliveries forward to `now` (never back: one already due stays due).
+ * `ifPriced`: only when the stored event no longer says 0, checked in the same write.
+ */
+async function releaseHeld(db: DB, eventId: string, now: Date, ifPriced = false) {
+  const priced = (col: AnyPgColumn) => ifPriced
+    ? sql`EXISTS (SELECT 1 FROM ${events} WHERE ${events.id} = ${col} AND coalesce((${events.payload}->'event'->>'price')::double precision, 0) <> 0)` : sql`true`;
   await db.update(webhookDeliveries).set({ nextAttemptAt: now })
-    .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.status, "pending"), eq(webhookDeliveries.attempts, 0), gt(webhookDeliveries.nextAttemptAt, now)));
+    .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.status, "pending"), eq(webhookDeliveries.attempts, 0), gt(webhookDeliveries.nextAttemptAt, now), priced(webhookDeliveries.eventId)));
   await db.update(schema.integrationDeliveries).set({ nextAttemptAt: now })
-    .where(and(eq(schema.integrationDeliveries.eventId, eventId), eq(schema.integrationDeliveries.status, "pending"), eq(schema.integrationDeliveries.attempts, 0), gt(schema.integrationDeliveries.nextAttemptAt, now)));
+    .where(and(eq(schema.integrationDeliveries.eventId, eventId), eq(schema.integrationDeliveries.status, "pending"), eq(schema.integrationDeliveries.attempts, 0), gt(schema.integrationDeliveries.nextAttemptAt, now), priced(schema.integrationDeliveries.eventId)));
 }
 
 type EventOptions = {

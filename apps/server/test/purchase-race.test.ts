@@ -735,7 +735,7 @@ describe("a sale refunded, the refund reversed, and refunded again", () => {
       for (let i = 0; i < 2; i++) await applyPurchases(h.db, customer, [p(new Date(NOW - 60_000))], ctx(user));
       expect(await revenueOf(user, customer.id)).toBe(0);
       expect(await chartRevenue()).toBeCloseTo(0, 2);
-      expect(await ledger()).toEqual([[sale, 0, price], ["refund", 1, -price], ["refund_reversal", 2, price], ["refund", 3, -price]]);
+      expect(await ledger()).toEqual([[sale, 0, price], ["refund", 0, -price], ["refund_reversal", 1, price], ["refund", 2, -price]]);
       const evs = (await h.db.select().from(schema.events).where(eq(schema.events.projectId, "proj1"))).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
       expect(evs.map((e) => [e.type, (e.payload as { event: { price: number } }).event.price])).toEqual([
         [kind === "subscription" ? "INITIAL_PURCHASE" : "NON_RENEWING_PURCHASE", price], ["CANCELLATION", -price], ["REFUND_REVERSED", price], ["CANCELLATION", -price],
@@ -744,18 +744,32 @@ describe("a sale refunded, the refund reversed, and refunded again", () => {
     });
   }
 
-  it("a sale refunded and reversed before migration 0051 (flip count 0, rows at occurrence 0): a new refund is recorded", async () => {
+  it("a sale refunded and reversed before migration 0051 (rows at occurrence 0, count started after them): a new refund is recorded", async () => {
     const user = "rr_legacy";
     const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
     await applyPurchases(h.db, customer, [sub(null)], ctx(user));
     await applyPurchases(h.db, customer, [sub(new Date(NOW - 3600_000))], ctx(user));
     await applyPurchases(h.db, customer, [sub(null)], ctx(user));
-    // What production holds for such a chain: no flip count, every row at occurrence 0.
-    await h.db.update(schema.subscriptions).set({ refundFlips: 0 }).where(eq(schema.subscriptions.projectId, "proj1"));
+    // What production holds for such a chain after migration 0051: every row at occurrence 0, the count at its 2 rows.
+    await h.db.update(schema.subscriptions).set({ refundFlips: 2 }).where(eq(schema.subscriptions.projectId, "proj1"));
     await h.db.update(schema.transactions).set({ occurrence: 0 }).where(eq(schema.transactions.projectId, "proj1"));
     await applyPurchases(h.db, customer, [sub(new Date(NOW - 60_000))], ctx(user));
-    expect(await ledger()).toEqual([["purchase", 0, 9.99], ["refund", 0, -9.99], ["refund_reversal", 0, 9.99], ["refund", 1, -9.99]]);
+    expect(await ledger()).toEqual([["purchase", 0, 9.99], ["refund", 0, -9.99], ["refund_reversal", 0, 9.99], ["refund", 2, -9.99]]);
     expect(await revenueOf(user, customer.id)).toBe(0);
+  });
+
+  it("Stripe refunds the stored period after it renewed, before the renewal reached us: the refund is recorded, once", async () => {
+    // charge.refunded for in_1 runs first: Stripe's subscription is already on in_2, our row still on in_1.
+    const user = "rr_order";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub(null)], ctx(user));
+    const { recordPastRefund } = await import("../src/services/purchases.js");
+    expect(await recordPastRefund(h.db, { projectId: "proj1", store: "app_store", storeTransactionId: "1000_rr_tx", at: new Date(NOW), now: new Date(NOW) })).toBe(true);
+    const renewal = { ...(sub(null) as object), storeTransactionId: "1000_rr_tx2", purchaseDate: new Date(NOW), expiresDate: new Date(NOW + 30 * DAY), price: { amount: 12.99, currency: "USD" } } as unknown as VerifiedPurchase;
+    await applyPurchases(h.db, customer, [renewal], ctx(user));
+    expect(await recordPastRefund(h.db, { projectId: "proj1", store: "app_store", storeTransactionId: "1000_rr_tx", at: new Date(NOW), now: new Date(NOW) })).toBe(false);
+    expect(await ledger()).toEqual([["purchase", 0, 9.99], ["refund", 0, -9.99], ["renewal", 0, 12.99]]);
+    expect(await revenueOf(user, customer.id)).toBe(12.99);
   });
 
   it("a past-period refund notification after the period was refunded and reversed while current records the second refund once", async () => {
@@ -770,10 +784,10 @@ describe("a sale refunded, the refund reversed, and refunded again", () => {
     const o = { projectId: "proj1", store: "app_store", storeTransactionId: "1000_rr_tx", at: new Date(NOW), now: new Date(NOW) };
     expect(await Promise.all([recordPastRefund(h.db, o), recordPastRefund(h.db, o)])).toContain(true);
     expect(await recordPastRefund(h.db, o)).toBe(false);
-    // The current period is never refunded this way (its own state records that).
-    expect(await recordPastRefund(h.db, { ...o, storeTransactionId: "1000_rr_tx2" })).toBe(false);
+    // A request for the stored period refused as older never refunds it this way (its own state records that).
+    expect(await recordPastRefund(h.db, { ...o, storeTransactionId: "1000_rr_tx2", notCurrent: true })).toBe(false);
     const rows = (await ledger()).filter((r) => r[0] === "refund");
-    expect(rows).toEqual([["refund", 1, -9.99], ["refund", 2, -9.99]]);
+    expect(rows).toEqual([["refund", 0, -9.99], ["refund", 2, -9.99]]);
     expect(await revenueOf(user, customer.id)).toBe(12.99);
   });
 });
@@ -892,6 +906,13 @@ describe("a sale event recorded at a placeholder price of 0", () => {
     expect(sent).toEqual([{ type: "INITIAL_PURCHASE", price: 0 }]);
   });
 
+  it("another store's sale at 0 (a Google deferred replacement) is final and goes out at once", async () => {
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", "hold_play", new Date(NOW));
+    await applyPurchases(h.db, customer, [{ ...(period(0) as object), store: "play_store", storeKey: "tok_hold", storeTransactionId: "GPA.hold" } as unknown as VerifiedPurchase], ctx("hold_play"));
+    const ds = await h.db.select().from(schema.webhookDeliveries);
+    expect(ds.map((d) => d.nextAttemptAt.getTime())).toEqual([NOW]);
+  });
+
   it("a paid sale and a trial go out at once", async () => {
     const { customer } = await getOrCreateCustomer(h.db, "proj1", "hold_now", new Date(NOW));
     await applyPurchases(h.db, customer, [period(9.99)], ctx("hold_now"));
@@ -919,5 +940,13 @@ describe("sale events written without a dedup key", () => {
     await h.db.insert(schema.events).values(row("EVT_RESTORED", new Date(NOW - 30 * DAY)));
     const [r] = await h.db.select().from(schema.events).where(eq(schema.events.id, "EVT_RESTORED"));
     expect(r!.dedupKey).toBeNull();
+    // An archive restore of a keyless duplicate written today keeps it keyless (its statement sets revenuedot.restoring).
+    const { sql } = await import("drizzle-orm");
+    const dup = { ...row("EVT_RESTORED_DUP", live), payload: { ...row("x", live).payload } };
+    await h.db.execute(sql`INSERT INTO events (id, project_id, customer_id, type, environment, app_id, payload, event_timestamp_ms, created_at)
+      SELECT ${dup.id}, ${dup.projectId}, ${dup.customerId}, ${dup.type}, ${dup.environment}, ${dup.appId}, ${JSON.stringify(dup.payload)}::jsonb, ${dup.eventTimestampMs}, ${live.toISOString()}::timestamptz
+      WHERE (SELECT set_config('revenuedot.restoring', 'on', true)) IS NOT NULL`);
+    const [d] = await h.db.select().from(schema.events).where(eq(schema.events.id, "EVT_RESTORED_DUP"));
+    expect(d!.dedupKey).toBeNull();
   });
 });

@@ -183,7 +183,8 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       if (moved) flips = moved;
     }
     // A refund of that older period still takes its sale out of revenue (Roku names the refunded renewal itself).
-    if (older && p.refundedAt) await recordPastRefund(db, { projectId: ctx.projectId, store: p.store, storeTransactionId: p.storeTransactionId, at: p.refundedAt, now: ctx.now });
+    // Never for the stored period itself (a same-period request refused for an older version): its own state records that refund.
+    if (older && p.refundedAt) await recordPastRefund(db, { projectId: ctx.projectId, store: p.store, storeTransactionId: p.storeTransactionId, at: p.refundedAt, now: ctx.now, notCurrent: true });
   }
   else {
     // Another request stored this chain between the read and the insert (a web checkout's success page and Stripe's
@@ -248,7 +249,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
         id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
         storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox,
         // Each refund and reversal of the sale is its own row (refund → reversal → refund records two refunds).
-        occurrence: refund || d.type === "REFUND_REVERSED" ? flips.refundFlips : 0,
+        occurrence: refund || d.type === "REFUND_REVERSED" ? occurrenceOf(flips.refundFlips) : 0,
         purchasedAt: refund ? p.refundedAt ?? ctx.now : d.type === "REFUND_REVERSED" ? ctx.now : p.purchaseDate, expiresAt: p.expiresDate,
         revenueUsd: kind === "trial" ? 0 : (refund ? -1 : 1) * (priceUsd ?? 0),
         priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now,
@@ -274,11 +275,18 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       if (refund || kind === "refund_reversal") {
         // Ours, or (when another request recorded it first) the stored one: the event says what the ledger reversed.
         const settled = inserted[0] ? await settleRefund(db, inserted[0].id, refund ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId)
-          : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, flips.refundFlips);
+          : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occurrenceOf(flips.refundFlips));
         if (settled) eventSubject = { ...subject, ...settled };
       }
     }
-    const recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, dedupKey: lifecycleKey(scope, d, flips, p) });
+    let recorded: Awaited<ReturnType<typeof recordEvent>>;
+    try {
+      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, dedupKey: lifecycleKey(scope, d, flips, p) });
+    } catch (e) {
+      // An EXPIRATION that could not be recorded is left to the next request or the expiry sweep.
+      if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: null }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), eq(subscriptions.expiredEventAt, ctx.now)));
+      throw e;
+    }
     if (sale && placeholder && kind !== "trial" && recorded && !eventSubject.price?.amount) {
       // Announced at 0: the paid request may have settled the sale since this one read it, and announce nothing itself
       // (it found this period stored). Read the sale again, by a write, and give the event the paid amount.
@@ -365,7 +373,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
     const kind = d.isRefund ? "refund" : d.type === "REFUND_REVERSED" ? "refund_reversal" : "one_time";
     const inserted = await db.insert(transactions).values({
       id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
-      storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, occurrence: kind === "one_time" ? 0 : oneFlips.refundFlips,
+      storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, occurrence: kind === "one_time" ? 0 : occurrenceOf(oneFlips.refundFlips),
       isSandbox: p.isSandbox, purchasedAt: kind === "refund" ? p.refundedAt ?? ctx.now : kind === "refund_reversal" ? ctx.now : p.purchaseDate,
       revenueUsd: (d.isRefund ? -1 : 1) * (priceUsd ?? 0),
       priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now,
@@ -374,7 +382,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
     let eventSubject: EventSubject = subject;
     if (kind !== "one_time") {
       const settled = inserted[0] ? await settleRefund(db, inserted[0].id, kind === "refund" ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId)
-        : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, oneFlips.refundFlips);
+        : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occurrenceOf(oneFlips.refundFlips));
       if (settled) eventSubject = { ...subject, ...settled };
     }
     await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now,
@@ -437,11 +445,11 @@ async function storedRow(db: DB, projectId: string, store: string, storeTransact
 /**
  * A refund of a period that is no longer the chain's current one (stores report the refund of an older renewal): its sale
  * leaves revenue, with the sale's amount, currency and tax, in one write. The chain itself and its events stay as they
- * are (only the latest period is reported). Nothing happens when that sale was never recorded, is refunded now (more
- * refunds than reversals), or is still a chain's current period (its own state records that refund). The row's
- * occurrence is the number of refunds and reversals before it, so two requests for one refund write one row.
+ * are (only the latest period is reported). Nothing happens when that sale was never recorded or is refunded now (more
+ * refunds than reversals); with `notCurrent`, also when it is still a chain's current period. The row's occurrence is
+ * the number of refunds and reversals before it, so two requests for one refund write one row.
  */
-export async function recordPastRefund(db: DB, o: { projectId: string; store: string; storeTransactionId: string; at: Date; now: Date }): Promise<boolean> {
+export async function recordPastRefund(db: DB, o: { projectId: string; store: string; storeTransactionId: string; at: Date; now: Date; notCurrent?: boolean }): Promise<boolean> {
   const id = newId("txn_", 16);
   const prior = (kinds: string) => sql.raw(`(SELECT count(*) FROM transactions r WHERE r.project_id = s.project_id AND r.store = s.store AND r.store_transaction_id = s.store_transaction_id AND r.kind IN (${kinds}))`);
   const res = await db.execute(sql`INSERT INTO transactions (id, project_id, customer_id, app_id, store, store_transaction_id, product_identifier, kind, is_sandbox,
@@ -453,14 +461,20 @@ export async function recordPastRefund(db: DB, o: { projectId: string; store: st
     WHERE s.project_id = ${o.projectId} AND s.store = ${o.store} AND s.store_transaction_id = ${o.storeTransactionId}
       AND s.kind IN ('purchase', 'renewal', 'one_time') AND s.revenue_usd > 0
       AND ${prior("'refund'")} <= ${prior("'refund_reversal'")}
-      AND NOT EXISTS (SELECT 1 FROM subscriptions c WHERE c.project_id = s.project_id AND c.store = s.store AND c.store_transaction_id = s.store_transaction_id)
-      AND NOT EXISTS (SELECT 1 FROM non_subscriptions c WHERE c.project_id = s.project_id AND c.store = s.store AND c.store_transaction_id = s.store_transaction_id)
+      ${o.notCurrent ? sql`AND NOT EXISTS (SELECT 1 FROM subscriptions c WHERE c.project_id = s.project_id AND c.store = s.store AND c.store_transaction_id = s.store_transaction_id)` : sql``}
     LIMIT 1
     ON CONFLICT DO NOTHING
     RETURNING id`);
   const rows = Array.isArray(res) ? res : (res as { rows?: unknown[] }).rows ?? [];
   return rows.length > 0;
 }
+
+/**
+ * The ledger occurrence of a refund or reversal: its purchase's refund flip count after the change, minus one. The first
+ * refund is 0, as servers before migration 0051 and the RevenueCat import write it, so the unique key still keeps one
+ * row when they record the same refund; migration 0051 starts each purchase's count after the rows it already has.
+ */
+const occurrenceOf = (refundFlips: number) => Math.max(0, refundFlips - 1);
 
 type Flips = { unsubscribeFlips: number; billingFlips: number; refundFlips: number; pauseFlips: number; productFlips: number; priceIncreaseFlips: number; ownerFlips: number };
 const FLIPS = {

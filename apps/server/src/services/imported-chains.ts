@@ -71,7 +71,15 @@ async function fold(db: DB, projectId: string, store: string, key: string, candi
     // The row with the newer period carries the chain's state; the store's update that follows overwrites it anyway.
     if (c.purchaseDate > target.purchaseDate && c.customerId === target.customerId) {
       await db.delete(subscriptions).where(eq(subscriptions.id, target.id));
-      await db.update(subscriptions).set({ storeKey: key, originalPurchaseDate: earliest, ...set }).where(eq(subscriptions.id, c.id));
+      // The chain's flip counts and store version go on (they are the last part of its events' dedup keys): a later
+      // change must not reuse a key the replaced row already sent.
+      const keep = {
+        unsubscribeFlips: Math.max(c.unsubscribeFlips, target.unsubscribeFlips), billingFlips: Math.max(c.billingFlips, target.billingFlips),
+        refundFlips: Math.max(c.refundFlips, target.refundFlips), pauseFlips: Math.max(c.pauseFlips, target.pauseFlips),
+        productFlips: Math.max(c.productFlips, target.productFlips), priceIncreaseFlips: Math.max(c.priceIncreaseFlips, target.priceIncreaseFlips),
+        ownerFlips: Math.max(c.ownerFlips, target.ownerFlips),
+      };
+      await db.update(subscriptions).set({ storeKey: key, originalPurchaseDate: earliest, ...keep, ...set }).where(eq(subscriptions.id, c.id));
       target = { ...c, storeKey: key };
     } else {
       await db.delete(subscriptions).where(eq(subscriptions.id, c.id));
