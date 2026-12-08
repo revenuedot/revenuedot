@@ -36,4 +36,23 @@ describe("one purchase applied by several requests at once", () => {
     const txns = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.projectId, "proj1"), eq(schema.transactions.storeTransactionId, "in_race")));
     expect(txns).toHaveLength(1);
   });
+
+  it("a one-time purchase: one non-subscription row, one NON_RENEWING_PURCHASE and one transaction, with no error", async () => {
+    // Stripe's checkout.session.completed webhook and the app's cs_ receipt for a lifetime purchase, at the same moment.
+    const user = "racer_once";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    const purchase = {
+      kind: "non_subscription", store: "stripe", productIdentifier: "pro_lifetime", storeTransactionId: "pi_race", isSandbox: true,
+      isConsumable: false, purchaseDate: new Date(NOW), price: { amount: 49, currency: "USD" },
+    } as unknown as VerifiedPurchase;
+    const ctx = { projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice: false };
+    const results = await Promise.allSettled(Array.from({ length: 4 }, () => applyPurchases(h.db, customer, [purchase], ctx)));
+    expect(results.filter((r) => r.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason))).toEqual([]);
+    const rows = await h.db.select().from(schema.nonSubscriptions).where(and(eq(schema.nonSubscriptions.projectId, "proj1"), eq(schema.nonSubscriptions.storeTransactionId, "pi_race")));
+    expect(rows).toHaveLength(1);
+    const events = await h.db.select().from(schema.events).where(and(eq(schema.events.projectId, "proj1"), eq(schema.events.type, "NON_RENEWING_PURCHASE")));
+    expect(events).toHaveLength(1);
+    const txns = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.projectId, "proj1"), eq(schema.transactions.storeTransactionId, "pi_race")));
+    expect(txns).toHaveLength(1);
+  });
 });

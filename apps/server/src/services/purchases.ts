@@ -220,7 +220,13 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   const prev = existing ? nonSubRowToDomain(existing) : null;
   let id = existing?.id;
   if (existing) await db.update(nonSubscriptions).set(values).where(eq(nonSubscriptions.id, existing.id));
-  else { id = newId("", 10); await db.insert(nonSubscriptions).values({ id, ...values }); }
+  else {
+    id = newId("", 10);
+    // A store webhook and the app's receipt for the same purchase can arrive together: whichever inserts second applies
+    // the purchase again as an existing one instead of failing (a 500 on POST /v1/receipts).
+    const [row] = await db.insert(nonSubscriptions).values({ id, ...values }).onConflictDoNothing().returning({ id: nonSubscriptions.id });
+    if (!row) return applyOneTime(db, customer, p, ctx);
+  }
   const next = nonSubRowToDomain({ id: id!, ...values } as typeof nonSubscriptions.$inferSelect);
   const subject = {
     store: p.store, productId: p.productIdentifier, periodType: "normal", purchasedAt: p.purchaseDate, expiresAt: null,
