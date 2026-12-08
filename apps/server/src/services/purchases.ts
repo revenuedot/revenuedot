@@ -1,6 +1,6 @@
-import { and, eq, inArray, lte, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { diffNonSubscription, diffSubscription, isAnonymous, newId, type Subscription } from "@revenuedot/core";
+import { and, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { diffNonSubscription, diffSubscription, isAnonymous, newId, webhookStore, type DerivedEvent, type Subscription } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { Codes, RCError } from "../errors.js";
 import { backdateFirstSeen, findCustomer, isOnlyAnonymous, mergeCustomers, nonSubRowToDomain, subRowToDomain, type CustomerRow } from "../repo/customers.js";
@@ -134,9 +134,14 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     Object.assign(values, { priceAmount: existing.priceAmount, priceCurrency: existing.priceCurrency, priceUsd: existing.priceUsd, priceTax: existing.priceTax });
   }
   const subId = existing?.id ?? newId("sub_", 16);
+  // The store's own time for this state (Stripe invoice, Apple signedDate), compared with the stored one below.
+  const version = p.storeVersion ?? null;
+  const versionSql = version ? sql`${version.toISOString()}::timestamptz` : sql`NULL::timestamptz`;
   // An older period than the stored one (a late webhook, or a request built from a read Hyperdrive cached) never replaces
   // the newer period's transaction, dates and price: the write itself compares periods, against the stored row.
   let older = false;
+  // The flip counts after this request's write: the last part of each derived event's dedup key.
+  let flips: Flips = initialFlips(values);
   if (existing) {
     // The same rule in the write itself, against the stored row rather than a read that Hyperdrive may have cached.
     const keepPaid = sql`(${subscriptions.storeTransactionId} = ${p.storeTransactionId} AND ${subscriptions.priceAmount} > 0 AND ${subscriptions.periodType} <> 'trial')`;
@@ -145,17 +150,38 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     const keepTax = values.priceTax !== null ? {} : {
       priceTax: sql`CASE WHEN ${subscriptions.storeTransactionId} = ${p.storeTransactionId} AND ${subscriptions.priceAmount} IS NOT DISTINCT FROM ${values.priceAmount}::double precision THEN ${subscriptions.priceTax} ELSE NULL END`,
     };
-    const updated = await db.update(subscriptions).set(!placeholder ? { ...values, ...keepTax } : {
+    const always = {
+      ...flipUpdates(values),
+      storeVersion: sql`GREATEST(${subscriptions.storeVersion}, ${versionSql})`,
+      // An ended chain keeps the stored EXPIRATION mark (a request that read the chain before it was set must not clear it).
+      ...(!(p.expiresDate === null || p.expiresDate > ctx.now || (p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > ctx.now)) ? { expiredEventAt: sql`${subscriptions.expiredEventAt}` } : {}),
+    };
+    // Which stored state this request may replace: a newer period always; the same period (same transaction, or the
+    // same start with a new transaction id, e.g. Stripe's next invoice for it) only when the store's version of it is
+    // not older than the stored one. Without a version on either side the same transaction applies, as before.
+    const sameTx = eq(subscriptions.storeTransactionId, p.storeTransactionId);
+    const notOlder = sql`(${subscriptions.storeVersion} IS NULL OR ${versionSql} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
+    const newTxNotOlder = sql`(${subscriptions.storeVersion} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
+    const [updated] = await db.update(subscriptions).set(!placeholder ? { ...values, ...keepTax, ...always } : {
       ...values,
       priceAmount: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceAmount} ELSE ${values.priceAmount}::double precision END`,
       priceCurrency: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceCurrency} ELSE ${values.priceCurrency}::text END`,
       priceUsd: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceUsd} ELSE ${values.priceUsd}::double precision END`,
       priceTax: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceTax} ELSE ${values.priceTax}::double precision END`,
-    }).where(and(eq(subscriptions.id, existing.id), or(lte(subscriptions.purchaseDate, p.purchaseDate), eq(subscriptions.storeTransactionId, p.storeTransactionId))))
-      .returning({ id: subscriptions.id });
-    older = !updated.length;
+      ...always,
+    }).where(and(eq(subscriptions.id, existing.id), or(
+      lt(subscriptions.purchaseDate, p.purchaseDate),
+      and(sameTx, notOlder),
+      and(eq(subscriptions.purchaseDate, p.purchaseDate), newTxNotOlder),
+    ))).returning(FLIPS);
+    older = !updated;
+    if (updated) flips = updated;
     // The chain still moves to the customer who posted it.
-    if (older && transferFrom) await db.update(subscriptions).set({ customerId: owner.id, updatedAt: ctx.now }).where(eq(subscriptions.id, existing.id));
+    if (older && transferFrom) {
+      const [moved] = await db.update(subscriptions).set({ customerId: owner.id, updatedAt: ctx.now, ownerFlips: flipUpdates(values).ownerFlips })
+        .where(eq(subscriptions.id, existing.id)).returning(FLIPS);
+      if (moved) flips = moved;
+    }
     // A refund of that older period still takes its sale out of revenue (Roku names the refunded renewal itself).
     if (older && p.refundedAt) await recordPastRefund(db, { projectId: ctx.projectId, store: p.store, storeTransactionId: p.storeTransactionId, at: p.refundedAt, now: ctx.now });
   }
@@ -164,7 +190,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     // webhook at once, two receipt posts): this write hands back its row (a no-op update, never a read that Hyperdrive
     // could answer from its cache) and the purchase is applied over it, so it is recorded and announced once. At most
     // one more pass: that pass starts from the row and never inserts.
-    const [row] = await db.insert(subscriptions).values({ id: subId, ...values })
+    const [row] = await db.insert(subscriptions).values({ id: subId, ...values, storeVersion: version, ...flips })
       .onConflictDoUpdate({ target: [subscriptions.projectId, subscriptions.store, subscriptions.storeKey], set: { id: sql`${subscriptions.id}` } })
       .returning();
     if (!row) throw new Error(`Saving subscription ${p.store}/${p.storeKey} returned no row`);
@@ -199,10 +225,18 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
     offerId: values.offerId,
   };
-  if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject);
+  const scope = `${webhookStore(p.store)}:${p.storeKey}`;
+  if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject, `TRANSFER:${scope}:${flips.ownerFlips}`);
   // An older period changes nothing stored, so it announces nothing.
   const derived = older ? [] : diffSubscription(prev, next, ctx.now);
   for (const d of derived) {
+    // EXPIRATION is announced by whoever marks the chain ended first: this request, another one, or the expiry sweep.
+    if (d.type === "EXPIRATION") {
+      const [claimed] = await db.update(subscriptions).set({ expiredEventAt: ctx.now })
+        .where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), isNull(subscriptions.expiredEventAt)))
+        .returning({ id: subscriptions.id });
+      if (!claimed) continue;
+    }
     const refund = d.type === "CANCELLATION" && d.isRefund;
     const sale = d.type === "INITIAL_PURCHASE" || d.type === "RENEWAL";
     let eventSubject = subject;
@@ -213,6 +247,8 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       inserted = await db.insert(transactions).values({
         id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
         storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox,
+        // Each refund and reversal of the sale is its own row (refund → reversal → refund records two refunds).
+        occurrence: refund || d.type === "REFUND_REVERSED" ? flips.refundFlips : 0,
         purchasedAt: refund ? p.refundedAt ?? ctx.now : d.type === "REFUND_REVERSED" ? ctx.now : p.purchaseDate, expiresAt: p.expiresDate,
         revenueUsd: kind === "trial" ? 0 : (refund ? -1 : 1) * (priceUsd ?? 0),
         priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now,
@@ -238,18 +274,17 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       if (refund || kind === "refund_reversal") {
         // Ours, or (when another request recorded it first) the stored one: the event says what the ledger reversed.
         const settled = inserted[0] ? await settleRefund(db, inserted[0].id, refund ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId)
-          : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind);
+          : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, flips.refundFlips);
         if (settled) eventSubject = { ...subject, ...settled };
       }
     }
-    const recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now });
+    const recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, dedupKey: lifecycleKey(scope, d, flips, p) });
     if (sale && placeholder && kind !== "trial" && recorded && !eventSubject.price?.amount) {
       // Announced at 0: the paid request may have settled the sale since this one read it, and announce nothing itself
       // (it found this period stored). Read the sale again, by a write, and give the event the paid amount.
       const settled = await settledSale(db, ctx.projectId, p.store, p.storeTransactionId, kind);
       if (settled) await repriceZeroSaleEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: { ...subject, ...settled }, now: ctx.now });
     }
-    if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: ctx.now }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey)));
     if (refund && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
@@ -276,10 +311,10 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
 }
 
 /** TRANSFER: the purchase moved from one customer to another; the event lists both customers' app user ids. */
-async function recordTransfer(db: DB, ctx: ApplyContext, from: CustomerRow, to: CustomerRow, subject: EventSubject) {
+async function recordTransfer(db: DB, ctx: ApplyContext, from: CustomerRow, to: CustomerRow, subject: EventSubject, dedupKey: string) {
   const fromAliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, from.id));
   const toAliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, to.id));
-  await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: to, appUserId: ctx.appUserId, derived: { type: "TRANSFER" }, subject, now: ctx.now,
+  await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: to, appUserId: ctx.appUserId, derived: { type: "TRANSFER" }, subject, now: ctx.now, dedupKey,
     extra: { transferred_from: fromAliases.map((r) => r.a), transferred_to: toAliases.map((r) => r.a) } });
 }
 
@@ -299,13 +334,21 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   };
   const prev = existing ? nonSubRowToDomain(existing) : null;
   let id = existing?.id;
-  if (existing) await db.update(nonSubscriptions).set(values).where(eq(nonSubscriptions.id, existing.id));
-  else {
+  // Refund and owner flips after this write (the last part of the refund, reversal and transfer events' dedup keys).
+  let oneFlips = { refundFlips: values.refundedAt ? 1 : 0, ownerFlips: 0 };
+  if (existing) {
+    const [u] = await db.update(nonSubscriptions).set({
+      ...values,
+      refundFlips: sql`${nonSubscriptions.refundFlips} + ${nullFlip(nonSubscriptions.refundedAt, values.refundedAt)}`,
+      ownerFlips: sql`${nonSubscriptions.ownerFlips} + CASE WHEN ${nonSubscriptions.customerId} <> ${values.customerId}::text THEN 1 ELSE 0 END`,
+    }).where(eq(nonSubscriptions.id, existing.id)).returning({ refundFlips: nonSubscriptions.refundFlips, ownerFlips: nonSubscriptions.ownerFlips });
+    if (u) oneFlips = u;
+  } else {
     id = newId("", 10);
     // A store webhook and the app's receipt for the same purchase can arrive together: whichever inserts second gets the
     // stored row back from this write (a no-op update; never a cached read) and applies the purchase as an existing one,
     // instead of failing with a 500 on POST /v1/receipts. Once, since the row is passed in.
-    const [row] = await db.insert(nonSubscriptions).values({ id, ...values })
+    const [row] = await db.insert(nonSubscriptions).values({ id, ...values, ...oneFlips })
       .onConflictDoUpdate({ target: [nonSubscriptions.projectId, nonSubscriptions.store, nonSubscriptions.storeTransactionId], set: { id: sql`${nonSubscriptions.id}` } })
       .returning();
     if (row && row.id !== id) return applyOneTime(db, customer, p, ctx, row);
@@ -316,23 +359,26 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
     transactionId: p.storeTransactionId, originalTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isFamilyShare: false,
     countryCode: p.countryCode, price: p.price, priceUsd, presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
   };
-  if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject);
+  const scope = `ONCE:${webhookStore(p.store)}:${p.storeTransactionId}`;
+  if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject, `TRANSFER:${scope}:${oneFlips.ownerFlips}`);
   for (const d of diffNonSubscription(prev, next)) {
     const kind = d.isRefund ? "refund" : d.type === "REFUND_REVERSED" ? "refund_reversal" : "one_time";
     const inserted = await db.insert(transactions).values({
       id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
-      storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind,
+      storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, occurrence: kind === "one_time" ? 0 : oneFlips.refundFlips,
       isSandbox: p.isSandbox, purchasedAt: kind === "refund" ? p.refundedAt ?? ctx.now : kind === "refund_reversal" ? ctx.now : p.purchaseDate,
       revenueUsd: (d.isRefund ? -1 : 1) * (priceUsd ?? 0),
       priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now,
       ...(await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
     }).onConflictDoNothing().returning({ id: transactions.id });
     let eventSubject: EventSubject = subject;
-    if (kind !== "one_time" && inserted[0]) {
-      const settled = await settleRefund(db, inserted[0].id, kind === "refund" ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId);
+    if (kind !== "one_time") {
+      const settled = inserted[0] ? await settleRefund(db, inserted[0].id, kind === "refund" ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId)
+        : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, oneFlips.refundFlips);
       if (settled) eventSubject = { ...subject, ...settled };
     }
-    await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now });
+    await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now,
+      dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
     if (kind === "refund" && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
@@ -380,9 +426,9 @@ async function settleRefund(db: DB, rowId: string, sign: 1 | -1, projectId: stri
 }
 
 /** A ledger row's amount, read by a write that returns it (Hyperdrive caches reads). */
-async function storedRow(db: DB, projectId: string, store: string, storeTransactionId: string, kind: string): Promise<Pick<EventSubject, "price" | "priceUsd"> | null> {
+async function storedRow(db: DB, projectId: string, store: string, storeTransactionId: string, kind: string, occurrence: number): Promise<Pick<EventSubject, "price" | "priceUsd"> | null> {
   const [row] = await db.update(transactions).set({ id: sql`${transactions.id}` })
-    .where(and(eq(transactions.projectId, projectId), eq(transactions.store, store), eq(transactions.storeTransactionId, storeTransactionId), eq(transactions.kind, kind)))
+    .where(and(eq(transactions.projectId, projectId), eq(transactions.store, store), eq(transactions.storeTransactionId, storeTransactionId), eq(transactions.kind, kind), eq(transactions.occurrence, occurrence)))
     .returning({ amount: transactions.priceAmount, currency: transactions.priceCurrency, usd: transactions.revenueUsd });
   if (!row?.amount || !row.currency) return null;
   return { price: { amount: row.amount, currency: row.currency }, priceUsd: Math.abs(row.usd) };
@@ -391,22 +437,85 @@ async function storedRow(db: DB, projectId: string, store: string, storeTransact
 /**
  * A refund of a period that is no longer the chain's current one (stores report the refund of an older renewal): its sale
  * leaves revenue, with the sale's amount, currency and tax, in one write. The chain itself and its events stay as they
- * are (only the latest period is reported). Nothing happens when that sale was never recorded or is refunded already.
+ * are (only the latest period is reported). Nothing happens when that sale was never recorded, is refunded now (more
+ * refunds than reversals), or is still a chain's current period (its own state records that refund). The row's
+ * occurrence is the number of refunds and reversals before it, so two requests for one refund write one row.
  */
 export async function recordPastRefund(db: DB, o: { projectId: string; store: string; storeTransactionId: string; at: Date; now: Date }): Promise<boolean> {
   const id = newId("txn_", 16);
+  const prior = (kinds: string) => sql.raw(`(SELECT count(*) FROM transactions r WHERE r.project_id = s.project_id AND r.store = s.store AND r.store_transaction_id = s.store_transaction_id AND r.kind IN (${kinds}))`);
   const res = await db.execute(sql`INSERT INTO transactions (id, project_id, customer_id, app_id, store, store_transaction_id, product_identifier, kind, is_sandbox,
-      purchased_at, expires_at, revenue_usd, price_amount, price_currency, country_code, tax_amount, tax_source, offer_type, offer_id, created_at)
+      purchased_at, expires_at, revenue_usd, price_amount, price_currency, country_code, tax_amount, tax_source, offer_type, offer_id, occurrence, created_at)
     SELECT ${id}, s.project_id, s.customer_id, s.app_id, s.store, s.store_transaction_id, s.product_identifier, 'refund', s.is_sandbox,
-      ${o.at.toISOString()}::timestamptz, s.expires_at, -s.revenue_usd, s.price_amount, s.price_currency, s.country_code, s.tax_amount, s.tax_source, s.offer_type, s.offer_id, ${o.now.toISOString()}::timestamptz
+      ${o.at.toISOString()}::timestamptz, s.expires_at, -s.revenue_usd, s.price_amount, s.price_currency, s.country_code, s.tax_amount, s.tax_source, s.offer_type, s.offer_id,
+      ${prior("'refund', 'refund_reversal'")}::int, ${o.now.toISOString()}::timestamptz
     FROM transactions s
     WHERE s.project_id = ${o.projectId} AND s.store = ${o.store} AND s.store_transaction_id = ${o.storeTransactionId}
       AND s.kind IN ('purchase', 'renewal', 'one_time') AND s.revenue_usd > 0
+      AND ${prior("'refund'")} <= ${prior("'refund_reversal'")}
+      AND NOT EXISTS (SELECT 1 FROM subscriptions c WHERE c.project_id = s.project_id AND c.store = s.store AND c.store_transaction_id = s.store_transaction_id)
+      AND NOT EXISTS (SELECT 1 FROM non_subscriptions c WHERE c.project_id = s.project_id AND c.store = s.store AND c.store_transaction_id = s.store_transaction_id)
     LIMIT 1
     ON CONFLICT DO NOTHING
     RETURNING id`);
   const rows = Array.isArray(res) ? res : (res as { rows?: unknown[] }).rows ?? [];
   return rows.length > 0;
+}
+
+type Flips = { unsubscribeFlips: number; billingFlips: number; refundFlips: number; pauseFlips: number; productFlips: number; priceIncreaseFlips: number; ownerFlips: number };
+const FLIPS = {
+  unsubscribeFlips: subscriptions.unsubscribeFlips, billingFlips: subscriptions.billingFlips, refundFlips: subscriptions.refundFlips, pauseFlips: subscriptions.pauseFlips,
+  productFlips: subscriptions.productFlips, priceIncreaseFlips: subscriptions.priceIncreaseFlips, ownerFlips: subscriptions.ownerFlips,
+};
+type FlipState = { unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null; refundedAt: Date | null; autoResumeDate: Date | null; productIdentifier: string; autoRenewProductId: string | null; priceIncreaseStatus: string | null; customerId: string };
+
+/** 1 when a nullable column turns null or non-null with the new value, else 0 (in SQL, against the stored row). */
+const nullFlip = (col: AnyPgColumn, next: unknown): SQL => sql`CASE WHEN (${col} IS NULL) <> ${next === null || next === undefined}::boolean THEN 1 ELSE 0 END`;
+const changed = (col: AnyPgColumn, next: string | null): SQL => sql`CASE WHEN ${col} IS DISTINCT FROM ${next}::text THEN 1 ELSE 0 END`;
+
+/** The flip counts of a chain written for the first time: 1 for each state it starts in. */
+function initialFlips(v: FlipState): Flips {
+  return {
+    unsubscribeFlips: v.unsubscribeDetectedAt ? 1 : 0, billingFlips: v.billingIssuesDetectedAt ? 1 : 0, refundFlips: v.refundedAt ? 1 : 0,
+    pauseFlips: v.autoResumeDate ? 1 : 0, productFlips: v.autoRenewProductId && v.autoRenewProductId !== v.productIdentifier ? 1 : 0,
+    priceIncreaseFlips: v.priceIncreaseStatus ? 1 : 0, ownerFlips: 0,
+  };
+}
+
+/**
+ * The flip counters of an UPDATE that writes `v`: each goes up by one when its state changes against the stored row. Two
+ * requests applying one change (both read the state before it) bump it once between them, so both derive the same key.
+ */
+function flipUpdates(v: FlipState) {
+  return {
+    unsubscribeFlips: sql`${subscriptions.unsubscribeFlips} + ${nullFlip(subscriptions.unsubscribeDetectedAt, v.unsubscribeDetectedAt)}`,
+    billingFlips: sql`${subscriptions.billingFlips} + ${nullFlip(subscriptions.billingIssuesDetectedAt, v.billingIssuesDetectedAt)}`,
+    refundFlips: sql`${subscriptions.refundFlips} + ${nullFlip(subscriptions.refundedAt, v.refundedAt)}`,
+    pauseFlips: sql`${subscriptions.pauseFlips} + ${nullFlip(subscriptions.autoResumeDate, v.autoResumeDate)}`,
+    productFlips: sql`${subscriptions.productFlips} + CASE WHEN ${subscriptions.productIdentifier} IS DISTINCT FROM ${v.productIdentifier}::text OR ${subscriptions.autoRenewProductId} IS DISTINCT FROM ${v.autoRenewProductId}::text THEN 1 ELSE 0 END`,
+    priceIncreaseFlips: sql`${subscriptions.priceIncreaseFlips} + ${changed(subscriptions.priceIncreaseStatus, v.priceIncreaseStatus)}`,
+    ownerFlips: sql`${subscriptions.ownerFlips} + ${changed(subscriptions.customerId, v.customerId)}`,
+  };
+}
+
+/**
+ * The de-duplication key of a lifecycle event of a subscription chain (events.dedup_key): the type, the chain and the
+ * flip count of the state that changed. A repeat of the same kind of change (cancel → uncancel → cancel, a second billing
+ * issue, a second refund) has a higher count, so it is a new event. Sales use saleEventKey (null here); EXPIRATION is
+ * decided by marking the chain ended (expired_event_at); a SUBSCRIPTION_EXTENDED is one per new end of the same period.
+ */
+export function lifecycleKey(scope: string, d: DerivedEvent, f: Flips, p: { storeTransactionId: string; expiresDate: Date | null }): string | null {
+  switch (d.type) {
+    case "CANCELLATION": return d.isRefund ? `REFUND:${scope}:${f.refundFlips}` : `CANCELLATION:${scope}:${f.unsubscribeFlips}`;
+    case "UNCANCELLATION": return `UNCANCELLATION:${scope}:${f.unsubscribeFlips}`;
+    case "REFUND_REVERSED": return `REFUND_REVERSED:${scope}:${f.refundFlips}`;
+    case "BILLING_ISSUE": return `BILLING_ISSUE:${scope}:${f.billingFlips}`;
+    case "SUBSCRIPTION_PAUSED": return `SUBSCRIPTION_PAUSED:${scope}:${f.pauseFlips}`;
+    case "PRODUCT_CHANGE": return `PRODUCT_CHANGE:${scope}:${f.productFlips}`;
+    case "PRICE_INCREASE_CONSENT_REQUIRED": case "PRICE_INCREASE_CONSENT_APPROVED": return `${d.type}:${scope}:${f.priceIncreaseFlips}`;
+    case "SUBSCRIPTION_EXTENDED": return `SUBSCRIPTION_EXTENDED:${scope}:${p.storeTransactionId}:${p.expiresDate?.getTime() ?? "none"}`;
+    default: return null;
+  }
 }
 
 /** The tax the store reported inside the price (core tax.ts); without one the columns stay null and readers estimate it. */
@@ -473,7 +582,7 @@ async function applyReplacement(db: DB, ctx: ApplyContext, next: VerifiedSubscri
     projectId: ctx.projectId, appId: old.appId ?? ctx.appId, customer: oldOwner, appUserId: aliases.find((a) => !isAnonymous(a.a))?.a ?? oldOwner.originalAppUserId,
     // Google's immediate replacement: `product_id` is the old product and there is no `new_product_id` (RevenueCat sends it only for
     // the App Store, deferred Google Play changes and its own billing).
-    derived: { type: "PRODUCT_CHANGE" }, now: ctx.now,
+    derived: { type: "PRODUCT_CHANGE" }, now: ctx.now, dedupKey: `PRODUCT_CHANGE:${webhookStore(d.store)}:${old.storeKey}:replaced:${old.storeTransactionId ?? ""}`,
     subject: {
       store: d.store, productId: d.productIdentifier, productPlanId: d.productPlanIdentifier, periodType: d.periodType,
       purchasedAt: d.purchaseDate, expiresAt: expiresDate, transactionId: d.storeTransactionId ?? null, originalTransactionId: oldOriginal,

@@ -525,7 +525,7 @@ describe("a refund that carries no amount", () => {
     });
   }
 
-  it("two requests record one $0 refund at once: one refund row, and every CANCELLATION says -9.99", async () => {
+  it("two requests record one $0 refund at once: one refund row, and one CANCELLATION that says -9.99", async () => {
     const user = "ref_race";
     const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
     await applyPurchases(h.db, customer, [sub({})], ctx(user));
@@ -537,7 +537,7 @@ describe("a refund that carries no amount", () => {
     const txns = await h.db.select().from(schema.transactions).where(eq(schema.transactions.projectId, "proj1"));
     expect(txns.map((t) => [t.kind, t.revenueUsd]).sort()).toEqual([["purchase", 9.99], ["refund", -9.99]]);
     const cancels = await h.db.select().from(schema.events).where(and(eq(schema.events.projectId, "proj1"), eq(schema.events.type, "CANCELLATION")));
-    expect(cancels.map((c) => (c.payload as { event: { price: number } }).event.price)).toEqual(cancels.map(() => -9.99));
+    expect(cancels.map((c) => (c.payload as { event: { price: number } }).event.price)).toEqual([-9.99]);
     expect(await revenueOf(user, customer.id)).toBe(0);
   });
 
@@ -564,5 +564,360 @@ describe("a refund that carries no amount", () => {
     await applyPurchases(h.db, customer, [trial(new Date(NOW))], ctx(user));
     const txns = await h.db.select().from(schema.transactions).where(eq(schema.transactions.projectId, "proj1"));
     expect(txns.map((t) => [t.kind, t.revenueUsd]).sort()).toEqual([["refund", 0], ["trial", 0]]);
+  });
+});
+
+// Edge cases left after #203. Every lifecycle event of one real-world change goes out once, decided by the insert of its
+// event (events.dedup_key from the state's flip count), never by a read.
+describe("a lifecycle change applied by several requests that all read the state before it", () => {
+  const SUB = "1000_life";
+  type State = Partial<{ unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null; refundedAt: Date | null; autoResumeDate: Date | null; autoRenewProductId: string | null; priceIncreaseStatus: "pending" | "accepted" | null; expiresDate: Date | null; storeTransactionId: string; purchaseDate: Date; cancelReason: "BILLING_ERROR" | null }>;
+  const sub = (o: State = {}) => ({
+    kind: "subscription", store: "app_store", storeKey: SUB, productIdentifier: "pro_monthly", isSandbox: true,
+    purchaseDate: new Date(NOW - DAY), originalPurchaseDate: new Date(NOW - DAY), expiresDate: new Date(NOW + 29 * DAY),
+    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "1000_life_tx", originalTransactionId: SUB,
+    unsubscribeDetectedAt: null, billingIssuesDetectedAt: null, refundedAt: null, autoResumeDate: null, autoRenewProductId: "pro_monthly",
+    priceIncreaseStatus: null, price: { amount: 9.99, currency: "USD" }, ...o,
+  }) as unknown as VerifiedPurchase;
+  const ctx = (user: string, fromDevice = false) => ({ projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice });
+
+  beforeEach(async () => {
+    await h.db.insert(schema.webhooks).values([
+      { id: "wh_a", projectId: "proj1", name: "Backend", url: "https://hooks.example.com/a", signingSecret: "whsec_a" },
+      { id: "wh_b", projectId: "proj1", name: "Analytics", url: "https://hooks.example.com/b", signingSecret: "whsec_b" },
+    ]);
+  });
+
+  /** Applies `next` with `n` requests that all read the stored state first (each paused at its write until all have read). */
+  async function race(customer: Awaited<ReturnType<typeof getOrCreateCustomer>>["customer"], user: string, next: VerifiedPurchase, n = 3) {
+    const runs = Array.from({ length: n }, () => pausedAt(h.db, "update", schema.subscriptions));
+    const all = runs.map((r, i) => applyPurchases(r.db, customer, [next], ctx(user, i === 0)));
+    await Promise.all(runs.map((r) => r.reached));
+    for (const r of runs) r.release();
+    const results = await Promise.allSettled(all);
+    expect(results.filter((r) => r.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason))).toEqual([]);
+  }
+  const eventsOf = async () => (await h.db.select().from(schema.events).where(eq(schema.events.projectId, "proj1")))
+    .sort((a, b) => a.eventTimestampMs - b.eventTimestampMs || a.createdAt.getTime() - b.createdAt.getTime());
+  const label = (e: typeof schema.events.$inferSelect) => {
+    const ev = (e.payload as { event: { cancel_reason?: string } }).event;
+    return e.type === "CANCELLATION" && ev.cancel_reason === "CUSTOMER_SUPPORT" ? "REFUND" : e.type;
+  };
+  async function expectOneDeliveryPerWebhookPerEvent() {
+    const evs = await eventsOf();
+    const deliveries = await h.db.select().from(schema.webhookDeliveries);
+    expect(deliveries).toHaveLength(evs.length * 2);
+    for (const e of evs) expect(deliveries.filter((d) => d.eventId === e.id).map((d) => d.webhookId).sort()).toEqual(["wh_a", "wh_b"]);
+  }
+
+  const cases: { name: string; from?: State; to: State; type: string }[] = [
+    { name: "auto-renew turned off", to: { unsubscribeDetectedAt: new Date(NOW) }, type: "CANCELLATION" },
+    { name: "auto-renew turned back on", from: { unsubscribeDetectedAt: new Date(NOW - DAY) }, to: {}, type: "UNCANCELLATION" },
+    { name: "a billing issue", to: { billingIssuesDetectedAt: new Date(NOW) }, type: "BILLING_ISSUE" },
+    { name: "a refund", to: { refundedAt: new Date(NOW), expiresDate: new Date(NOW) }, type: "REFUND" },
+    { name: "a refund reversed", from: { refundedAt: new Date(NOW - DAY / 2), expiresDate: new Date(NOW - DAY / 2) }, to: {}, type: "REFUND_REVERSED" },
+    { name: "the chain expiring", from: { unsubscribeDetectedAt: new Date(NOW - DAY) }, to: { unsubscribeDetectedAt: new Date(NOW - DAY), expiresDate: new Date(NOW - 60_000) }, type: "EXPIRATION" },
+    { name: "a scheduled downgrade", to: { autoRenewProductId: "pro_annual" }, type: "PRODUCT_CHANGE" },
+    { name: "a pause", to: { autoResumeDate: new Date(NOW + 10 * DAY) }, type: "SUBSCRIPTION_PAUSED" },
+    { name: "a price increase", to: { priceIncreaseStatus: "pending" }, type: "PRICE_INCREASE_CONSENT_REQUIRED" },
+    { name: "an extension", to: { expiresDate: new Date(NOW + 40 * DAY) }, type: "SUBSCRIPTION_EXTENDED" },
+  ];
+  for (const c of cases) {
+    it(`${c.name}, read by three requests at once: one ${c.type}, one delivery per webhook`, async () => {
+      const user = `life_${c.type.toLowerCase()}`;
+      const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+      await applyPurchases(h.db, customer, [sub(c.from)], ctx(user));
+      const before = (await eventsOf()).length;
+      await race(customer, user, sub(c.to));
+      const added = (await eventsOf()).slice(before).map(label);
+      expect(added).toEqual([c.type]);
+      await expectOneDeliveryPerWebhookPerEvent();
+      // The expiry sweep finds the chain already announced.
+      if (c.type === "EXPIRATION") {
+        const { recordDueExpirations } = await import("../src/services/tick.js");
+        expect(await recordDueExpirations(h.db, new Date(NOW + DAY))).toBe(0);
+      }
+    });
+  }
+
+  it("a billing failure (billing issue and auto-renew off together) read by three requests: one BILLING_ISSUE, one CANCELLATION", async () => {
+    const user = "life_billing_cancel";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub()], ctx(user));
+    await race(customer, user, sub({ billingIssuesDetectedAt: new Date(NOW), unsubscribeDetectedAt: new Date(NOW), cancelReason: "BILLING_ERROR" }));
+    expect((await eventsOf()).map(label)).toEqual(["INITIAL_PURCHASE", "BILLING_ISSUE", "CANCELLATION"]);
+    await expectOneDeliveryPerWebhookPerEvent();
+  });
+
+  it("cancel, uncancel and cancel again, each step raced: CANCELLATION, UNCANCELLATION, CANCELLATION", async () => {
+    const user = "life_toggle";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub()], ctx(user));
+    await race(customer, user, sub({ unsubscribeDetectedAt: new Date(NOW) }));
+    await race(customer, user, sub());
+    await race(customer, user, sub({ unsubscribeDetectedAt: new Date(NOW) }));
+    expect((await eventsOf()).map(label)).toEqual(["INITIAL_PURCHASE", "CANCELLATION", "UNCANCELLATION", "CANCELLATION"]);
+    await expectOneDeliveryPerWebhookPerEvent();
+  });
+
+  it("a second billing issue on a later period, each raced: two BILLING_ISSUE events", async () => {
+    const user = "life_billing_twice";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub()], ctx(user));
+    await race(customer, user, sub({ billingIssuesDetectedAt: new Date(NOW) }));
+    const p2 = { storeTransactionId: "1000_life_tx2", purchaseDate: new Date(NOW + 1000), expiresDate: new Date(NOW + 30 * DAY) };
+    await race(customer, user, sub(p2)); // recovered: the next period was paid
+    await race(customer, user, sub({ ...p2, billingIssuesDetectedAt: new Date(NOW + 2000) }));
+    expect((await eventsOf()).map(label)).toEqual(["INITIAL_PURCHASE", "BILLING_ISSUE", "RENEWAL", "BILLING_ISSUE"]);
+    await expectOneDeliveryPerWebhookPerEvent();
+  });
+
+  it("a restore by another user read by two requests at once: one TRANSFER", async () => {
+    const { customer: a } = await getOrCreateCustomer(h.db, "proj1", "life_owner", new Date(NOW - DAY));
+    const { customer: b } = await getOrCreateCustomer(h.db, "proj1", "life_new", new Date(NOW - DAY));
+    await applyPurchases(h.db, a, [sub()], ctx("life_owner"));
+    const runs = Array.from({ length: 2 }, () => pausedAt(h.db, "update", schema.subscriptions));
+    const all = runs.map((r) => applyPurchases(r.db, b, [sub()], ctx("life_new", true)));
+    await Promise.all(runs.map((r) => r.reached));
+    for (const r of runs) r.release();
+    await Promise.all(all);
+    expect((await eventsOf()).map(label).sort()).toEqual(["INITIAL_PURCHASE", "TRANSFER"]); // two customers' events of one instant
+    await expectOneDeliveryPerWebhookPerEvent();
+  });
+});
+
+// #203 follow-up case 2: refund → reversal → refund of one sale records two refunds, and revenue is right after each step.
+describe("a sale refunded, the refund reversed, and refunded again", () => {
+  const ctx = (user: string) => ({ projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice: false });
+  const sub = (refundedAt: Date | null) => ({
+    kind: "subscription", store: "app_store", storeKey: "1000_rr", productIdentifier: "pro_monthly", isSandbox: true,
+    purchaseDate: new Date(NOW - DAY), originalPurchaseDate: new Date(NOW - DAY), expiresDate: new Date(refundedAt ? refundedAt.getTime() : NOW + 29 * DAY),
+    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "1000_rr_tx", originalTransactionId: "1000_rr",
+    unsubscribeDetectedAt: null, refundedAt, price: { amount: 9.99, currency: "USD", tax: 0.5 },
+  }) as unknown as VerifiedPurchase;
+  const once = (refundedAt: Date | null) => ({
+    kind: "non_subscription", store: "play_store", productIdentifier: "coins", storeTransactionId: "GPA.rr", isSandbox: true,
+    isConsumable: true, purchaseDate: new Date(NOW - DAY), refundedAt, price: { amount: 4.99, currency: "USD" },
+  }) as unknown as VerifiedPurchase;
+
+  beforeEach(async () => {
+    await h.db.insert(schema.webhooks).values({ id: "wh_rr", projectId: "proj1", name: "Backend", url: "https://hooks.example.com/rr", signingSecret: "whsec_rr" });
+  });
+  async function revenueOf(user: string, customerId: string) {
+    const { customerSummary } = await import("../src/services/customer-summary.js");
+    const [cust] = await h.db.select().from(schema.customers).where(eq(schema.customers.id, customerId));
+    return (await customerSummary(h.db, cust!, user, new Date(NOW))).sandbox_revenue_in_usd;
+  }
+  async function chartRevenue() {
+    const res = await h.fetch("/v2/projects/proj1/charts/revenue?resolution=day&start_date=2026-08-31&end_date=2026-09-01&aggregate=total&environment=sandbox", { key: h.ids.secretKey });
+    expect(res.status).toBe(200);
+    return (await res.json() as { summary: { total: { Revenue: number } } }).summary.total.Revenue;
+  }
+  const ledger = async () => (await h.db.select().from(schema.transactions).where(eq(schema.transactions.projectId, "proj1")))
+    .sort((a, b) => a.occurrence - b.occurrence || a.kind.localeCompare(b.kind)).map((t) => [t.kind, t.occurrence, t.revenueUsd]);
+
+  for (const kind of ["subscription", "one-time purchase"] as const) {
+    it(`a ${kind}: each refund is recorded once, with revenue right after every step`, async () => {
+      const user = `rr_${kind === "subscription" ? "sub" : "once"}`;
+      const p = kind === "subscription" ? sub : once;
+      const price = kind === "subscription" ? 9.99 : 4.99;
+      const sale = kind === "subscription" ? "purchase" : "one_time";
+      const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+      await applyPurchases(h.db, customer, [p(null)], ctx(user));
+      expect([await revenueOf(user, customer.id), await chartRevenue()]).toEqual([price, expect.closeTo(price, 2)]);
+      // Each step applied twice, as a store retry would.
+      for (let i = 0; i < 2; i++) await applyPurchases(h.db, customer, [p(new Date(NOW - 3600_000))], ctx(user));
+      expect(await revenueOf(user, customer.id)).toBe(0);
+      expect(await chartRevenue()).toBeCloseTo(0, 2);
+      for (let i = 0; i < 2; i++) await applyPurchases(h.db, customer, [p(null)], ctx(user));
+      expect(await revenueOf(user, customer.id)).toBe(price);
+      expect(await chartRevenue()).toBeCloseTo(price, 2);
+      for (let i = 0; i < 2; i++) await applyPurchases(h.db, customer, [p(new Date(NOW - 60_000))], ctx(user));
+      expect(await revenueOf(user, customer.id)).toBe(0);
+      expect(await chartRevenue()).toBeCloseTo(0, 2);
+      expect(await ledger()).toEqual([[sale, 0, price], ["refund", 1, -price], ["refund_reversal", 2, price], ["refund", 3, -price]]);
+      const evs = (await h.db.select().from(schema.events).where(eq(schema.events.projectId, "proj1"))).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      expect(evs.map((e) => [e.type, (e.payload as { event: { price: number } }).event.price])).toEqual([
+        [kind === "subscription" ? "INITIAL_PURCHASE" : "NON_RENEWING_PURCHASE", price], ["CANCELLATION", -price], ["REFUND_REVERSED", price], ["CANCELLATION", -price],
+      ]);
+      expect(await h.db.select().from(schema.webhookDeliveries)).toHaveLength(4);
+    });
+  }
+
+  it("a sale refunded and reversed before migration 0051 (flip count 0, rows at occurrence 0): a new refund is recorded", async () => {
+    const user = "rr_legacy";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub(null)], ctx(user));
+    await applyPurchases(h.db, customer, [sub(new Date(NOW - 3600_000))], ctx(user));
+    await applyPurchases(h.db, customer, [sub(null)], ctx(user));
+    // What production holds for such a chain: no flip count, every row at occurrence 0.
+    await h.db.update(schema.subscriptions).set({ refundFlips: 0 }).where(eq(schema.subscriptions.projectId, "proj1"));
+    await h.db.update(schema.transactions).set({ occurrence: 0 }).where(eq(schema.transactions.projectId, "proj1"));
+    await applyPurchases(h.db, customer, [sub(new Date(NOW - 60_000))], ctx(user));
+    expect(await ledger()).toEqual([["purchase", 0, 9.99], ["refund", 0, -9.99], ["refund_reversal", 0, 9.99], ["refund", 1, -9.99]]);
+    expect(await revenueOf(user, customer.id)).toBe(0);
+  });
+
+  it("a past-period refund notification after the period was refunded and reversed while current records the second refund once", async () => {
+    const user = "rr_past";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub(null)], ctx(user));
+    await applyPurchases(h.db, customer, [sub(new Date(NOW - 3600_000))], ctx(user));
+    await applyPurchases(h.db, customer, [sub(null)], ctx(user));
+    const renewal = { ...(sub(null) as object), storeTransactionId: "1000_rr_tx2", purchaseDate: new Date(NOW), expiresDate: new Date(NOW + 30 * DAY), price: { amount: 12.99, currency: "USD" } } as unknown as VerifiedPurchase;
+    await applyPurchases(h.db, customer, [renewal], ctx(user));
+    const { recordPastRefund } = await import("../src/services/purchases.js");
+    const o = { projectId: "proj1", store: "app_store", storeTransactionId: "1000_rr_tx", at: new Date(NOW), now: new Date(NOW) };
+    expect(await Promise.all([recordPastRefund(h.db, o), recordPastRefund(h.db, o)])).toContain(true);
+    expect(await recordPastRefund(h.db, o)).toBe(false);
+    // The current period is never refunded this way (its own state records that).
+    expect(await recordPastRefund(h.db, { ...o, storeTransactionId: "1000_rr_tx2" })).toBe(false);
+    const rows = (await ledger()).filter((r) => r[0] === "refund");
+    expect(rows).toEqual([["refund", 1, -9.99], ["refund", 2, -9.99]]);
+    expect(await revenueOf(user, customer.id)).toBe(12.99);
+  });
+});
+
+// #203 follow-up case 3: a request whose store version is older than the stored one never replaces the stored period,
+// even with the same period start; Stripe's real update of the period's transaction (a newer invoice) still applies.
+describe("a stale request for the same period start", () => {
+  const SUB = "sub_ver";
+  const period = (tx: string, version: number | null, o: { unsub?: boolean; amount?: number } = {}) => ({
+    kind: "subscription", store: "stripe", storeKey: SUB, productIdentifier: "pro_monthly", isSandbox: true,
+    purchaseDate: new Date(NOW), originalPurchaseDate: new Date(NOW), expiresDate: new Date(NOW + 30 * DAY),
+    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: tx, originalTransactionId: SUB,
+    unsubscribeDetectedAt: o.unsub ? new Date(NOW) : null, price: { amount: o.amount ?? 9.99, currency: "USD" },
+    storeVersion: version === null ? null : new Date(version),
+  }) as unknown as VerifiedPurchase;
+  const ctx = (user: string) => ({ projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice: false });
+  const stored = async () => (await h.db.select().from(schema.subscriptions).where(and(eq(schema.subscriptions.projectId, "proj1"), eq(schema.subscriptions.storeKey, SUB))))[0]!;
+
+  it("a newer invoice for the period applies; a stale read of the older invoice afterwards changes nothing", async () => {
+    const user = "ver_tx";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period("in_a", NOW)], ctx(user));
+    await applyPurchases(h.db, customer, [period("in_b", NOW + 60_000)], ctx(user)); // Stripe replaced the period's invoice
+    expect([(await stored()).storeTransactionId, (await stored()).storeVersion?.getTime()]).toEqual(["in_b", NOW + 60_000]);
+    await applyPurchases(h.db, customer, [period("in_a", NOW)], ctx(user)); // a request built from the older read
+    expect([(await stored()).storeTransactionId, (await stored()).storeVersion?.getTime()]).toEqual(["in_b", NOW + 60_000]);
+    // Without a version, a different transaction for the stored period start is not trusted either.
+    await applyPurchases(h.db, customer, [period("in_a", null)], ctx(user));
+    expect((await stored()).storeTransactionId).toBe("in_b");
+    const types = (await h.db.select().from(schema.events).where(eq(schema.events.projectId, "proj1"))).map((e) => e.type);
+    expect(types).toEqual(["INITIAL_PURCHASE"]);
+  });
+
+  it("a stale read of the same transaction never takes back a newer change (no UNCANCELLATION), a same-version re-read applies", async () => {
+    const user = "ver_same";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period("in_s", NOW)], ctx(user));
+    await applyPurchases(h.db, customer, [period("in_s", NOW + 1000, { unsub: true })], ctx(user));
+    await applyPurchases(h.db, customer, [period("in_s", NOW)], ctx(user)); // the older snapshot, still auto-renewing
+    expect((await stored()).unsubscribeDetectedAt).not.toBeNull();
+    await applyPurchases(h.db, customer, [period("in_s", NOW + 1000, { unsub: true })], ctx(user));
+    await applyPurchases(h.db, customer, [period("in_s", NOW + 2000)], ctx(user)); // a real uncancel, newer
+    const types = (await h.db.select().from(schema.events).where(eq(schema.events.projectId, "proj1"))).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).map((e) => e.type);
+    expect(types).toEqual(["INITIAL_PURCHASE", "CANCELLATION", "UNCANCELLATION"]);
+  });
+
+  it("the stale request waits at its write while the newer invoice is stored: it changes nothing", async () => {
+    const user = "ver_race";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period("in_a", NOW)], ctx(user));
+    const late = pausedAt(h.db, "update", schema.subscriptions);
+    const first = applyPurchases(late.db, customer, [period("in_a", NOW, { amount: 9.99 })], ctx(user));
+    await late.reached;
+    await applyPurchases(h.db, customer, [period("in_b", NOW + 60_000, { amount: 12.99 })], ctx(user));
+    late.release();
+    await first;
+    expect([(await stored()).storeTransactionId, (await stored()).priceAmount]).toEqual(["in_b", 12.99]);
+  });
+
+  it("Stripe: the version is the paying invoice's created time; a proration or unpaid renewal keeps the stored period's", async () => {
+    const { mapSubscription } = await import("../src/stores/stripe/map.js");
+    const catalog = { productType: () => "subscription", productDuration: () => "P1M" } as never;
+    const base = { id: SUB, status: "active", livemode: false, customer: "cus_1", start_date: NOW / 1000, current_period_start: NOW / 1000, current_period_end: (NOW + 30 * DAY) / 1000,
+      items: { data: [{ price: { id: "price_m", currency: "usd", unit_amount: 999, recurring: { interval: "month" } }, quantity: 1, current_period_start: NOW / 1000, current_period_end: (NOW + 30 * DAY) / 1000 }] } };
+    const paid = mapSubscription({ ...base, latest_invoice: { id: "in_p", created: NOW / 1000 + 5, status: "paid", paid: true, amount_paid: 999, currency: "usd", billing_reason: "subscription_cycle" } } as never, { catalog, now: new Date(NOW), registerOn: "invoice_paid" as never });
+    expect([paid.storeTransactionId, paid.storeVersion?.getTime()]).toEqual(["in_p", NOW + 5000]);
+    const stored = { storeTransactionId: "in_p", purchaseDate: new Date(NOW), price: { amount: 9.99, currency: "USD" }, storeVersion: new Date(NOW + 5000) };
+    const proration = mapSubscription({ ...base, latest_invoice: { id: "in_pr", created: NOW / 1000 + 900, status: "paid", paid: true, amount_paid: 120, currency: "usd", billing_reason: "subscription_update" } } as never, { catalog, now: new Date(NOW), registerOn: "invoice_paid" as never, stored });
+    expect([proration.storeTransactionId, proration.storeVersion?.getTime()]).toEqual(["in_p", NOW + 5000]);
+  });
+});
+
+// #203 follow-up case 4: RevenueCat never corrects a sent event's price, so a sale recorded at a placeholder of 0 holds
+// its webhooks until the paid amount settles it (or a short window passes).
+describe("a sale event recorded at a placeholder price of 0", () => {
+  const SUB = "sub_hold";
+  const period = (amount: number) => ({
+    kind: "subscription", store: "stripe", storeKey: SUB, productIdentifier: "pro_monthly", isSandbox: true,
+    purchaseDate: new Date(NOW), originalPurchaseDate: new Date(NOW), expiresDate: new Date(NOW + 30 * DAY),
+    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "in_hold", originalTransactionId: SUB,
+    unsubscribeDetectedAt: null, price: { amount, currency: "USD" },
+  }) as unknown as VerifiedPurchase;
+  const ctx = (user: string, now = NOW) => ({ projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(now), fromDevice: false });
+  let sent: { price: number; type: string }[];
+  const fetchImpl = (async (_u: string, init: { body: string }) => { const e = JSON.parse(init.body).event; sent.push({ price: e.price, type: e.type }); return new Response("ok"); }) as unknown as typeof fetch;
+
+  beforeEach(async () => {
+    sent = [];
+    await h.db.insert(schema.webhooks).values({ id: "wh_hold", projectId: "proj1", name: "Backend", url: "https://hooks.example.com/hold", signingSecret: "whsec_hold" });
+  });
+
+  it("waits while the price is 0, and goes out with the paid amount as soon as it is settled", async () => {
+    const user = "hold_paid";
+    const { deliverDue } = await import("../src/services/webhooks.js");
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period(0)], ctx(user));
+    const [d] = await h.db.select().from(schema.webhookDeliveries);
+    expect(d!.nextAttemptAt.getTime()).toBe(NOW + 120_000);
+    await deliverDue(h.db, fetchImpl, new Date(NOW + 30_000));
+    expect(sent).toEqual([]);
+    await applyPurchases(h.db, customer, [period(9.99)], ctx(user, NOW + 40_000)); // invoice.paid, 40 s later
+    await deliverDue(h.db, fetchImpl, new Date(NOW + 40_000));
+    expect(sent).toEqual([{ type: "INITIAL_PURCHASE", price: 9.99 }]);
+    await deliverDue(h.db, fetchImpl, new Date(NOW + 10 * 60_000));
+    expect(sent).toHaveLength(1);
+  });
+
+  it("goes out after the window with what is stored when no paid amount arrives (a sale that really cost 0)", async () => {
+    const user = "hold_zero";
+    const { deliverDue } = await import("../src/services/webhooks.js");
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period(0)], ctx(user));
+    await deliverDue(h.db, fetchImpl, new Date(NOW + 119_000));
+    expect(sent).toEqual([]);
+    await deliverDue(h.db, fetchImpl, new Date(NOW + 120_000));
+    expect(sent).toEqual([{ type: "INITIAL_PURCHASE", price: 0 }]);
+  });
+
+  it("a paid sale and a trial go out at once", async () => {
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", "hold_now", new Date(NOW));
+    await applyPurchases(h.db, customer, [period(9.99)], ctx("hold_now"));
+    const trial = { ...(period(0) as object), storeKey: "sub_trial", storeTransactionId: "in_trial", periodType: "trial" } as unknown as VerifiedPurchase;
+    await applyPurchases(h.db, customer, [trial], ctx("hold_now"));
+    const ds = await h.db.select().from(schema.webhookDeliveries);
+    expect(ds.map((d) => d.nextAttemptAt.getTime())).toEqual([NOW, NOW]);
+  });
+});
+
+// #203 follow-up case 5: a live sale event written without a dedup key (a server from before migration 0050 during a
+// deploy) gets it from the database, so a second copy is refused; history restored with old timestamps keeps its nulls.
+describe("sale events written without a dedup key", () => {
+  it("the database fills the key on a live insert and refuses a second copy; an old-dated row keeps null", async () => {
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", "trigger_user", new Date(NOW));
+    const live = new Date();
+    const row = (id: string, createdAt: Date) => ({
+      id, projectId: "proj1", customerId: customer.id, type: "RENEWAL", environment: "sandbox", appId: "app_ios",
+      payload: { api_version: "1.0", event: { type: "RENEWAL", store: "APP_STORE", transaction_id: "tx_old_server" } }, eventTimestampMs: createdAt.getTime(), createdAt,
+    });
+    await h.db.insert(schema.events).values(row("EVT_OLD_1", live));
+    const [e] = await h.db.select().from(schema.events).where(eq(schema.events.id, "EVT_OLD_1"));
+    expect(e!.dedupKey).toBe("RENEWAL:APP_STORE:tx_old_server");
+    await expect(h.db.insert(schema.events).values(row("EVT_OLD_2", live))).rejects.toThrow();
+    await h.db.insert(schema.events).values(row("EVT_RESTORED", new Date(NOW - 30 * DAY)));
+    const [r] = await h.db.select().from(schema.events).where(eq(schema.events.id, "EVT_RESTORED"));
+    expect(r!.dedupKey).toBeNull();
   });
 });

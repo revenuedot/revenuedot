@@ -384,6 +384,24 @@ export const subscriptions = pgTable("subscriptions", {
   eligibleWinBackOfferIds: jsonb("eligible_win_back_offer_ids").$type<string[]>(),
   /** When `eligibleWinBackOfferIds` was last read from Apple. */
   winBackOffersAt: ts("win_back_offers_at"),
+  /**
+   * The store's own time for the state stored here (Stripe: the paying invoice's `created`; App Store: the signed
+   * transaction's `signedDate`), null when the store gives none. A request whose version is older never replaces the
+   * period it read (services/purchases.ts applySubscription).
+   */
+  storeVersion: ts("store_version"),
+  /**
+   * How many times each event-producing state flipped (auto-renew on/off, billing issue, refund, pause, product or
+   * scheduled product, price-increase consent, owner). Bumped by the same UPDATE that writes the state, so two requests
+   * applying one change get the same number: it is the last part of that change's event `dedup_key`.
+   */
+  unsubscribeFlips: integer("unsubscribe_flips").notNull().default(0),
+  billingFlips: integer("billing_flips").notNull().default(0),
+  refundFlips: integer("refund_flips").notNull().default(0),
+  pauseFlips: integer("pause_flips").notNull().default(0),
+  productFlips: integer("product_flips").notNull().default(0),
+  priceIncreaseFlips: integer("price_increase_flips").notNull().default(0),
+  ownerFlips: integer("owner_flips").notNull().default(0),
   updatedAt: ts("updated_at").notNull().defaultNow(),
 }, (t) => [uniqueIndex("subscriptions_store_key").on(t.projectId, t.store, t.storeKey), index("subscriptions_customer").on(t.customerId), index("subscriptions_project_updated").on(t.projectId, t.updatedAt, t.id)]);
 
@@ -405,6 +423,9 @@ export const nonSubscriptions = pgTable("non_subscriptions", {
   countryCode: text("country_code"),
   /** Offering identifier the SDK sent with the purchase (presented_offering_identifier). */
   presentedOfferingId: text("presented_offering_id"),
+  /** As on subscriptions: refund and owner flips, the last part of a refund, reversal or transfer event's `dedup_key`. */
+  refundFlips: integer("refund_flips").notNull().default(0),
+  ownerFlips: integer("owner_flips").notNull().default(0),
 }, (t) => [uniqueIndex("non_subs_store_tx").on(t.projectId, t.store, t.storeTransactionId), index("non_subs_customer").on(t.customerId)]);
 
 /** Every billing event (purchase, renewal, refund) for revenue charts and the transaction feed. */
@@ -435,9 +456,14 @@ export const transactions = pgTable("transactions", {
   offerId: text("offer_id"),
   /** "import" for rows written by a RevenueCat import (history, not a live sale); null for everything RevenueDot saw happen. */
   source: text("source"),
+  /**
+   * Which refund or reversal of the sale this row is: a refund taken back and refunded again is a second refund row.
+   * The purchase's `refund_flips` after the change (0 for sales and for rows from before migration 0051).
+   */
+  occurrence: integer("occurrence").notNull().default(0),
   /** When RevenueDot recorded the row (incremental data exports read this; rows from before migration 0013 carry its run time). */
   createdAt: created(),
-}, (t) => [uniqueIndex("transactions_store_tx").on(t.projectId, t.store, t.storeTransactionId, t.kind), index("transactions_time").on(t.projectId, t.purchasedAt), index("transactions_project_created").on(t.projectId, t.createdAt, t.id), index("transactions_customer").on(t.customerId, t.purchasedAt),
+}, (t) => [uniqueIndex("transactions_store_tx_occurrence").on(t.projectId, t.store, t.storeTransactionId, t.kind, t.occurrence), index("transactions_time").on(t.projectId, t.purchasedAt), index("transactions_project_created").on(t.projectId, t.createdAt, t.id), index("transactions_customer").on(t.customerId, t.purchasedAt),
   // Onboarding emails (services/journeys.ts) find a project's first and last live sale and first test purchase from these
   // without reading imported history: each lookup stops at its first row.
   index("transactions_live_sales").on(t.projectId, t.createdAt).where(sql`${t.source} IS NULL AND NOT ${t.isSandbox} AND ${t.revenueUsd} > 0 AND ${t.kind} IN ('purchase', 'renewal', 'one_time')`),
@@ -455,8 +481,10 @@ export const events = pgTable("events", {
   eventTimestampMs: bigint("event_timestamp_ms", { mode: "number" }).notNull(),
   createdAt: created(),
   /**
-   * One sale, one event: `<type>:<webhook store>:<transaction id>` on INITIAL_PURCHASE, RENEWAL and NON_RENEWING_PURCHASE
-   * (services/events.ts saleEventKey). Two requests recording the same period insert one row; the other insert does nothing.
+   * One real-world change, one event. Sales: `<type>:<webhook store>:<transaction id>` (services/events.ts saleEventKey;
+   * a database trigger fills it on live inserts that leave it out, migration 0051). Other lifecycle events: the type, the
+   * chain and the flip count of the state that changed (services/purchases.ts lifecycleKey). Two requests recording the
+   * same change insert one row; the other insert does nothing and queues no webhooks.
    */
   dedupKey: text("dedup_key"),
 }, (t) => [index("events_project_time").on(t.projectId, t.eventTimestampMs), index("events_customer_time").on(t.customerId, t.eventTimestampMs, t.id), index("events_project_created").on(t.projectId, t.createdAt, t.id),

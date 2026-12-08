@@ -57,6 +57,12 @@ export interface AppleRenewalInfo {
 
 export const AUTO_RENEWABLE = "Auto-Renewable Subscription";
 
+/** The latest of Apple's `signedDate`s (ms), or undefined when none is given. */
+function signedAt(...ms: (number | undefined)[]): Date | undefined {
+  const ok = ms.filter((m): m is number => typeof m === "number" && Number.isFinite(m) && m > 0);
+  return ok.length ? new Date(Math.max(...ok)) : undefined;
+}
+
 /**
  * Period type in RevenueCat's vocabulary. Free offers are TRIAL; paid introductory offers and paid offer codes are INTRO;
  * paid promotional and win-back offers report NORMAL (RevenueCat keeps PROMOTIONAL for its own granted entitlements).
@@ -137,6 +143,8 @@ export function fromTransaction(tx: AppleTransaction, o: MapOptions): VerifiedPu
     cancelReason: o.cancelReason ?? (r ? (r.expirationIntent === 3 ? "PRICE_INCREASE" : null) : undefined),
     ...offerOf(tx),
     eligibleWinBackOfferIds: r ? (Array.isArray(r.eligibleWinBackOfferIds) ? r.eligibleWinBackOfferIds.filter((x) => typeof x === "string") : []) : undefined,
+    // When Apple signed this state: a request carrying an older snapshot of the stored period never replaces it.
+    storeVersion: signedAt(tx.signedDate, r?.signedDate),
   };
   return sub;
 }

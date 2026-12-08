@@ -6,7 +6,7 @@
 //   pnpm tsx scripts/e2e/real-stripe/store.ts [scenario ...]
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { Checks, ROOT, cleanupStripe, payCheckout, forward, listenSecret, signUp, sleep, startStack, stripeApi, testKey, until, type Dev, type Stack } from "./lib.ts";
+import { Checks, ROOT, checkoutBrowser, cleanupStripe, payCheckout, forward, listenSecret, signUp, sleep, startStack, stripeApi, testKey, until, type Dev, type Stack } from "./lib.ts";
 
 const c = new Checks("real-stripe-store");
 const key = testKey("REVENUEDOT_TEST_STRIPE_SECRET_KEY");
@@ -433,11 +433,10 @@ const scenarios: Record<string, Scenario> = {
     c.check("and a real promotion code", promos.length === 1 && promos[0].active, promos.length);
 
     const link = await dev.v2("POST", "/purchase_links", { name: "Real sale", offering_id: off.id });
-    const chromium = (createRequire(join(ROOT, "apps/dashboard/package.json"))("playwright") as typeof import("playwright")).chromium;
-    const browser = await chromium.launch();
+    const browser = await checkoutBrowser();
     const buyerEmail = `webbuyer-${stamp}@real-stripe.test`;
     try {
-      const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+      const page = await browser.newPage();
       await page.goto(`${link.url}?app_user_id=web_buyer_${stamp}&email=${encodeURIComponent(buyerEmail)}&code=${CODE}`);
       await page.getByRole("heading", { name: "Go Pro on the web" }).waitFor({ timeout: 15_000 });
       await page.getByRole("radio", { name: /Monthly/ }).click();
@@ -469,7 +468,7 @@ const scenarios: Record<string, Scenario> = {
       const iosApp = await dev.v2("POST", "/apps", { name: "iOS", type: "app_store", app_store: { bundle_id: "com.example.realstripe" } });
       const iosKey = (await dev.v2("GET", `/apps/${iosApp.id}/public_api_keys`)).items[0].key as string;
       const anonEmail = `anon-${stamp}@real-stripe.test`;
-      const p3 = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+      const p3 = await browser.newPage();
       await p3.goto(link.url);
       await p3.getByRole("radio", { name: /Lifetime/ }).click();
       await p3.getByRole("button", { name: "Continue to payment" }).click();

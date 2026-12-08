@@ -39,7 +39,7 @@ export async function syncSubscription(ctx: SyncCtx, subId: string, opts: { meta
   const catalog = await productInfo(db, app.id);
   let p;
   try {
-    p = mapSubscription(sub, { catalog, now, registerOn: registerOnOf(app), stored: row ? { storeTransactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, price: rowPrice(row) } : null });
+    p = mapSubscription(sub, { catalog, now, registerOn: registerOnOf(app), stored: row ? { storeTransactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, price: rowPrice(row), storeVersion: row.storeVersion } : null });
   } catch (e) {
     if (e instanceof StripeNotYetPaid) return { status: "ignored", sandbox: !sub.livemode };
     throw e;

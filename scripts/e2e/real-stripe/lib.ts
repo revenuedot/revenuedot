@@ -128,22 +128,48 @@ export function forward(key: string, url: string): { stop: () => void; ready: Pr
  * `payment-*Input` ids; the older page had `#cardNumber` and friends on the page itself. Both are handled: the form is
  * whichever frame holds the card number or the payment-method list.
  */
-export async function payCheckout(url: string, o: { email: string; card?: string; expectUrl?: RegExp }): Promise<{ finalUrl: string; error?: string; screenshot?: string }> {
+/**
+ * A headless browser Stripe's hosted Checkout draws its payment form in. Playwright's default headless binary
+ * (chromium-headless-shell, the old headless mode) announces itself as "HeadlessChrome" and Checkout's Elements iframe
+ * never rendered there (3 failed runs, 2026-12). The full Chromium in the new headless mode (`channel: "chromium"`), a
+ * desktop Chrome user agent, a desktop viewport, English locale and no automation flag give it the browser it expects.
+ * Still headless: no window opens.
+ */
+export async function checkoutBrowser() {
   const chromium = (createRequire(join(ROOT, "apps/dashboard/package.json"))("playwright") as typeof import("playwright")).chromium;
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: "chromium", headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const major = browser.version().split(".")[0];
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 1000 }, locale: "en-US", timezoneId: "America/Los_Angeles", colorScheme: "light",
+    userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+  });
+  return { browser, context, newPage: () => context.newPage(), close: () => browser.close() };
+}
+
+export async function payCheckout(url: string, o: { email: string; card?: string; expectUrl?: RegExp }): Promise<{ finalUrl: string; error?: string; screenshot?: string }> {
+  const b = await checkoutBrowser();
   const CARD = "#payment-numberInput, #cardNumber", EMAIL = "#linkAuthentication-emailInput, #email";
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
-    await page.goto(url, { waitUntil: "domcontentloaded" });
+    const page = await b.newPage();
+    await page.goto(url, { waitUntil: "load" });
+    // The frame with the card number wins; else the one with the payment-method list or the Pay button.
+    const scan = async () => {
+      for (const sel of [CARD, "#payment-method-label-card, [data-testid=payment-form-submit-button]", EMAIL]) {
+        for (const f of page.frames()) if (await f.locator(sel).count().catch(() => 0)) return f;
+      }
+      return null;
+    };
     const findForm = async () => {
+      // Checkout loads its Elements iframe after the page: wait up to 45 s, reloading once at 20 s if nothing came.
       for (let i = 0; i < 90; i++) {
-        // The frame with the card number wins; else the one with the payment-method list or the Pay button.
-        for (const sel of [CARD, "#payment-method-label-card, [data-testid=payment-form-submit-button]", EMAIL]) {
-          for (const f of page.frames()) if (await f.locator(sel).count().catch(() => 0)) return f;
-        }
+        const f = await scan();
+        if (f) return f;
+        if (i === 40) await page.reload({ waitUntil: "load" }).catch(() => null);
         await page.waitForTimeout(500);
       }
-      throw new Error(`Checkout's payment form did not appear: ${(await page.locator("body").innerText().catch(() => "")).slice(0, 300)}`);
+      const shot = join(ROOT, "scripts/e2e/real-stripe/build", `checkout-noform-${Date.now()}.png`);
+      await page.screenshot({ path: shot, fullPage: true }).catch(() => null);
+      throw new Error(`Checkout's payment form did not appear (${shot}): ${(await page.locator("body").innerText().catch(() => "")).slice(0, 300)}`);
     };
     const form = await findForm();
     const email = form.locator(EMAIL).first();
@@ -179,7 +205,7 @@ export async function payCheckout(url: string, o: { email: string; card?: string
       err ??= await f.locator(".p-FieldError, .FieldError, .ConfirmPayment-Error, [role=alert]").filter({ hasText: /\S/ }).first().innerText({ timeout: 2000 }).catch(() => undefined);
     }
     return { finalUrl: page.url(), error: err, screenshot: shot };
-  } finally { await browser.close(); }
+  } finally { await b.close(); }
 }
 
 /** Removes what a run made in the Stripe sandbox (everything created after `since`, in seconds): clocks and customers (their

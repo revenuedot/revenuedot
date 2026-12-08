@@ -57,7 +57,10 @@ const excluded = <Tb extends object>(table: Tb, cols: readonly (keyof Tb & strin
 
 const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "isConsumable", "purchaseDate", "refundedAt", "priceAmount", "priceCurrency", "priceUsd", "countryCode"] as const satisfies readonly (keyof NonSubRow)[];
 /** Columns of a new subscription row the import does not set (database defaults). */
-const SUB_DEFAULTS = { priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null } satisfies Partial<SubRow>;
+const SUB_DEFAULTS = {
+  priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null,
+  storeVersion: null, unsubscribeFlips: 0, billingFlips: 0, refundFlips: 0, pauseFlips: 0, productFlips: 0, priceIncreaseFlips: 0, ownerFlips: 0,
+} satisfies Partial<SubRow>;
 
 const same = (x: unknown, v: unknown) => (v instanceof Date || x instanceof Date ? (x as Date | null)?.getTime?.() === (v as Date | null)?.getTime?.() : x === v);
 export function sameState(a: Record<string, unknown>, b: Record<string, unknown>) {
@@ -504,7 +507,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     refundedAt: existing?.refundedAt && refundedAt ? existing.refundedAt : refundedAt, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
     priceUsd: revenueUsd, countryCode: v.countryCode ?? null,
   };
-  if (!existing || !sameState(existing, values)) ws.putNonSub(existing ? { ...existing, ...values } : { id: newId("", 10), presentedOfferingId: null, ...values });
+  if (!existing || !sameState(existing, values)) ws.putNonSub(existing ? { ...existing, ...values } : { id: newId("", 10), presentedOfferingId: null, refundFlips: 0, ownerFlips: 0, ...values });
   const row = (kind: string, sign: number, at: Date): TxnRow => ({
     id: newId("txn_", 16), projectId, customerId, appId: values.appId, store: p.store, storeTransactionId: p.store_purchase_identifier,
     productIdentifier: p.product_identifier, kind, isSandbox: v.isSandbox, purchasedAt: at, revenueUsd: sign * (revenueUsd ?? 0),

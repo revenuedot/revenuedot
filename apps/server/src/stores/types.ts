@@ -42,6 +42,11 @@ export interface VerifiedSubscription {
   offerId?: string | null;
   /** App Store: win-back offers Apple says the customer may redeem, from the renewal info. `undefined` = not read now (keep). */
   eligibleWinBackOfferIds?: string[] | null;
+  /**
+   * The store's own time for this state (Stripe: the paying invoice's `created`; App Store: the signed transaction's
+   * `signedDate`). A request carrying an older version than the stored one never replaces that period. Undefined: unknown.
+   */
+  storeVersion?: Date | null;
 }
 
 export interface VerifiedOneTime {
@@ -82,7 +87,7 @@ export interface ReceiptInput {
 
 /** What a store adapter may look up about chains already stored (Stripe keeps an unpaid renewal's paid period). */
 export interface VerifyExtra {
-  storedPeriod?: (store: Store, storeKey: string) => Promise<{ storeTransactionId: string | null; purchaseDate: Date; price: Price | null } | null>;
+  storedPeriod?: (store: Store, storeKey: string) => Promise<{ storeTransactionId: string | null; purchaseDate: Date; price: Price | null; storeVersion?: Date | null } | null>;
 }
 
 export interface StoreAdapter {

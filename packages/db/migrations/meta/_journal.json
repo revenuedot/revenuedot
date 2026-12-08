@@ -337,6 +337,13 @@
       "when": 1796697847215,
       "tag": "0050_sale_event_dedup",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796704666511,
+      "tag": "0051_lifecycle_event_dedup",
+      "breakpoints": true
     }
   ]
 }
