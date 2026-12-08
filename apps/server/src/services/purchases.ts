@@ -274,8 +274,10 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       }
       if (refund || kind === "refund_reversal") {
         // Ours, or (when another request recorded it first) the stored one: the event says what the ledger reversed.
-        const settled = inserted[0] ? await settleRefund(db, inserted[0].id, refund ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId)
-          : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occurrenceOf(flips.refundFlips));
+        // Either request settles the row (the other's write then finds it settled and reads it), so the one event says it.
+        const occ = occurrenceOf(flips.refundFlips);
+        const settled = (await settleRefund(db, kind, occ, refund ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId))
+          ?? await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occ);
         if (settled) eventSubject = { ...subject, ...settled };
       }
     }
@@ -381,8 +383,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
     }).onConflictDoNothing().returning({ id: transactions.id });
     let eventSubject: EventSubject = subject;
     if (kind !== "one_time") {
-      const settled = inserted[0] ? await settleRefund(db, inserted[0].id, kind === "refund" ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId)
-        : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occurrenceOf(oneFlips.refundFlips));
+      const occ = occurrenceOf(oneFlips.refundFlips);
+      const settled = (await settleRefund(db, kind, occ, kind === "refund" ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId))
+        ?? await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occ);
       if (settled) eventSubject = { ...subject, ...settled };
     }
     await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now,
@@ -421,12 +424,13 @@ async function settledSale(db: DB, projectId: string, store: string, storeTransa
  * ledger row takes the sale's amount, currency and tax in one write. A sale at 0 (a trial) leaves it at 0. Returns what
  * the refund event announces, or null when the row kept its own amount.
  */
-async function settleRefund(db: DB, rowId: string, sign: 1 | -1, projectId: string, store: string, storeTransactionId: string): Promise<Pick<EventSubject, "price" | "priceUsd"> | null> {
+async function settleRefund(db: DB, kind: string, occurrence: number, sign: 1 | -1, projectId: string, store: string, storeTransactionId: string): Promise<Pick<EventSubject, "price" | "priceUsd"> | null> {
   const sale = alias(transactions, "sale");
   const [row] = await db.update(transactions).set({
     revenueUsd: sign < 0 ? sql`-${sale.revenueUsd}` : sql`${sale.revenueUsd}`, priceAmount: sql`${sale.priceAmount}`, priceCurrency: sql`${sale.priceCurrency}`,
     taxAmount: sql`${sale.taxAmount}`, taxSource: sql`${sale.taxSource}`,
-  }).from(sale).where(and(eq(transactions.id, rowId), eq(transactions.revenueUsd, 0), eq(sale.projectId, projectId), eq(sale.store, store),
+  }).from(sale).where(and(eq(transactions.projectId, projectId), eq(transactions.store, store), eq(transactions.storeTransactionId, storeTransactionId),
+    eq(transactions.kind, kind), eq(transactions.occurrence, occurrence), eq(transactions.revenueUsd, 0), eq(sale.projectId, projectId), eq(sale.store, store),
     eq(sale.storeTransactionId, storeTransactionId), inArray(sale.kind, ["purchase", "renewal", "one_time"]), sql`${sale.revenueUsd} > 0`))
     .returning({ amount: transactions.priceAmount, currency: transactions.priceCurrency, usd: transactions.revenueUsd });
   if (!row?.amount || !row.currency) return null;
