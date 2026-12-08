@@ -309,6 +309,29 @@ describe("a placeholder price of 0 and the paid amount for one period, at once",
     expect(t.revenueUsd * (1 - taxShare({ store: t.store, country: t.countryCode, taxAmount: t.taxAmount, priceAmount: t.priceAmount }))).toBeCloseTo(9.16, 2);
   });
 
+  it("a later read of the same period that states no tax keeps Stripe's tax for the sale the placeholder records afterwards", async () => {
+    const user = "zero_i";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    const open = pausedAt(h.db, "insert", schema.transactions);
+    const first = applyPurchases(open.db, customer, [period(0)], ctx(user));
+    await open.reached;
+    await applyPurchases(h.db, customer, [period(9.99, { tax: 0.83 })], ctx(user, true));
+    await applyPurchases(h.db, customer, [period(9.99)], ctx(user)); // e.g. customer.subscription.updated, price from the stored row
+    open.release();
+    await first;
+    const txns = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.projectId, "proj1"), eq(schema.transactions.storeTransactionId, "in_zero")));
+    expect(txns.map((t) => [t.revenueUsd, t.taxAmount, t.taxSource])).toEqual([[9.99, 0.83, "store"]]);
+  });
+
+  it("the paid amount corrects a $0 sale whose placeholder reported a tax of 0: no tax of 0 stays on it", async () => {
+    const user = "zero_j";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [period(0, { tax: 0 })], ctx(user));
+    await applyPurchases(h.db, customer, [period(9.99)], ctx(user, true));
+    const txns = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.projectId, "proj1"), eq(schema.transactions.storeTransactionId, "in_zero")));
+    expect(txns.map((t) => [t.revenueUsd, t.taxAmount, t.taxSource])).toEqual([[9.99, null, null]]);
+  });
+
   // #202 case 3: the paid write lands after the placeholder's last look at the sale but before its event is stored.
   it("the paid request runs after the placeholder settled its sale at 0 but before it stored the event: the event says what was paid", async () => {
     const user = "zero_g";
@@ -501,6 +524,37 @@ describe("a refund that carries no amount", () => {
       expect(await chartRevenue()).toBeCloseTo(0, 2);
     });
   }
+
+  it("two requests record one $0 refund at once: one refund row, and every CANCELLATION says -9.99", async () => {
+    const user = "ref_race";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub({})], ctx(user));
+    const runs = Array.from({ length: 2 }, () => pausedAt(h.db, "insert", schema.transactions));
+    const all = runs.map((r) => applyPurchases(r.db, customer, [sub({ refundedAt: new Date(NOW), price: { amount: 0, currency: "USD" } })], ctx(user)));
+    await Promise.all(runs.map((r) => r.reached));
+    for (const r of runs) r.release();
+    await Promise.all(all);
+    const txns = await h.db.select().from(schema.transactions).where(eq(schema.transactions.projectId, "proj1"));
+    expect(txns.map((t) => [t.kind, t.revenueUsd]).sort()).toEqual([["purchase", 9.99], ["refund", -9.99]]);
+    const cancels = await h.db.select().from(schema.events).where(and(eq(schema.events.projectId, "proj1"), eq(schema.events.type, "CANCELLATION")));
+    expect(cancels.map((c) => (c.payload as { event: { price: number } }).event.price)).toEqual(cancels.map(() => -9.99));
+    expect(await revenueOf(user, customer.id)).toBe(0);
+  });
+
+  it("a refund of an older period (the chain has renewed since) still reverses that period's sale, once", async () => {
+    const user = "ref_older";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - DAY));
+    await applyPurchases(h.db, customer, [sub({})], ctx(user));
+    const renewal = { ...(sub({}) as object), storeTransactionId: "1000_ref_tx2", purchaseDate: new Date(NOW), expiresDate: new Date(NOW + 30 * DAY), price: { amount: 12.99, currency: "USD" } } as unknown as VerifiedPurchase;
+    await applyPurchases(h.db, customer, [renewal], ctx(user));
+    // Roku-style: the refund names the older renewal itself, with no amount.
+    for (let i = 0; i < 2; i++) await applyPurchases(h.db, customer, [sub({ refundedAt: new Date(NOW), price: null })], ctx(user));
+    const txns = await h.db.select().from(schema.transactions).where(eq(schema.transactions.projectId, "proj1"));
+    expect(txns.map((t) => [t.storeTransactionId, t.kind, t.revenueUsd]).sort()).toEqual([["1000_ref_tx", "purchase", 9.99], ["1000_ref_tx", "refund", -9.99], ["1000_ref_tx2", "renewal", 12.99]]);
+    const [row] = await h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.projectId, "proj1"));
+    expect([row!.storeTransactionId, row!.refundedAt]).toEqual(["1000_ref_tx2", null]);
+    expect(await revenueOf(user, customer.id)).toBe(12.99);
+  });
 
   it("a refund of a trial stays at 0", async () => {
     const user = "ref_trial";

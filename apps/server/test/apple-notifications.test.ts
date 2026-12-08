@@ -197,6 +197,14 @@ describe("App Store Server Notifications V2", () => {
     h.setNow(T0 + 35 * DAY);
     expect(await send("REFUND", undefined, transaction({ revocationDate: T0 + 35 * DAY, signedDate: T0 + 35 * DAY }))).toEqual([]);
     expect((await sub()).refunded_at).toBeNull();
+    // That period's sale leaves revenue (once, also when Apple sends the REFUND again); the renewal stays.
+    await send("REFUND", undefined, transaction({ revocationDate: T0 + 35 * DAY, signedDate: T0 + 36 * DAY }));
+    const T = schema.transactions;
+    const rows = await h.db.select().from(T);
+    const first = rows.find((r) => r.kind === "purchase")!;
+    expect(rows.map((r) => [r.storeTransactionId, r.kind, r.revenueUsd]).sort()).toEqual([
+      [first.storeTransactionId, "purchase", first.revenueUsd], [first.storeTransactionId, "refund", -first.revenueUsd], [rows.find((r) => r.kind === "renewal")!.storeTransactionId, "renewal", rows.find((r) => r.kind === "renewal")!.revenueUsd],
+    ].sort());
   });
 
   it("REVOKE removes a family member's access", async () => {

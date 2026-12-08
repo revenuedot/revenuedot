@@ -140,7 +140,12 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   if (existing) {
     // The same rule in the write itself, against the stored row rather than a read that Hyperdrive may have cached.
     const keepPaid = sql`(${subscriptions.storeTransactionId} = ${p.storeTransactionId} AND ${subscriptions.priceAmount} > 0 AND ${subscriptions.periodType} <> 'trial')`;
-    const updated = await db.update(subscriptions).set(!placeholder ? values : {
+    // A later read of the same period that states no tax (a snapshot merged from the stored row) keeps the tax Stripe
+    // reported for that amount.
+    const keepTax = values.priceTax !== null ? {} : {
+      priceTax: sql`CASE WHEN ${subscriptions.storeTransactionId} = ${p.storeTransactionId} AND ${subscriptions.priceAmount} IS NOT DISTINCT FROM ${values.priceAmount}::double precision THEN ${subscriptions.priceTax} ELSE NULL END`,
+    };
+    const updated = await db.update(subscriptions).set(!placeholder ? { ...values, ...keepTax } : {
       ...values,
       priceAmount: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceAmount} ELSE ${values.priceAmount}::double precision END`,
       priceCurrency: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceCurrency} ELSE ${values.priceCurrency}::text END`,
@@ -151,6 +156,8 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     older = !updated.length;
     // The chain still moves to the customer who posted it.
     if (older && transferFrom) await db.update(subscriptions).set({ customerId: owner.id, updatedAt: ctx.now }).where(eq(subscriptions.id, existing.id));
+    // A refund of that older period still takes its sale out of revenue (Roku names the refunded renewal itself).
+    if (older && p.refundedAt) await recordPastRefund(db, { projectId: ctx.projectId, store: p.store, storeTransactionId: p.storeTransactionId, at: p.refundedAt, now: ctx.now });
   }
   else {
     // Another request stored this chain between the read and the insert (a web checkout's success page and Stripe's
@@ -169,7 +176,8 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     // The period may have been recorded at a placeholder price of 0 (a Stripe invoice counted while still open), by an
     // earlier request or one running now: its revenue is what was finally paid. Decided by the write, not by `existing`,
     // which can be an older period (both requests read it before either wrote) or a cached read.
-    corrected = await db.update(transactions).set({ revenueUsd: priceUsd ?? 0, priceAmount: p.price!.amount, priceCurrency: p.price!.currency, ...taxColumns(p.price) })
+    // The placeholder's tax (0) is not the paid amount's: without a reported one, readers estimate it from the country.
+    corrected = await db.update(transactions).set({ revenueUsd: priceUsd ?? 0, priceAmount: p.price!.amount, priceCurrency: p.price!.currency, ...(storeTax(p.price) === null ? { taxAmount: null, taxSource: null } : taxColumns(p.price)) })
       .where(and(eq(transactions.projectId, ctx.projectId), eq(transactions.store, p.store), eq(transactions.storeTransactionId, p.storeTransactionId),
         inArray(transactions.kind, ["purchase", "renewal"]), eq(transactions.revenueUsd, 0)))
       .returning({ kind: transactions.kind });
@@ -227,8 +235,10 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
         const settled = await settledSale(db, ctx.projectId, p.store, p.storeTransactionId, kind);
         if (settled) { eventSubject = { ...subject, ...settled }; priceUsd = settled.priceUsd ?? null; }
       }
-      if ((refund || kind === "refund_reversal") && inserted[0]) {
-        const settled = await settleRefund(db, inserted[0].id, refund ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId);
+      if (refund || kind === "refund_reversal") {
+        // Ours, or (when another request recorded it first) the stored one: the event says what the ledger reversed.
+        const settled = inserted[0] ? await settleRefund(db, inserted[0].id, refund ? -1 : 1, ctx.projectId, p.store, p.storeTransactionId)
+          : await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind);
         if (settled) eventSubject = { ...subject, ...settled };
       }
     }
@@ -367,6 +377,36 @@ async function settleRefund(db: DB, rowId: string, sign: 1 | -1, projectId: stri
     .returning({ amount: transactions.priceAmount, currency: transactions.priceCurrency, usd: transactions.revenueUsd });
   if (!row?.amount || !row.currency) return null;
   return { price: { amount: row.amount, currency: row.currency }, priceUsd: Math.abs(row.usd) };
+}
+
+/** A ledger row's amount, read by a write that returns it (Hyperdrive caches reads). */
+async function storedRow(db: DB, projectId: string, store: string, storeTransactionId: string, kind: string): Promise<Pick<EventSubject, "price" | "priceUsd"> | null> {
+  const [row] = await db.update(transactions).set({ id: sql`${transactions.id}` })
+    .where(and(eq(transactions.projectId, projectId), eq(transactions.store, store), eq(transactions.storeTransactionId, storeTransactionId), eq(transactions.kind, kind)))
+    .returning({ amount: transactions.priceAmount, currency: transactions.priceCurrency, usd: transactions.revenueUsd });
+  if (!row?.amount || !row.currency) return null;
+  return { price: { amount: row.amount, currency: row.currency }, priceUsd: Math.abs(row.usd) };
+}
+
+/**
+ * A refund of a period that is no longer the chain's current one (stores report the refund of an older renewal): its sale
+ * leaves revenue, with the sale's amount, currency and tax, in one write. The chain itself and its events stay as they
+ * are (only the latest period is reported). Nothing happens when that sale was never recorded or is refunded already.
+ */
+export async function recordPastRefund(db: DB, o: { projectId: string; store: string; storeTransactionId: string; at: Date; now: Date }): Promise<boolean> {
+  const id = newId("txn_", 16);
+  const res = await db.execute(sql`INSERT INTO transactions (id, project_id, customer_id, app_id, store, store_transaction_id, product_identifier, kind, is_sandbox,
+      purchased_at, expires_at, revenue_usd, price_amount, price_currency, country_code, tax_amount, tax_source, offer_type, offer_id, created_at)
+    SELECT ${id}, s.project_id, s.customer_id, s.app_id, s.store, s.store_transaction_id, s.product_identifier, 'refund', s.is_sandbox,
+      ${o.at.toISOString()}::timestamptz, s.expires_at, -s.revenue_usd, s.price_amount, s.price_currency, s.country_code, s.tax_amount, s.tax_source, s.offer_type, s.offer_id, ${o.now.toISOString()}::timestamptz
+    FROM transactions s
+    WHERE s.project_id = ${o.projectId} AND s.store = ${o.store} AND s.store_transaction_id = ${o.storeTransactionId}
+      AND s.kind IN ('purchase', 'renewal', 'one_time') AND s.revenue_usd > 0
+    LIMIT 1
+    ON CONFLICT DO NOTHING
+    RETURNING id`);
+  const rows = Array.isArray(res) ? res : (res as { rows?: unknown[] }).rows ?? [];
+  return rows.length > 0;
 }
 
 /** The tax the store reported inside the price (core tax.ts); without one the columns stay null and readers estimate it. */
