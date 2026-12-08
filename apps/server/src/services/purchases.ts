@@ -154,10 +154,10 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     if (!row) throw new Error(`Saving subscription ${p.store}/${p.storeKey} returned no row`);
     if (row.id !== subId) return applySubscription(db, customer, p, ctx, row);
   }
-  if (existing && existing.storeTransactionId === p.storeTransactionId && existing.priceAmount === 0 && (p.price?.amount ?? 0) > 0
-    && existing.periodType !== "trial" && p.periodType !== "trial") {
-    // The period was first recorded at a placeholder price of 0 (a Stripe invoice counted while still open); its revenue
-    // is what was finally paid.
+  if ((p.price?.amount ?? 0) > 0 && p.periodType !== "trial") {
+    // The period may have been recorded at a placeholder price of 0 (a Stripe invoice counted while still open), by an
+    // earlier request or one running now: its revenue is what was finally paid. Decided by the write, not by `existing`,
+    // which can be an older period (both requests read it before either wrote) or a cached read.
     await db.update(transactions).set({ revenueUsd: priceUsd ?? 0, priceAmount: p.price!.amount, priceCurrency: p.price!.currency, ...taxColumns(p.price) })
       .where(and(eq(transactions.projectId, ctx.projectId), eq(transactions.store, p.store), eq(transactions.storeTransactionId, p.storeTransactionId),
         inArray(transactions.kind, ["purchase", "renewal"]), eq(transactions.revenueUsd, 0)));
@@ -212,6 +212,8 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
         // order one of the two writes sees the other's, so the sale is never left at 0.
         await db.update(transactions).set({
           revenueUsd: sql`coalesce(${subscriptions.priceUsd}, 0)`, priceAmount: sql`${subscriptions.priceAmount}`, priceCurrency: sql`${subscriptions.priceCurrency}`,
+          // The placeholder's tax (0) is not the paid amount's; with none stored, readers estimate it from the country.
+          taxAmount: null, taxSource: null,
         }).from(subscriptions).where(and(eq(transactions.id, inserted[0].id), eq(transactions.revenueUsd, 0),
           eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey),
           eq(subscriptions.storeTransactionId, p.storeTransactionId), sql`${subscriptions.priceAmount} > 0`, sql`${subscriptions.periodType} <> 'trial'`));

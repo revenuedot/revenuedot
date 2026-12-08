@@ -152,11 +152,11 @@ describe("one purchase applied by several requests at once", () => {
 // sale is worth what was paid, recorded once, announced once.
 describe("a placeholder price of 0 and the paid amount for one period, at once", () => {
   const SUB = "sub_zero";
-  const period = (amount: number) => ({
+  const period = (amount: number, o: { tx?: string; start?: number; tax?: number } = {}) => ({
     kind: "subscription", store: "stripe", storeKey: SUB, productIdentifier: "pro_monthly", isSandbox: true,
-    purchaseDate: new Date(NOW), originalPurchaseDate: new Date(NOW), expiresDate: new Date(NOW + 30 * DAY),
-    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "in_zero", originalTransactionId: SUB,
-    unsubscribeDetectedAt: null, price: { amount, currency: "USD" },
+    purchaseDate: new Date(o.start ?? NOW), originalPurchaseDate: new Date(NOW), expiresDate: new Date((o.start ?? NOW) + 30 * DAY),
+    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: o.tx ?? "in_zero", originalTransactionId: SUB,
+    unsubscribeDetectedAt: null, price: { amount, currency: "USD", ...(o.tax === undefined ? {} : { tax: o.tax }) },
   }) as unknown as VerifiedPurchase;
   const ctx = (user: string, fromDevice = false) => ({ projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice });
 
@@ -247,9 +247,7 @@ describe("a placeholder price of 0 and the paid amount for one period, at once",
     await applyPurchases(h.db, customer, [period(9.99)], ctx(user, true));
     await applyPurchases(h.db, customer, [period(0)], ctx(user));
     // A placeholder that read the paid period before it existed (Hyperdrive's cached empty read) gets it from its insert.
-    const stale = pausedAt(h.db, "insert", schema.subscriptions);
-    stale.release();
-    await applyPurchases(new Proxy(stale.db, { get: (t, k) => (k === "select" ? (...a: unknown[]) => {
+    await applyPurchases(new Proxy(h.db, { get: (t, k) => (k === "select" ? (...a: unknown[]) => {
       const b = (h.db.select as (...x: unknown[]) => { from: (t: unknown) => unknown })(...a);
       return new Proxy(b, { get: (x, m) => (m === "from" ? (tbl: unknown) => (tbl === schema.subscriptions ? { where: () => ({ limit: async () => [] }) } : x.from(tbl)) : Reflect.get(x, m)) });
     } : Reflect.get(t, k)) }) as DB, customer, [period(0)], ctx(user));
@@ -267,5 +265,37 @@ describe("a placeholder price of 0 and the paid amount for one period, at once",
     late.release();
     await second;
     await expectPaid(user);
+  });
+
+  it("a renewal: both requests read the previous period, the placeholder finishes first, the paid amount and its tax win", async () => {
+    const user = "zero_e";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - 30 * DAY));
+    await applyPurchases(h.db, customer, [period(9.99, { tx: "in_old", start: NOW - 30 * DAY })], ctx(user)); // the previous period
+    const paid = pausedAt(h.db, "update", schema.subscriptions); // invoice.paid has read in_old and waits at its write
+    const second = applyPurchases(paid.db, customer, [period(9.99, { tax: 0.83 })], ctx(user, true));
+    await paid.reached;
+    await applyPurchases(h.db, customer, [period(0)], ctx(user)); // invoice.created, read in_old too, runs to the end
+    paid.release();
+    await second;
+    const [sub] = await h.db.select().from(schema.subscriptions).where(and(eq(schema.subscriptions.projectId, "proj1"), eq(schema.subscriptions.storeKey, SUB)));
+    expect([sub!.storeTransactionId, sub!.priceAmount, sub!.priceUsd]).toEqual(["in_zero", 9.99, 9.99]);
+    const txns = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.projectId, "proj1"), eq(schema.transactions.storeTransactionId, "in_zero")));
+    expect(txns.map((t) => [t.kind, t.revenueUsd, t.priceAmount, t.taxAmount, t.taxSource])).toEqual([["renewal", 9.99, 9.99, 0.83, "store"]]);
+    const { customerSummary } = await import("../src/services/customer-summary.js");
+    const [cust] = await h.db.select().from(schema.customers).where(eq(schema.customers.id, sub!.customerId));
+    expect((await customerSummary(h.db, cust!, user, new Date(NOW))).sandbox_revenue_in_usd).toBe(19.98);
+  });
+
+  it("a placeholder that records the sale after the paid amount is stored leaves no store-reported tax of 0 on it", async () => {
+    const user = "zero_f";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    const open = pausedAt(h.db, "insert", schema.transactions);
+    const first = applyPurchases(open.db, customer, [{ ...period(0, { tax: 0 }) } as VerifiedPurchase], ctx(user));
+    await open.reached;
+    await applyPurchases(h.db, customer, [period(9.99, { tax: 0.83 })], ctx(user, true));
+    open.release();
+    await first;
+    const txns = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.projectId, "proj1"), eq(schema.transactions.storeTransactionId, "in_zero")));
+    expect(txns.map((t) => [t.revenueUsd, t.taxAmount, t.taxSource])).toEqual([[9.99, null, null]]);
   });
 });
