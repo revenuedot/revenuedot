@@ -48,8 +48,12 @@ export interface Stack {
   stop: () => Promise<void>; restart: (env?: Record<string, string>) => Promise<void>;
 }
 
-/** A real Node server on a fresh database `name` of the Railway development Postgres, plus an SMTP sink. */
-export async function startStack(name: string, port: number, env: Record<string, string> = {}): Promise<Stack> {
+/**
+ * A real Node server on a fresh database `name` of the Railway development Postgres, plus an SMTP sink.
+ * REAL_STRIPE_DATABASE overrides the name, so parallel runs (other agents, other worktrees) each use their own database.
+ */
+export async function startStack(dbName: string, port: number, env: Record<string, string> = {}): Promise<Stack> {
+  const name = process.env.REAL_STRIPE_DATABASE || dbName;
   const databaseUrl = await createDatabase(name);
   const smtp = await startSmtpSink(port + 1);
   const base = `http://localhost:${port}`;
@@ -99,15 +103,17 @@ export async function signUp(base: string, who: string): Promise<Dev> {
   return { email, cookie, projectId, call, v2, v2r };
 }
 
-/** The Stripe CLI forwarding every event of the account (the key's) to `url`; returns the signing secret it uses. */
+/** The signing secret the Stripe CLI's `listen` uses for this key's account (the same for every `forward` below). */
 export function listenSecret(key: string): string {
   const out = execFileSync("stripe", ["listen", "--print-secret"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, STRIPE_API_KEY: key } });
   const m = /whsec_[A-Za-z0-9]+/.exec(out);
   if (!m) throw new Error("stripe listen --print-secret gave no secret");
   return m[0];
 }
+/** The Stripe CLI forwarding every snapshot event of the account (the key's) to `url`. Test mode only (the CLI's default). */
 export function forward(key: string, url: string): { stop: () => void; ready: Promise<void> } {
-  const p = spawn("stripe", ["listen", "--forward-to", url], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, STRIPE_API_KEY: key } });
+  // The current CLI makes you choose the events: --all-snapshot is every event of the account, as `listen` used to send.
+  const p = spawn("stripe", ["listen", "--all-snapshot", "--forward-to", url], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, STRIPE_API_KEY: key } });
   const ready = new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error("stripe listen not ready")), 30_000);
     const on = (b: Buffer) => { if (/Ready!/.test(b.toString())) { clearTimeout(t); resolve(); } };
@@ -116,32 +122,63 @@ export function forward(key: string, url: string): { stop: () => void; ready: Pr
   return { stop: () => { try { process.kill(-p.pid!, "SIGTERM"); } catch { p.kill("SIGTERM"); } }, ready };
 }
 
-/** Pays a Stripe-hosted Checkout page with a test card in a real browser. `card` defaults to 4242 4242 4242 4242. */
-export async function payCheckout(url: string, o: { email: string; card?: string; expectUrl?: RegExp }): Promise<{ finalUrl: string; error?: string }> {
+/**
+ * Pays a Stripe-hosted Checkout page with a test card in a real (headless) browser. `card` defaults to 4242 4242 4242 4242.
+ * Checkout now draws its form (email, payment methods, card fields, Pay) inside a Stripe Elements iframe with
+ * `payment-*Input` ids; the older page had `#cardNumber` and friends on the page itself. Both are handled: the form is
+ * whichever frame holds the card number or the payment-method list.
+ */
+export async function payCheckout(url: string, o: { email: string; card?: string; expectUrl?: RegExp }): Promise<{ finalUrl: string; error?: string; screenshot?: string }> {
   const chromium = (createRequire(join(ROOT, "apps/dashboard/package.json"))("playwright") as typeof import("playwright")).chromium;
   const browser = await chromium.launch();
+  const CARD = "#payment-numberInput, #cardNumber", EMAIL = "#linkAuthentication-emailInput, #email";
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     await page.goto(url, { waitUntil: "domcontentloaded" });
-    await page.getByText("Payment method", { exact: true }).first().waitFor({ timeout: 45_000 });
-    const email = page.locator("#email");
+    const findForm = async () => {
+      for (let i = 0; i < 90; i++) {
+        // The frame with the card number wins; else the one with the payment-method list or the Pay button.
+        for (const sel of [CARD, "#payment-method-label-card, [data-testid=payment-form-submit-button]", EMAIL]) {
+          for (const f of page.frames()) if (await f.locator(sel).count().catch(() => 0)) return f;
+        }
+        await page.waitForTimeout(500);
+      }
+      throw new Error(`Checkout's payment form did not appear: ${(await page.locator("body").innerText().catch(() => "")).slice(0, 300)}`);
+    };
+    const form = await findForm();
+    const email = form.locator(EMAIL).first();
     if (await email.count() && await email.isEditable()) await email.fill(o.email);
-    const save = page.locator("#enableStripePass");
-    if (await save.count() && await save.isChecked()) await save.uncheck();
-    await page.locator("#cardNumber").waitFor({ timeout: 8000 }).catch(async () => { const b = await page.locator("#payment-method-label-card").boundingBox(); if (b) await page.mouse.click(b.x + b.width / 2 + 60, b.y + b.height / 2); });
-    await page.locator("#cardNumber").waitFor({ timeout: 30_000 });
-    await page.locator("#cardNumber").fill(o.card ?? "4242424242424242");
-    await page.locator("#cardExpiry").fill("12 / 34");
-    await page.locator("#cardCvc").fill("123");
-    const name = page.locator("#billingName");
-    if (await name.count()) await name.fill("Real Stripe Test");
-    const zip = page.locator("#billingPostalCode");
-    if (await zip.count()) await zip.fill("94107");
-    await page.locator("button.SubmitButton, button[type=submit]").first().click();
+    // Never save the test card to Link (the opt-in sends a text message and changes the next run's page).
+    for (const box of await form.locator("#enableStripePass, #payment-linkOptInInput").all()) if (await box.isChecked().catch(() => false)) await box.uncheck().catch(() => null);
+    const number = form.locator(CARD).first();
+    if (!(await number.isVisible().catch(() => false))) {
+      // Card is one choice in the payment-method list: pick it to open the card fields.
+      const pick = form.locator("#payment-method-label-card");
+      if (await pick.count()) await pick.click();
+      else await form.getByText("Card", { exact: true }).first().click();
+    }
+    await number.waitFor({ state: "visible", timeout: 30_000 });
+    await number.fill(o.card ?? "4242424242424242");
+    await form.locator("#payment-expiryInput, #cardExpiry").first().fill("12 / 34");
+    await form.locator("#payment-cvcInput, #cardCvc").first().fill("123");
+    const name = form.locator("#payment-nameInput, #billingName").first();
+    if (await name.count() && await name.isVisible()) await name.fill("Real Stripe Test");
+    const zip = form.locator("#payment-postalCodeInput, #billingPostalCode").first();
+    if (await zip.count() && await zip.isVisible()) await zip.fill("94107");
+    const optIn = form.locator("#payment-linkOptInInput");
+    if (await optIn.count() && await optIn.isChecked().catch(() => false)) await optIn.uncheck().catch(() => null);
+    await form.locator("[data-testid=payment-form-submit-button], button.SubmitButton, button[type=submit]").first().click();
     const end = o.expectUrl ?? /real-stripe\.test|localhost/;
     try { await page.waitForURL(end, { timeout: 60_000 }); } catch { /* declined or still on the page */ }
-    const err = await page.locator(".FieldError, .ConfirmPayment-Error, [role=alert]").first().innerText({ timeout: 2000 }).catch(() => undefined);
-    return { finalUrl: page.url(), error: err };
+    if (end.test(page.url())) return { finalUrl: page.url() };
+    // Not paid: keep a picture of the page for the person reading the run.
+    const shot = join(ROOT, "scripts/e2e/real-stripe/build", `checkout-${Date.now()}.png`);
+    await page.screenshot({ path: shot, fullPage: true }).catch(() => null);
+    let err: string | undefined;
+    for (const f of [form, page.mainFrame()]) {
+      err ??= await f.locator(".p-FieldError, .FieldError, .ConfirmPayment-Error, [role=alert]").filter({ hasText: /\S/ }).first().innerText({ timeout: 2000 }).catch(() => undefined);
+    }
+    return { finalUrl: page.url(), error: err, screenshot: shot };
   } finally { await browser.close(); }
 }
 

@@ -72,7 +72,9 @@ async function main() {
     clocks.push(clk.id);
     const userId = (await stack.sql`SELECT id FROM users WHERE email = ${dev.email}`)[0]!.id as string;
     const cu = await S("POST", "/v1/customers", { email: dev.email, name: "clouddev", test_clock: clk.id, metadata: { revenuedot_user_id: userId } });
-    await stack.sql`INSERT INTO billing_accounts (user_id, stripe_customer_id, created_at, updated_at) VALUES (${userId}, ${cu.id}, now(), now())`;
+    // The account row may already exist (reading /v2/billing and the tick create it), so the customer is set on it either way.
+    await stack.sql`INSERT INTO billing_accounts (user_id, stripe_customer_id, created_at, updated_at) VALUES (${userId}, ${cu.id}, now(), now())
+      ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id, updated_at = now()`;
 
     c.begin("Start Pro through real Stripe Checkout");
     const co = await dev.call("POST", "/v2/billing/checkout", { plan: "pro" });
@@ -178,7 +180,8 @@ async function main() {
     clocks.push(clk2.id);
     const user2 = (await stack.sql`SELECT id FROM users WHERE email = ${dev2.email}`)[0]!.id as string;
     const cu2 = await S("POST", "/v1/customers", { email: dev2.email, test_clock: clk2.id, metadata: { revenuedot_user_id: user2 } });
-    await stack.sql`INSERT INTO billing_accounts (user_id, stripe_customer_id, created_at, updated_at) VALUES (${user2}, ${cu2.id}, now(), now())`;
+    await stack.sql`INSERT INTO billing_accounts (user_id, stripe_customer_id, created_at, updated_at) VALUES (${user2}, ${cu2.id}, now(), now())
+      ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id, updated_at = now()`;
     const co2 = await dev2.call("POST", "/v2/billing/checkout", { plan: "pro" });
     const paid2 = await payCheckout(co2.body.url, { email: dev2.email, expectUrl: /localhost:5720\/account\/billing/ });
     c.check("second account paid through Checkout and returned to the success URL", /checkout%3Dsuccess|checkout=success/.test(paid2.finalUrl), paid2);

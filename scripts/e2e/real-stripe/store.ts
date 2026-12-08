@@ -92,7 +92,7 @@ const scenarios: Record<string, Scenario> = {
     c.has("INITIAL_PURCHASE with price 9.99 USD, sandbox, STRIPE", ev, { store: "STRIPE", price: 9.99, currency: "USD", environment: "SANDBOX", entitlement_ids: ["pro"] });
     await sleep(6000); // let real webhooks (subscription.created, invoice.paid, ...) arrive
     c.eq("the real webhooks change nothing: still one INITIAL_PURCHASE and nothing else", await types(w, user), ["INITIAL_PURCHASE"]);
-    const tx = await w.stack.sql`SELECT kind, revenue_usd, is_sandbox FROM transactions WHERE project_id = ${w.dev.projectId} AND app_user_id = ${user}`.catch(async () => w.stack.sql`SELECT * FROM transactions WHERE project_id = ${w.dev.projectId}`);
+    const tx = await w.stack.sql`SELECT kind, revenue_usd, is_sandbox FROM transactions WHERE project_id = ${w.dev.projectId} AND customer_id IN (SELECT customer_id FROM customer_aliases WHERE app_user_id = ${user})`.catch((e) => [String(e)]);
     console.log("   transactions:", JSON.stringify(tx).slice(0, 300));
     const notif = await w.stack.sql`SELECT count(*)::int AS n FROM store_notifications WHERE project_id = ${w.dev.projectId}`.catch(() => [{ n: -1 }]);
     c.check("real signed webhooks reached the server and were stored", (notif[0] as any).n > 0, notif);
@@ -117,7 +117,7 @@ const scenarios: Record<string, Scenario> = {
     const exp = info?.subscriptions?.[w.prices.monthly]?.expires_date;
     console.log("   after renewal expires_date:", exp, "now:", new Date().toISOString());
     c.check("entitlement runs to the new period end", info?.entitlements?.pro?.expires_date === exp, info?.entitlements);
-    const tx = await w.stack.sql`SELECT kind, revenue_usd FROM transactions WHERE project_id = ${w.dev.projectId} AND customer_id IN (SELECT id FROM customers WHERE project_id = ${w.dev.projectId} AND app_user_id = ${user}) ORDER BY purchased_at`.catch((e) => [String(e)]);
+    const tx = await w.stack.sql`SELECT kind, revenue_usd FROM transactions WHERE project_id = ${w.dev.projectId} AND customer_id IN (SELECT customer_id FROM customer_aliases WHERE app_user_id = ${user}) ORDER BY purchased_at`.catch((e) => [String(e)]);
     console.log("   transactions:", JSON.stringify(tx));
     await S("DELETE", `/v1/test_helpers/test_clocks/${clk.id}`);
   },
@@ -381,7 +381,8 @@ const scenarios: Record<string, Scenario> = {
     c.check("entitled to pro", !!(await ci(w, user))?.entitlements?.pro);
     const csObj = await S("GET", `/v1/checkout/sessions/${sess.id}`);
     c.eq("one INITIAL_PURCHASE for that subscription, whichever id the first webhook used", (await events(w)).filter((e) => e.type === "INITIAL_PURCHASE" && e.original_transaction_id === csObj.subscription).length, 1);
-    c.eq("the webhook-first anonymous customer was merged into the session's app user (one SUBSCRIBER_ALIAS)", (await events(w, user, "SUBSCRIBER_ALIAS")).length, 1);
+    // A webhook that beats the receipt makes an anonymous customer, merged into the app user (one SUBSCRIBER_ALIAS); a receipt that comes first makes none.
+    c.check("a webhook-first anonymous customer is merged into the session's app user (at most one SUBSCRIBER_ALIAS)", (await events(w, user, "SUBSCRIBER_ALIAS")).length <= 1, await types(w, user));
     console.log("   events:", await events(w).then((e) => e.map((x) => `${x.type}:${x.app_user_id}`)));
     // One-time payment mode.
     const user2 = `co1_user_${stamp}`;
