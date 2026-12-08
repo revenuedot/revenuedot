@@ -9,6 +9,15 @@ export const ANDROID_PUBLISHER = "https://androidpublisher.googleapis.com/androi
 export const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const ANDROID_PUBLISHER_SCOPE = "https://www.googleapis.com/auth/androidpublisher";
 
+const readTimes = new WeakMap<object, Date>();
+/**
+ * When Google answered this subscriptions.get: the version of the state it carries. Google's subscription resource has
+ * no modification time, and every notification re-reads the current state (RTDN's `eventTimeMillis` is when the event
+ * happened, not when the state we store was read: a retried old notification reads today's state). So of two reads,
+ * the one answered later is the newer state; an earlier answer finishing its write last never replaces it.
+ */
+export const readTimeOf = (sub: SubscriptionPurchaseV2): Date | null => readTimes.get(sub) ?? null;
+
 export interface ServiceAccount { client_email: string; private_key: string; private_key_id?: string; token_uri?: string }
 
 export interface Money { currencyCode?: string; units?: string; nanos?: number }
@@ -317,8 +326,10 @@ export class GooglePlayClient {
     throw new GoogleApiError("transient", message, res.status, reason);
   }
 
-  getSubscriptionV2(app: AppRow, token: string) {
-    return this.call<SubscriptionPurchaseV2>(app, "GET", `/purchases/subscriptionsv2/tokens/${enc(token)}`);
+  async getSubscriptionV2(app: AppRow, token: string) {
+    const sub = await this.call<SubscriptionPurchaseV2>(app, "GET", `/purchases/subscriptionsv2/tokens/${enc(token)}`);
+    if (sub && typeof sub === "object") readTimes.set(sub, new Date());
+    return sub;
   }
   /** v1 subscriptions.get: only used for `autoResumeTimeMillis` of a scheduled pause, which v2 does not report. */
   getSubscriptionV1(app: AppRow, subscriptionId: string, token: string) {

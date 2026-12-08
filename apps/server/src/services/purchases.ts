@@ -129,12 +129,13 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   };
   // A placeholder price of 0 never replaces the paid amount of the same period: a request that read the invoice while it
   // was open can finish after the one that saw it paid (two webhooks, or a webhook and the app's receipt, at once).
-  const placeholder = p.price?.amount === 0 && p.periodType !== "trial";
+  // A 0 the store says is final (a paid Stripe invoice that totals 0: a 100% coupon) is a real $0 sale, not a placeholder.
+  const placeholder = p.price?.amount === 0 && p.periodType !== "trial" && !p.priceFinal;
   if (placeholder && existing && existing.storeTransactionId === p.storeTransactionId && (existing.priceAmount ?? 0) > 0 && existing.periodType !== "trial") {
     Object.assign(values, { priceAmount: existing.priceAmount, priceCurrency: existing.priceCurrency, priceUsd: existing.priceUsd, priceTax: existing.priceTax });
   }
   const subId = existing?.id ?? newId("sub_", 16);
-  // The store's own time for this state (Stripe invoice, Apple signedDate), compared with the stored one below.
+  // The store's own time for this state (Stripe invoice, Apple signedDate, Google read time), compared with the stored one below.
   const version = p.storeVersion ?? null;
   const versionSql = version ? sql`${version.toISOString()}::timestamptz` : sql`NULL::timestamptz`;
   // An older period than the stored one (a late webhook, or a request built from a read Hyperdrive cached) never replaces
@@ -162,6 +163,12 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     const sameTx = eq(subscriptions.storeTransactionId, p.storeTransactionId);
     const notOlder = sql`(${subscriptions.storeVersion} IS NULL OR ${versionSql} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
     const newTxNotOlder = sql`(${subscriptions.storeVersion} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
+    // A request without a version (a StoreKit 1 receipt) for a stored period that has one: a different transaction for the
+    // same start applies only when it carries strictly newer data: a later end, or the same end with a later App Store
+    // transaction id (Apple numbers them in increasing order). A stale duplicate of an older read stays refused.
+    const unversionedNewer = version ? sql`false` : sql`(${subscriptions.expiresDate} < ${p.expiresDate ? sql`${p.expiresDate.toISOString()}::timestamptz` : sql`NULL::timestamptz`}
+      OR (${subscriptions.expiresDate} IS NOT DISTINCT FROM ${p.expiresDate ? sql`${p.expiresDate.toISOString()}::timestamptz` : sql`NULL::timestamptz`}
+        AND ${laterTransactionId(p.store, p.storeTransactionId)}))`;
     const [updated] = await db.update(subscriptions).set(!placeholder ? { ...values, ...keepTax, ...always } : {
       ...values,
       priceAmount: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceAmount} ELSE ${values.priceAmount}::double precision END`,
@@ -173,6 +180,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       lt(subscriptions.purchaseDate, p.purchaseDate),
       and(sameTx, notOlder),
       and(eq(subscriptions.purchaseDate, p.purchaseDate), newTxNotOlder),
+      and(eq(subscriptions.purchaseDate, p.purchaseDate), unversionedNewer),
     ))).returning(FLIPS);
     older = !updated;
     if (updated) flips = updated;
@@ -283,7 +291,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     }
     let recorded: Awaited<ReturnType<typeof recordEvent>>;
     try {
-      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, dedupKey: lifecycleKey(scope, d, flips, p) });
+      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true });
     } catch (e) {
       // An EXPIRATION that could not be recorded is left to the next request or the expiry sweep.
       if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: null }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), eq(subscriptions.expiredEventAt, ctx.now)));
@@ -389,7 +397,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
       if (settled) eventSubject = { ...subject, ...settled };
     }
     await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now,
-      dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
+      priceFinal: p.priceFinal === true, dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
     if (kind === "refund" && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
@@ -471,6 +479,17 @@ export async function recordPastRefund(db: DB, o: { projectId: string; store: st
     RETURNING id`);
   const rows = Array.isArray(res) ? res : (res as { rows?: unknown[] }).rows ?? [];
   return rows.length > 0;
+}
+
+/**
+ * SQL: `tx` is a later transaction id than the stored one. Only for the App Store, whose numeric transaction ids grow
+ * with each transaction; for any other store it is false, so an id never wins on its spelling.
+ */
+function laterTransactionId(store: string, tx: string): SQL {
+  if ((store !== "app_store" && store !== "mac_app_store") || !/^[0-9]{1,30}$/.test(tx)) return sql`false`;
+  const t = tx.replace(/^0+(?=.)/, "");
+  const stored = sql`ltrim(${subscriptions.storeTransactionId}, '0')`;
+  return sql`(${subscriptions.storeTransactionId} ~ '^[0-9]+$' AND (length(${stored}) < ${t.length}::int OR (length(${stored}) = ${t.length}::int AND ${stored} < ${t}::text)))`;
 }
 
 /**

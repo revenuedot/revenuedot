@@ -44,9 +44,15 @@ export interface VerifiedSubscription {
   eligibleWinBackOfferIds?: string[] | null;
   /**
    * The store's own time for this state (Stripe: the paying invoice's `created`; App Store: the signed transaction's
-   * `signedDate`). A request carrying an older version than the stored one never replaces that period. Undefined: unknown.
+   * `signedDate`; Google Play: when its subscriptions.get answered). A request carrying an older version than the stored
+   * one never replaces that period. Undefined: unknown.
    */
   storeVersion?: Date | null;
+  /**
+   * The store says this is what was paid for the period (Stripe: the amount of a paid invoice), so a price of 0 is a real
+   * $0 sale (a 100% coupon), not a placeholder that a paid amount will replace. Its webhooks go out at once.
+   */
+  priceFinal?: boolean;
 }
 
 export interface VerifiedOneTime {
@@ -60,6 +66,8 @@ export interface VerifiedOneTime {
   refundedAt?: Date | null;
   price?: Price | null;
   countryCode?: string | null;
+  /** The price is what the store charged (Stripe: a completed Checkout Session's total), so a 0 is a real $0 sale. */
+  priceFinal?: boolean;
 }
 
 export type VerifiedPurchase = VerifiedSubscription | VerifiedOneTime;

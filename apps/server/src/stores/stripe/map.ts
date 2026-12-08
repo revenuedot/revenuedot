@@ -178,12 +178,16 @@ export function mapSubscription(sub: StripeSubscription, ctx: { catalog: Catalog
   // The version of the stored period: the invoice that names it (a later invoice of the same period is a newer state),
   // or the stored period's own version when the period comes from what is stored (a proration or an unpaid renewal).
   const storeVersion = inv && storeTransactionId === inv.id ? sec(inv.created) : storeTransactionId === stored?.storeTransactionId ? stored?.storeVersion ?? null : null;
+  // A paid invoice's amount is final: Stripe marks an invoice that totals 0 (a 100% coupon, a credit balance) paid as soon
+  // as it is finalized, and a paid invoice never changes. Any other 0 (an open invoice, a price without an amount) is a
+  // placeholder the paid amount may still replace.
+  const priceFinal = !!inv && invoicePaid(inv) && !trial && !proration && !renewalUnpaid && storeTransactionId === inv.id && typeof inv.amount_paid === "number";
   return {
     ...offerOfInvoice(trial, renewalUnpaid || proration ? null : inv, stored),
     kind: "subscription", store: "stripe", storeKey: sub.id, productIdentifier: productId, productPlanIdentifier: null,
     isSandbox: !sub.livemode, purchaseDate, originalPurchaseDate: origin, expiresDate, periodType,
     unsubscribeDetectedAt, billingIssuesDetectedAt, gracePeriodExpiresDate, refundedAt: null, autoResumeDate,
-    storeTransactionId, originalTransactionId: sub.id, price, countryCode: country, autoRenewProductId: productId, cancelReason, storeVersion,
+    storeTransactionId, originalTransactionId: sub.id, price, countryCode: country, autoRenewProductId: productId, cancelReason, storeVersion, priceFinal,
   };
 }
 
@@ -218,6 +222,8 @@ export function mapCheckoutOneTime(s: StripeCheckoutSession, ctx: { catalog: Cat
       purchaseDate: sec(s.created) ?? ctx.now, refundedAt: null,
       price: typeof li.amount_total === "number" ? withTax({ amount: fromMinor(li.amount_total, currency), currency }, typeof li.amount_tax === "number" ? li.amount_tax : null, currency) : null,
       countryCode: s.customer_details?.address?.country ?? null,
+      // A completed session's total is what was charged: a 0 (a 100% coupon) is a real $0 sale.
+      priceFinal: typeof li.amount_total === "number",
     };
   });
 }

@@ -7,7 +7,12 @@ import { tick } from "../src/services/tick.js";
 import { GooglePlayClient } from "../src/stores/google/api.js";
 import { purchaseTokensForOrders } from "../src/stores/google/index.js";
 import { flushGoogleForwards, FORWARD_TIMEOUT_MS } from "../src/stores/google/notifications.js";
-import { API, env, FakeGoogle, makeKeys, pushToken, sub, type Env, type Keys } from "./google-helpers.js";
+import { API, env, FakeGoogle, makeKeys, PKG, pushToken, sub, type Env, type Keys } from "./google-helpers.js";
+import { createApp } from "../src/app.js";
+import { defaultStores } from "../src/stores/index.js";
+import { readTimeOf } from "../src/stores/google/api.js";
+import { TEST_ENCRYPTION_KEY } from "./store-secret-helpers.js";
+import type { DB } from "@revenuedot/db";
 
 const DAY = 86_400_000;
 const T0 = new Date("2026-09-01T12:00:00Z");
@@ -473,5 +478,83 @@ describe("Google real-time developer notifications", () => {
     expect((await e.rtdn({ testNotification: {} }, { auth: `Bearer ${await pushToken(keys, e.g, "https://wrong")}` })).status).toBe(401);
     expect((await e.rtdn({ testNotification: {} }, { auth: `Bearer ${await pushToken(keys, e.g, aud, "someone@else.com")}` })).status).toBe(401);
     expect((await e.rtdn({ testNotification: {} }, { auth: `Bearer ${token}` })).status).toBe(200);
+  });
+});
+
+// Google's subscription resource has no version: every notification re-reads the current state. Of two reads, the one
+// Google answered later is the newer state, so a request that read before another and writes after it changes nothing.
+describe("Google Play: a request that read the subscription before another one writes after it", () => {
+  beforeEach(async () => { e = await env(keys); });
+
+  /** `db` whose first update of subscriptions waits until `release()`; `reached` resolves when it gets there. */
+  function pausedDb(db: DB) {
+    let release!: () => void, reached!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const at = new Promise<void>((r) => { reached = r; });
+    let used = false;
+    const paused = new Proxy(db, {
+      get(target, k) {
+        const v = Reflect.get(target, k);
+        if (k === "update") return (t: unknown) => {
+          const b = (v as (t: unknown) => object).call(target, t);
+          if (t !== schema.subscriptions || used) return b;
+          used = true;
+          const wrap = (x: object): unknown => new Proxy(x, {
+            get(o, key) {
+              const f = Reflect.get(o, key);
+              if (key === "then") return (ok: (r: unknown) => unknown, ko: (err: unknown) => unknown) => { reached(); return gate.then(() => (f as Function).call(o, ok, ko)); };
+              if (typeof f !== "function") return f;
+              return (...a: unknown[]) => { const r = (f as Function).apply(o, a); return r && typeof r === "object" ? wrap(r) : r; };
+            },
+          });
+          return wrap(b);
+        };
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    return { db: paused as DB, reached: at, release };
+  }
+  const note = (type: number) => ({
+    message: {
+      data: btoa(JSON.stringify({ version: "1.0", packageName: PKG, eventTimeMillis: String(e.h.now().getTime()), subscriptionNotification: { version: "1.0", notificationType: type, purchaseToken: "tok_order", subscriptionId: "pro" } })),
+      messageId: crypto.randomUUID(), publishTime: e.h.now().toISOString(),
+    },
+    subscription: "projects/scanner/subscriptions/play-rtdn",
+  });
+
+  it("the client stamps each read with when Google answered it, and the mapped state carries it as its store version", async () => {
+    e.g.subs.set("tok_order", sub({ start: T0, expiry: MONTH_END, order: "GPA.2000-0000-0000-00001", ack: true }));
+    const client = new GooglePlayClient({ fetch: e.g.fetch });
+    const app = { id: "a", projectId: "p", type: "play_store", bundleId: PKG, credentials: { service_account: keys.sa } };
+    const before = Date.now();
+    const s = await client.getSubscriptionV2(app, "tok_order");
+    expect(readTimeOf(s)!.getTime()).toBeGreaterThanOrEqual(before);
+    expect(readTimeOf(s)!.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("a renewal notification that read the subscription before the customer cancelled writes after the cancellation: no UNCANCELLATION", async () => {
+    e.g.subs.set("tok_order", sub({ start: T0, expiry: MONTH_END, order: "GPA.2000-0000-0000-00001", ack: true }));
+    expect((await e.receipt({ app_user_id: "g_order", fetch_token: "tok_order", product_ids: ["pro"], platform_product_ids: PRO, price: 9.99, currency: "USD" })).status).toBe(200);
+    // Request A reads "auto-renewing", then stalls at its write.
+    const late = pausedDb(e.h.db);
+    const slowApp = createApp({ db: late.db, now: e.h.now, stores: { ...defaultStores(), play_store: e.store }, fetch: e.g.fetch, encryptionKey: TEST_ENCRYPTION_KEY });
+    const a = Promise.resolve(slowApp.fetch(new Request(`http://localhost/v1/notifications/google/${e.h.ids.androidApp}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(note(2)),
+    })));
+    await late.reached;
+    await new Promise((r) => setTimeout(r, 5));
+    // The customer cancels; request B reads that and writes first.
+    e.g.subs.set("tok_order", sub({ start: T0, expiry: MONTH_END, order: "GPA.2000-0000-0000-00001", ack: true, cancelTime: T0 }));
+    expect((await e.call(`/v1/notifications/google/${e.h.ids.androidApp}`, { method: "POST", json: note(3) })).status).toBe(200);
+    late.release();
+    expect((await a).status).toBe(200);
+    const [row] = await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "tok_order"));
+    expect(row!.unsubscribeDetectedAt).not.toBeNull();
+    expect(row!.storeVersion).not.toBeNull();
+    expect((await e.events()).map((x) => x.type).filter((t) => t !== "SUBSCRIBER_ALIAS")).toEqual(["INITIAL_PURCHASE", "CANCELLATION"]);
+    // A later read (the customer resubscribed) still applies.
+    e.g.subs.set("tok_order", sub({ start: T0, expiry: MONTH_END, order: "GPA.2000-0000-0000-00001", ack: true }));
+    expect((await e.call(`/v1/notifications/google/${e.h.ids.androidApp}`, { method: "POST", json: note(7) })).status).toBe(200);
+    expect((await e.events()).map((x) => x.type).filter((t) => t !== "SUBSCRIBER_ALIAS")).toEqual(["INITIAL_PURCHASE", "CANCELLATION", "UNCANCELLATION"]);
   });
 });
