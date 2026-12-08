@@ -100,7 +100,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   if (existing) ({ owner, transferFrom } = await resolveOwnership(db, customer, existing.customerId, ctx, p.isSandbox));
   const prev: Subscription | null = existing ? subRowToDomain(existing) : null;
   // USD at the rate of this period's purchase date.
-  const priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
+  let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, storeKey: p.storeKey,
     productIdentifier: p.productIdentifier,
@@ -126,8 +126,23 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     offerId: p.offerId === undefined ? existing?.offerId ?? null : p.offerId,
     ...(p.eligibleWinBackOfferIds === undefined ? {} : { eligibleWinBackOfferIds: p.eligibleWinBackOfferIds, winBackOffersAt: ctx.now }),
   };
+  // A placeholder price of 0 never replaces the paid amount of the same period: a request that read the invoice while it
+  // was open can finish after the one that saw it paid (two webhooks, or a webhook and the app's receipt, at once).
+  const placeholder = p.price?.amount === 0 && p.periodType !== "trial";
+  if (placeholder && existing && existing.storeTransactionId === p.storeTransactionId && (existing.priceAmount ?? 0) > 0 && existing.periodType !== "trial") {
+    Object.assign(values, { priceAmount: existing.priceAmount, priceCurrency: existing.priceCurrency, priceUsd: existing.priceUsd });
+  }
   const subId = existing?.id ?? newId("sub_", 16);
-  if (existing) await db.update(subscriptions).set(values).where(eq(subscriptions.id, existing.id));
+  if (existing) {
+    // The same rule in the write itself, against the stored row rather than a read that Hyperdrive may have cached.
+    const keepPaid = sql`(${subscriptions.storeTransactionId} = ${p.storeTransactionId} AND ${subscriptions.priceAmount} > 0 AND ${subscriptions.periodType} <> 'trial')`;
+    await db.update(subscriptions).set(!placeholder ? values : {
+      ...values,
+      priceAmount: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceAmount} ELSE ${values.priceAmount}::double precision END`,
+      priceCurrency: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceCurrency} ELSE ${values.priceCurrency}::text END`,
+      priceUsd: sql`CASE WHEN ${keepPaid} THEN ${subscriptions.priceUsd} ELSE ${values.priceUsd}::double precision END`,
+    }).where(eq(subscriptions.id, existing.id));
+  }
   else {
     // Another request stored this chain between the read and the insert (a web checkout's success page and Stripe's
     // webhook at once, two receipt posts): this write hands back its row (a no-op update, never a read that Hyperdrive
@@ -139,10 +154,10 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     if (!row) throw new Error(`Saving subscription ${p.store}/${p.storeKey} returned no row`);
     if (row.id !== subId) return applySubscription(db, customer, p, ctx, row);
   }
-  if (existing && existing.storeTransactionId === p.storeTransactionId && existing.priceAmount === 0 && (p.price?.amount ?? 0) > 0
-    && existing.periodType !== "trial" && p.periodType !== "trial") {
-    // The period was first recorded at a placeholder price of 0 (a Stripe invoice counted while still open); its revenue
-    // is what was finally paid.
+  if ((p.price?.amount ?? 0) > 0 && p.periodType !== "trial") {
+    // The period may have been recorded at a placeholder price of 0 (a Stripe invoice counted while still open), by an
+    // earlier request or one running now: its revenue is what was finally paid. Decided by the write, not by `existing`,
+    // which can be an older period (both requests read it before either wrote) or a cached read.
     await db.update(transactions).set({ revenueUsd: priceUsd ?? 0, priceAmount: p.price!.amount, priceCurrency: p.price!.currency, ...taxColumns(p.price) })
       .where(and(eq(transactions.projectId, ctx.projectId), eq(transactions.store, p.store), eq(transactions.storeTransactionId, p.storeTransactionId),
         inArray(transactions.kind, ["purchase", "renewal"]), eq(transactions.revenueUsd, 0)));
@@ -164,6 +179,19 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   };
   if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject);
   const derived = diffSubscription(prev, next, ctx.now);
+  if (placeholder && derived.some((d) => d.type === "INITIAL_PURCHASE" || d.type === "RENEWAL")) {
+    // The request carrying the paid amount may have stored it since this one wrote the period: the event, its webhooks
+    // and the sale use that amount. A write that returns the row, so Hyperdrive's cache cannot answer it.
+    const [paid] = await db.update(subscriptions).set({ priceAmount: sql`${subscriptions.priceAmount}` })
+      .where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey),
+        eq(subscriptions.storeTransactionId, p.storeTransactionId), sql`${subscriptions.priceAmount} > 0`, sql`${subscriptions.periodType} <> 'trial'`))
+      .returning({ amount: subscriptions.priceAmount, currency: subscriptions.priceCurrency, usd: subscriptions.priceUsd });
+    if (paid?.amount && paid.currency) {
+      p = { ...p, price: { amount: paid.amount, currency: paid.currency } };
+      priceUsd = paid.usd;
+      Object.assign(subject, { price: p.price, priceUsd });
+    }
+  }
   for (const d of derived) {
     await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject, now: ctx.now });
     if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: ctx.now }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey)));
@@ -178,6 +206,18 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
         priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now,
         offerType: values.offerType, offerId: values.offerId, ...(kind === "trial" ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
       }).onConflictDoNothing().returning({ id: transactions.id });
+      if ((kind === "purchase" || kind === "renewal") && placeholder && inserted[0]) {
+        // The request carrying the paid amount may have replaced this period's placeholder price before this row existed
+        // (its correction above then found nothing to correct): take the paid amount from the stored period. In every
+        // order one of the two writes sees the other's, so the sale is never left at 0.
+        await db.update(transactions).set({
+          revenueUsd: sql`coalesce(${subscriptions.priceUsd}, 0)`, priceAmount: sql`${subscriptions.priceAmount}`, priceCurrency: sql`${subscriptions.priceCurrency}`,
+          // The placeholder's tax (0) is not the paid amount's; with none stored, readers estimate it from the country.
+          taxAmount: null, taxSource: null,
+        }).from(subscriptions).where(and(eq(transactions.id, inserted[0].id), eq(transactions.revenueUsd, 0),
+          eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey),
+          eq(subscriptions.storeTransactionId, p.storeTransactionId), sql`${subscriptions.priceAmount} > 0`, sql`${subscriptions.periodType} <> 'trial'`));
+      }
       if (kind === "refund" && inserted.length) {
         await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
       }
