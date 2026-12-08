@@ -130,8 +130,9 @@ export const INTEGRATION_EVENTS: Record<IntegrationKind, Concept[] | "all"> = {
 export function sendsEvent(kind: IntegrationKind, event: WebhookEvent): boolean {
   const list = INTEGRATION_EVENTS[kind] as Concept[] | "all" | undefined;
   if (!list) return false;
-  if (list === "all") return true;
   const c = conceptOf(event);
+  // RevenueCat sends experiment exposures to webhooks and Amplitude only, so tools that take every type (BigQuery) do not get them.
+  if (list === "all") return c !== "experiment_exposure";
   return !!c && list.includes(c);
 }
 export const integrationSpec = (k: string) => INTEGRATIONS.find((s) => s.kind === k);

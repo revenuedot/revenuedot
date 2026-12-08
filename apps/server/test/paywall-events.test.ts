@@ -156,6 +156,8 @@ describe("paywall events from /v1/events", () => {
     expect(matches(row(null), o("EXPERIMENT_EXPOSURE"))).toBe(false);
     expect(matches(row(["RENEWAL", "EXPERIMENT_EXPOSURE"]), o("INITIAL_PURCHASE"))).toBe(false);
     expect(matches({ kind: "mixpanel", environment: "both", appId: null, eventTypes: ["EXPERIMENT_EXPOSURE"] } as never, o("EXPERIMENT_EXPOSURE"))).toBe(false);
+    // BigQuery takes every type, but exposures go to webhooks and Amplitude only, as in RevenueCat.
+    expect(matches({ kind: "bigquery", environment: "both", appId: null, eventTypes: ["EXPERIMENT_EXPOSURE"] } as never, o("EXPERIMENT_EXPOSURE"))).toBe(false);
   });
 
   it("paywall types add to an integration's filter instead of narrowing it; funnel types still narrow it", () => {

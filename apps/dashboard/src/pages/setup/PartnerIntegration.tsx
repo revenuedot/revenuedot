@@ -52,7 +52,7 @@ function IntegrationForm({ pid, spec, current, onSaved }: { pid: string; spec: I
   const steps = (INTEGRATION_EVENTS[kind] === "all" ? [] : INTEGRATION_EVENTS[kind] as Concept[]).filter((c) => c !== "test");
   const paywallSteps: Concept[] = steps.filter((c) => PAYWALL_CONCEPTS.includes(c));
   const [paywall, setPaywall] = useState<string[]>(() => (current?.event_types ?? []).filter((t) => PAYWALL_CONCEPTS.includes(t as Concept)));
-  const exposureStep = steps.includes("experiment_exposure");
+  const exposureStep = kind === "amplitude" && steps.includes("experiment_exposure");
   const [exposure, setExposure] = useState(() => (current ? (current.event_types ?? []).includes("experiment_exposure") : true));
 
   async function submit(e: FormEvent) {
