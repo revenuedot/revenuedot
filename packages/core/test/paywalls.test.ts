@@ -108,6 +108,30 @@ describe("template gallery", () => {
     expect(custom.find((c) => c.type === "purchase_button")!.stack.background.value).toEqual({ light: { type: "hex", value: "#ff5500ff" } });
   });
 
+  it("trial_timeline inverts its ink accent in dark mode: button, timeline icons and selected plan border", () => {
+    const all: Json[] = [];
+    forEachComponent(PAYWALL_TEMPLATES.find((t) => t.id === "trial_timeline")!.build().components_config, (c) => all.push(c));
+    const ink = { light: { type: "hex", value: "#111111ff" }, dark: { type: "hex", value: "#fafafaff" } };
+    const cta = all.find((c) => c.type === "purchase_button")!.stack;
+    expect(cta.background.value).toEqual(ink);
+    let ctaText: Json | null = null;
+    forEachComponent(cta, (c) => { if (c.type === "text") ctaText = c; });
+    expect(ctaText!.color).toEqual({ light: { type: "hex", value: "#ffffffff" }, dark: { type: "hex", value: "#111111ff" } });
+    const timeline = all.find((c) => c.type === "timeline")!;
+    expect(timeline.items).toHaveLength(3);
+    for (const it of timeline.items) {
+      expect(it.icon.icon_background.color).toEqual(ink);
+      expect(it.icon.color).toEqual({ light: { type: "hex", value: "#ffffffff" }, dark: { type: "hex", value: "#111111ff" } });
+    }
+    for (const p of all.filter((c) => c.type === "package")) {
+      expect(p.stack.overrides[0].properties.border.color).toEqual(ink);
+    }
+    // A customer's accent still applies in both modes.
+    const custom: Json[] = [];
+    forEachComponent(PAYWALL_TEMPLATES.find((t) => t.id === "trial_timeline")!.build({ colors: { accent: "#ff5500" } }).components_config, (c) => custom.push(c));
+    expect(custom.find((c) => c.type === "purchase_button")!.stack.background.value).toEqual({ light: { type: "hex", value: "#ff5500ff" } });
+  });
+
   it("uses the components its metadata promises: a timeline, tabs, a carousel, a countdown, an image when given one", () => {
     const types = (id: string, input = {}) => { const s = new Set<string>(); forEachComponent(PAYWALL_TEMPLATES.find((t) => t.id === id)!.build(input).components_config, (c) => s.add(c.type)); return s; };
     expect(types("trial_timeline").has("timeline")).toBe(true);
