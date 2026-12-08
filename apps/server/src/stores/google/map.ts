@@ -1,7 +1,7 @@
 import type { OfferType, PeriodType, Price } from "@revenuedot/core";
 import { addDuration } from "../test-store.js";
 import type { VerifiedOneTime, VerifiedSubscription } from "../types.js";
-import type { Money, ProductPurchase, SubscriptionPurchaseV2 } from "./api.js";
+import { readTimeOf, type Money, type ProductPurchase, type SubscriptionPurchaseV2 } from "./api.js";
 
 export interface Catalog { productType: (storeId: string) => string | null; productDuration: (storeId: string) => string | null }
 
@@ -181,6 +181,8 @@ export function mapSubscription(sub: SubscriptionPurchaseV2, token: string, ctx:
     cancelReason, priceIncreaseStatus, replacesStoreKey: sub.linkedPurchaseToken ?? null,
     cancelSurveyReason: cancel?.userInitiatedCancellation?.cancelSurveyResult?.reason ?? (unsubscribeDetectedAt ? undefined : null),
     ...offerOf(sub, orderId),
+    // When Google answered the read this state comes from (api.ts readTimeOf): an older read never replaces a newer one.
+    storeVersion: readTimeOf(sub),
   };
 }
 

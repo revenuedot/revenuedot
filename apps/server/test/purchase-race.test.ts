@@ -858,6 +858,53 @@ describe("a stale request for the same period start", () => {
     const proration = mapSubscription({ ...base, latest_invoice: { id: "in_pr", created: NOW / 1000 + 900, status: "paid", paid: true, amount_paid: 120, currency: "usd", billing_reason: "subscription_update" } } as never, { catalog, now: new Date(NOW), registerOn: "invoice_paid" as never, stored });
     expect([proration.storeTransactionId, proration.storeVersion?.getTime()]).toEqual(["in_p", NOW + 5000]);
   });
+
+  describe("a StoreKit 1 receipt (no version) for an App Store period stored with Apple's signedDate", () => {
+    const KEY = "2000000000000100";
+    const apple = (tx: string, version: number | null, expires = NOW + 30 * DAY) => ({
+      kind: "subscription", store: "app_store", storeKey: KEY, productIdentifier: "pro_monthly", isSandbox: true,
+      purchaseDate: new Date(NOW), originalPurchaseDate: new Date(NOW), expiresDate: new Date(expires),
+      periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: tx, originalTransactionId: KEY,
+      unsubscribeDetectedAt: null, price: { amount: 9.99, currency: "USD" }, storeVersion: version === null ? null : new Date(version),
+    }) as unknown as VerifiedPurchase;
+    const row = async () => (await h.db.select().from(schema.subscriptions).where(and(eq(schema.subscriptions.projectId, "proj1"), eq(schema.subscriptions.storeKey, KEY))))[0]!;
+    const start = async (user: string) => {
+      const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+      await applyPurchases(h.db, customer, [apple("2000000000000200", NOW + 1000)], ctx(user));
+      return customer;
+    };
+
+    it("a stale duplicate (an older transaction id, nothing newer) stays refused", async () => {
+      const customer = await start("sk1_stale");
+      await applyPurchases(h.db, customer, [apple("2000000000000150", null)], ctx("sk1_stale"));
+      expect([(await row()).storeTransactionId, (await row()).storeVersion?.getTime()]).toEqual(["2000000000000200", NOW + 1000]);
+    });
+
+    it("a later end for the same start applies, and keeps the stored version", async () => {
+      const customer = await start("sk1_later_end");
+      await applyPurchases(h.db, customer, [apple("2000000000000150", null, NOW + 37 * DAY)], ctx("sk1_later_end"));
+      const r = await row();
+      expect([r.storeTransactionId, r.expiresDate?.getTime(), r.storeVersion?.getTime()]).toEqual(["2000000000000150", NOW + 37 * DAY, NOW + 1000]);
+      // A copy of the older end afterwards is stale again.
+      await applyPurchases(h.db, customer, [apple("2000000000000200", null)], ctx("sk1_later_end"));
+      expect((await row()).expiresDate?.getTime()).toBe(NOW + 37 * DAY);
+    });
+
+    it("a later App Store transaction id with the same end applies (Apple numbers transactions in increasing order)", async () => {
+      const customer = await start("sk1_later_tx");
+      await applyPurchases(h.db, customer, [apple("2000000000000201", null)], ctx("sk1_later_tx"));
+      expect((await row()).storeTransactionId).toBe("2000000000000201");
+      // A shorter id is an older one; the stored id stays.
+      await applyPurchases(h.db, customer, [apple("999999999999999", null)], ctx("sk1_later_tx"));
+      expect((await row()).storeTransactionId).toBe("2000000000000201");
+    });
+
+    it("an earlier end for the same start stays refused even with a later transaction id", async () => {
+      const customer = await start("sk1_earlier_end");
+      await applyPurchases(h.db, customer, [apple("2000000000000300", null, NOW + 20 * DAY)], ctx("sk1_earlier_end"));
+      expect([(await row()).storeTransactionId, (await row()).expiresDate?.getTime()]).toEqual(["2000000000000200", NOW + 30 * DAY]);
+    });
+  });
 });
 
 // #203 follow-up case 4: RevenueCat never corrects a sent event's price, so a sale recorded at a placeholder of 0 holds
@@ -921,6 +968,63 @@ describe("a sale event recorded at a placeholder price of 0", () => {
     const ds = await h.db.select().from(schema.webhookDeliveries);
     expect(ds.map((d) => d.nextAttemptAt.getTime())).toEqual([NOW, NOW]);
   });
+
+  it("a real $0 sale (Stripe says the invoice is paid at 0, a 100% coupon) goes out at once, at 0", async () => {
+    const user = "hold_free";
+    const { deliverDue } = await import("../src/services/webhooks.js");
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    await applyPurchases(h.db, customer, [{ ...(period(0) as object), priceFinal: true } as unknown as VerifiedPurchase], ctx(user));
+    const ds = await h.db.select().from(schema.webhookDeliveries);
+    expect(ds.map((d) => d.nextAttemptAt.getTime())).toEqual([NOW]);
+    await deliverDue(h.db, fetchImpl, new Date(NOW));
+    expect(sent).toEqual([{ type: "INITIAL_PURCHASE", price: 0 }]);
+    const [t] = await h.db.select().from(schema.transactions).where(eq(schema.transactions.storeTransactionId, "in_hold"));
+    expect(t!.revenueUsd).toBe(0);
+  });
+
+  it("a placeholder recorded the sale first; the request that knows the 0 is final releases its held deliveries", async () => {
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", "hold_late_final", new Date(NOW));
+    await applyPurchases(h.db, customer, [period(0)], ctx("hold_late_final"));
+    expect((await h.db.select().from(schema.webhookDeliveries)).map((d) => d.nextAttemptAt.getTime())).toEqual([NOW + 120_000]);
+    // The same sale read again with an older stored state (both requests read before either wrote).
+    const { recordEvent } = await import("../src/services/events.js");
+    const [ev] = await h.db.select().from(schema.events).where(eq(schema.events.type, "INITIAL_PURCHASE"));
+    const p = (ev!.payload as { event: Record<string, unknown> }).event;
+    await recordEvent(h.db, { projectId: "proj1", appId: "app_ios", customer, appUserId: "hold_late_final", derived: { type: "INITIAL_PURCHASE" } as never,
+      subject: { store: "stripe", productId: "pro_monthly", periodType: "normal", purchasedAt: new Date(NOW), expiresAt: new Date(NOW + 30 * DAY), transactionId: String(p.transaction_id), originalTransactionId: SUB, isSandbox: true, isFamilyShare: false, price: { amount: 0, currency: "USD" }, priceUsd: 0 } as never,
+      now: new Date(NOW + 5000), priceFinal: true });
+    expect((await h.db.select().from(schema.webhookDeliveries)).map((d) => d.nextAttemptAt.getTime())).toEqual([NOW + 5000]);
+  });
+
+  it("a one-time Checkout purchase at 0 (a completed session) goes out at once", async () => {
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", "hold_once", new Date(NOW));
+    const once = { kind: "non_subscription", store: "stripe", productIdentifier: "lifetime", storeTransactionId: "pi_free", isSandbox: true, isConsumable: false,
+      purchaseDate: new Date(NOW), refundedAt: null, price: { amount: 0, currency: "USD" }, priceFinal: true } as unknown as VerifiedPurchase;
+    await applyPurchases(h.db, customer, [once], ctx("hold_once"));
+    const ds = await h.db.select().from(schema.webhookDeliveries);
+    expect(ds.map((d) => d.nextAttemptAt.getTime())).toEqual([NOW]);
+  });
+
+  it("Stripe: a paid invoice is final (a 0 from a 100% coupon too); an open invoice, a proration or no invoice is not", async () => {
+    const { mapSubscription, mapCheckoutOneTime } = await import("../src/stores/stripe/map.js");
+    const catalog = { productType: () => "subscription", productDuration: () => "P1M" } as never;
+    const base = { id: "sub_free", status: "active", livemode: false, customer: "cus_1", start_date: NOW / 1000, current_period_start: NOW / 1000, current_period_end: (NOW + 30 * DAY) / 1000,
+      items: { data: [{ price: { id: "price_m", currency: "usd", unit_amount: 999, recurring: { interval: "month" } }, quantity: 1, current_period_start: NOW / 1000, current_period_end: (NOW + 30 * DAY) / 1000 }] } };
+    const free = mapSubscription({ ...base, latest_invoice: { id: "in_free", created: NOW / 1000, status: "paid", amount_paid: 0, amount_due: 0, total: 0, currency: "usd", billing_reason: "subscription_create",
+      discounts: [{ id: "di_1", coupon: { id: "FULL" } }], total_discount_amounts: [{ amount: 999 }] } } as never, { catalog, now: new Date(NOW), registerOn: "invoice_paid" as never });
+    expect([free.price?.amount, free.priceFinal, free.offerType]).toEqual([0, true, "promotional"]);
+    const open = mapSubscription({ ...base, latest_invoice: { id: "in_open0", created: NOW / 1000, status: "open", amount_paid: 0, amount_due: 0, total: 0, currency: "usd", billing_reason: "subscription_create" } } as never,
+      { catalog, now: new Date(NOW), registerOn: "invoice_created" as never });
+    expect(open.priceFinal).toBe(false);
+    const stored = { storeTransactionId: "in_free", purchaseDate: new Date(NOW), price: { amount: 0, currency: "USD" }, storeVersion: new Date(NOW) };
+    const proration = mapSubscription({ ...base, latest_invoice: { id: "in_pr0", created: NOW / 1000 + 60, status: "paid", amount_paid: 0, currency: "usd", billing_reason: "subscription_update" } } as never,
+      { catalog, now: new Date(NOW), registerOn: "invoice_paid" as never, stored });
+    expect(proration.priceFinal).toBe(false);
+    expect(mapSubscription(base as never, { catalog, now: new Date(NOW), registerOn: "invoice_paid" as never }).priceFinal).toBe(false);
+    const [one] = mapCheckoutOneTime({ id: "cs_free", mode: "payment", livemode: false, created: NOW / 1000, payment_intent: "pi_free", currency: "usd",
+      line_items: { data: [{ price: { id: "price_l", currency: "usd", unit_amount: 4999 }, quantity: 1, amount_total: 0, amount_tax: 0, currency: "usd" }] } } as never, { catalog, now: new Date(NOW) });
+    expect([one!.price?.amount, one!.priceFinal]).toEqual([0, true]);
+  });
 });
 
 // #203 follow-up case 5: a live sale event written without a dedup key (a server from before migration 0050 during a
@@ -948,5 +1052,80 @@ describe("sale events written without a dedup key", () => {
       WHERE (SELECT set_config('revenuedot.restoring', 'on', true)) IS NOT NULL`);
     const [d] = await h.db.select().from(schema.events).where(eq(schema.events.id, "EVT_RESTORED_DUP"));
     expect(d!.dedupKey).toBeNull();
+  });
+});
+
+// Migration 0052: events written without a dedup key (lifecycle events before 0051, sale rows the trigger skipped) take
+// one; duplicates stay keyless and no row is removed. The migration's statements run again here over rows written now.
+describe("migration 0052 keys the events written without one", () => {
+  const migration = async () => {
+    const { readFileSync } = await import("node:fs");
+    const { sql } = await import("drizzle-orm");
+    const text = readFileSync(new URL("../../../packages/db/migrations/0052_event_dedup_backfill.sql", import.meta.url), "utf8");
+    await h.db.transaction(async (tx) => {
+      for (const st of text.split("--> statement-breakpoint").map((x) => x.trim()).filter(Boolean)) await tx.execute(sql.raw(st));
+    });
+  };
+
+  it("keys sales and lifecycle events as live requests do, counts history back from -1, leaves duplicates and TRANSFER keyless", async () => {
+    const OLD = NOW - 90 * DAY;
+    const user = "backfill_user";
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
+    const c = { projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice: false };
+    const chain = (store: string, key: string, tx: string) => ({
+      kind: "subscription", store, storeKey: key, productIdentifier: "pro_monthly", isSandbox: true,
+      purchaseDate: new Date(NOW - 10 * DAY), originalPurchaseDate: new Date(NOW - 40 * DAY), expiresDate: new Date(NOW + 20 * DAY),
+      periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: tx, originalTransactionId: key, unsubscribeDetectedAt: null, price: { amount: 9.99, currency: "USD" },
+    }) as unknown as VerifiedPurchase;
+    await applyPurchases(h.db, customer, [chain("app_store", "1000", "1003"), chain("stripe", "sub_bf", "in_bf"),
+      { kind: "non_subscription", store: "app_store", productIdentifier: "lifetime", storeTransactionId: "2000", isSandbox: true, isConsumable: false, purchaseDate: new Date(NOW - 5 * DAY), refundedAt: null, price: { amount: 19.99, currency: "USD" } } as unknown as VerifiedPurchase], c);
+    let n = 0;
+    const ev = (type: string, at: number, p: Record<string, unknown>, dedupKey: string | null = null) => ({
+      id: `EVT_BF_${++n}`, projectId: "proj1", customerId: customer.id, type, environment: "sandbox", appId: "app_ios",
+      payload: { api_version: "1.0", event: { type, ...p } }, eventTimestampMs: at, createdAt: new Date(at), dedupKey,
+    });
+    const apple = { store: "APP_STORE", transaction_id: "1003", original_transaction_id: "1000" };
+    const ext = { ...apple, expiration_at_ms: NOW + 20 * DAY };
+    await h.db.insert(schema.events).values([
+      ev("CANCELLATION", OLD + 1000, { ...apple, cancel_reason: "UNSUBSCRIBE" }),
+      ev("UNCANCELLATION", OLD + 2000, apple),
+      ev("CANCELLATION", OLD + 3000, { ...apple, cancel_reason: "UNSUBSCRIBE" }),
+      ev("CANCELLATION", OLD + 3500, { ...apple, cancel_reason: "UNSUBSCRIBE" }), // the same cancellation announced twice
+      ev("CANCELLATION", OLD + 4000, { ...apple, cancel_reason: "CUSTOMER_SUPPORT" }), // a refund
+      ev("BILLING_ISSUE", OLD + 5000, { store: "STRIPE", transaction_id: "in_bf", original_transaction_id: "sub_bf" }),
+      ev("CANCELLATION", OLD + 6000, { store: "APP_STORE", transaction_id: "2000", original_transaction_id: "2000", cancel_reason: "CUSTOMER_SUPPORT" }),
+      ev("SUBSCRIPTION_EXTENDED", OLD + 7000, ext),
+      ev("SUBSCRIPTION_EXTENDED", OLD + 7500, ext),
+      ev("TRANSFER", OLD + 8000, { store: "APP_STORE" }),
+      ev("RENEWAL", OLD + 9000, { store: "APP_STORE", transaction_id: "1002" }), // sales the trigger skipped (old-dated)
+      ev("RENEWAL", OLD + 9500, { store: "APP_STORE", transaction_id: "1002" }),
+      ev("INITIAL_PURCHASE", OLD + 9600, { store: "APP_STORE", transaction_id: "1003" }), // its key is held by the live event
+      ev("CANCELLATION", NOW + 1000, { ...apple, cancel_reason: "UNSUBSCRIBE" }, "CANCELLATION:APP_STORE:1000:1"), // a live one since 0051
+      ev("CANCELLATION", OLD + 9700, { store: "APP_STORE", transaction_id: "9999", original_transaction_id: "unknown_chain", cancel_reason: "UNSUBSCRIBE" }),
+    ]);
+    // The live CANCELLATION above came from the chain's first counted change since 0051.
+    await h.db.update(schema.subscriptions).set({ unsubscribeFlips: 1 }).where(eq(schema.subscriptions.storeKey, "1000"));
+    const before = (await h.db.select().from(schema.events)).length;
+    await migration();
+    const rows = await h.db.select().from(schema.events);
+    expect(rows).toHaveLength(before);
+    const key = (i: number) => rows.find((r) => r.id === `EVT_BF_${i}`)!.dedupKey;
+    expect([1, 2, 3, 4, 5].map(key)).toEqual(["CANCELLATION:APP_STORE:1000:-3", "UNCANCELLATION:APP_STORE:1000:-2", "CANCELLATION:APP_STORE:1000:-1", null, "REFUND:APP_STORE:1000:-1"]);
+    expect(key(6)).toBe("BILLING_ISSUE:STRIPE:sub_bf:-1");
+    expect(key(7)).toBe("REFUND:ONCE:APP_STORE:2000:-1");
+    // SUBSCRIPTION_EXTENDED takes exactly the key a live request gives it, so a late copy of that extension is refused.
+    const { lifecycleKey } = await import("../src/services/purchases.js");
+    const live = lifecycleKey("APP_STORE:1000", { type: "SUBSCRIPTION_EXTENDED" } as never, {} as never, { storeTransactionId: "1003", expiresDate: new Date(NOW + 20 * DAY) });
+    expect([key(8), key(9)]).toEqual([live, null]);
+    expect([key(10), key(11), key(12), key(13), key(14), key(15)]).toEqual([null, "RENEWAL:APP_STORE:1002", null, null, "CANCELLATION:APP_STORE:1000:1", null]);
+    // Every key is unique (the index would have refused otherwise) and a live change after the backfill still records.
+    await applyPurchases(h.db, customer, [{ ...(chain("app_store", "1000", "1003") as object), unsubscribeDetectedAt: new Date(NOW) } as unknown as VerifiedPurchase], { ...c, now: new Date(NOW + 2000) });
+    const cancels = (await h.db.select().from(schema.events)).filter((r) => r.type === "CANCELLATION" && r.createdAt.getTime() === NOW + 2000);
+    expect(cancels.map((r) => r.dedupKey)).toEqual(["CANCELLATION:APP_STORE:1000:2"]);
+  });
+
+  it("runs on a database with nothing to key", async () => {
+    await migration();
+    expect(await h.db.select().from(schema.events)).toEqual([]);
   });
 });

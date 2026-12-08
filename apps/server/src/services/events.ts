@@ -75,10 +75,18 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
     // Two requests recording the same change at once (both read the state before it): the unique key keeps one event,
     // and only the request whose insert landed queues the webhooks. Decided by the write, never by a (cached) read.
     const inserted = await db.insert(events).values(row).onConflictDoNothing().returning({ id: events.id });
-    if (!inserted.length) return null;
+    if (!inserted.length) {
+      // A request that read the sale before Stripe settled it recorded it first, held as a placeholder of 0. This one
+      // knows the 0 is final (a 100% coupon): the held deliveries go out now. Found by a write, not a cached read.
+      if (opts.priceFinal && SALE_EVENTS.has(type)) {
+        const [held] = await db.update(events).set({ id: sql`${events.id}` }).where(and(eq(events.projectId, projectId), eq(events.dedupKey, dedupKey))).returning({ id: events.id });
+        if (held) await releaseHeld(db, held.id, now);
+      }
+      return null;
+    }
   } else await db.insert(events).values(row);
   // A sale announced at a placeholder price of 0 waits for the paid amount before its webhooks go out (see SETTLE_MS).
-  const held = placeholderSale(type, event);
+  const held = !opts.priceFinal && placeholderSale(type, event);
   await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event, held ? new Date(now.getTime() + SETTLE_MS) : now);
   // The paid request may have repriced the event between its insert and these deliveries: release them if so.
   if (held) await releaseHeld(db, id, now, true);
@@ -90,7 +98,8 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
  * Stripe invoice was still open) wait before their first attempt. The request carrying the paid amount usually lands
  * within seconds and reprices the stored event, which releases them at once (repriceZeroSaleEvent); otherwise they go
  * out after this window with what is stored then. RevenueCat never corrects a sent event's price, so neither do we:
- * the price is settled before the first send instead. A sale that really costs 0 (a 100% coupon) is sent after the wait.
+ * the price is settled before the first send instead. A sale whose 0 Stripe reports as final (a paid invoice that totals
+ * 0, e.g. a 100% coupon; a completed Checkout Session) is sent at once.
  */
 export const SETTLE_MS = 2 * 60_000;
 
@@ -149,6 +158,8 @@ type EventOptions = {
   extra?: Record<string, unknown>;
   /** The change's de-duplication key (events.dedup_key); sales default to saleEventKey. */
   dedupKey?: string | null;
+  /** The sale's price is final (a paid Stripe invoice, even one that totals 0): its webhooks never wait for a paid amount. */
+  priceFinal?: boolean;
 };
 
 /** The webhook body of a lifecycle event (not stored). */
