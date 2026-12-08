@@ -90,10 +90,10 @@ async function resolveOwnership(db: DB, current: CustomerRow, existingOwnerId: s
   return { owner: current, transferFrom: prevOwner };
 }
 
-async function applySubscription(db: DB, customer: CustomerRow, p: Extract<VerifiedPurchase, { kind: "subscription" }>, ctx: ApplyContext) {
+async function applySubscription(db: DB, customer: CustomerRow, p: Extract<VerifiedPurchase, { kind: "subscription" }>, ctx: ApplyContext, known?: typeof subscriptions.$inferSelect) {
   // A chain imported before its real store key was known takes that key now (instead of a second row and a false INITIAL_PURCHASE).
-  await adoptImportedChain(db, ctx.projectId, p, customer.id);
-  const [existing] = await db.select().from(subscriptions)
+  if (!known) await adoptImportedChain(db, ctx.projectId, p, customer.id);
+  const [existing] = known ? [known] : await db.select().from(subscriptions)
     .where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey))).limit(1);
   let owner = customer;
   let transferFrom: CustomerRow | undefined;
@@ -129,11 +129,15 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   const subId = existing?.id ?? newId("sub_", 16);
   if (existing) await db.update(subscriptions).set(values).where(eq(subscriptions.id, existing.id));
   else {
-    const [inserted] = await db.insert(subscriptions).values({ id: subId, ...values })
-      .onConflictDoNothing({ target: [subscriptions.projectId, subscriptions.store, subscriptions.storeKey] }).returning({ id: subscriptions.id });
     // Another request stored this chain between the read and the insert (a web checkout's success page and Stripe's
-    // webhook at once, two receipt posts): apply over its row, so the purchase is recorded and announced once.
-    if (!inserted) return applySubscription(db, customer, p, ctx);
+    // webhook at once, two receipt posts): this write hands back its row (a no-op update, never a read that Hyperdrive
+    // could answer from its cache) and the purchase is applied over it, so it is recorded and announced once. At most
+    // one more pass: that pass starts from the row and never inserts.
+    const [row] = await db.insert(subscriptions).values({ id: subId, ...values })
+      .onConflictDoUpdate({ target: [subscriptions.projectId, subscriptions.store, subscriptions.storeKey], set: { id: sql`${subscriptions.id}` } })
+      .returning();
+    if (!row) throw new Error(`Saving subscription ${p.store}/${p.storeKey} returned no row`);
+    if (row.id !== subId) return applySubscription(db, customer, p, ctx, row);
   }
   if (existing && existing.storeTransactionId === p.storeTransactionId && existing.priceAmount === 0 && (p.price?.amount ?? 0) > 0
     && existing.periodType !== "trial" && p.periodType !== "trial") {
