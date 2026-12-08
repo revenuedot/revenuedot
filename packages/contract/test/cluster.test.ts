@@ -106,7 +106,7 @@ describe("background work run twice at once", () => {
     const [firstDelivery] = await h.db.select().from(schema.webhookDeliveries);
     // A second event for the same customer at the same instant (a store notification can record two), one millisecond
     // later in recording order, and its delivery stored ahead of the first one's.
-    await h.db.insert(schema.events).values({ ...first!, id: "EV-SECOND", type: "CANCELLATION", payload: { api_version: "1.0", event: { id: "EV-SECOND", type: "CANCELLATION" } }, createdAt: new Date(first!.createdAt.getTime() + 1) });
+    await h.db.insert(schema.events).values({ ...first!, id: "EV-SECOND", type: "CANCELLATION", dedupKey: null, payload: { api_version: "1.0", event: { id: "EV-SECOND", type: "CANCELLATION" } }, createdAt: new Date(first!.createdAt.getTime() + 1) });
     await h.db.delete(schema.webhookDeliveries);
     await h.db.insert(schema.webhookDeliveries).values({ id: "d-second", webhookId: "wh1", eventId: "EV-SECOND", nextAttemptAt: h.now(), createdAt: h.now() });
     await h.db.insert(schema.webhookDeliveries).values({ ...firstDelivery!, id: "d-first" });
