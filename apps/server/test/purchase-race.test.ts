@@ -114,7 +114,7 @@ describe("one purchase applied by several requests at once", () => {
       expect(txns).toHaveLength(1);
     });
 
-    it("four requests for one new subscription at once: one row, one INITIAL_PURCHASE, at most two insert attempts each", async () => {
+    it("four requests for one new subscription at once: one row, one INITIAL_PURCHASE, one insert attempt each", async () => {
       const user = "stale_sub_race";
       const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW));
       const ctx = { projectId: "proj1", appId: "app_ios", appUserId: user, now: new Date(NOW), fromDevice: false };
