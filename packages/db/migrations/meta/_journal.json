@@ -355,8 +355,15 @@
     {
       "idx": 53,
       "version": "7",
-      "when": 1797264253146,
-      "tag": "0053_nonsub_store_version",
+      "when": 1797264519525,
+      "tag": "0053_product_edit_steps",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797267445937,
+      "tag": "0054_nonsub_store_version",
       "breakpoints": true
     }
   ]

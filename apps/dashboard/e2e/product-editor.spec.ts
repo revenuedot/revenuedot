@@ -7,6 +7,9 @@
  *   - Product editor: select, download the CSV, a broken file, a file with every kind of error, the review diff,
  *     commit with a price the App Store has no price point for and a store outage, retry, the Files tab; Google Play
  *     with a one-time product that cannot be chosen, a price Play refuses, a new base plan.
+ *   - App Store availability (issue #212): nothing preselected, commit held until chosen, all territories with an
+ *     exclusion and the future-territories policy, steps per product apart from prices; a failed availability holds
+ *     the prices and Retry finishes on the same product.
  *   - Create with AI: products approved, an offering denied then approved.
  *   - A viewer reads and downloads but cannot upload, commit, refresh or use Create with AI. Phone width, dark theme,
  *     no console errors.
@@ -151,8 +154,25 @@ test("store prices, the product editor and Create with AI", async ({ page, baseU
     await expect(page.getByLabel("Keep existing subscribers on their current price")).toBeChecked();
     await page.getByLabel("Keep existing subscribers on their current price").uncheck();
     await expect(page.getByLabel("Keep existing subscribers on their current price")).not.toBeChecked();
+    // The new subscription's availability is chosen before the commit (issue #212); nothing is preselected.
+    const setup = page.getByTestId("pe-setup");
+    await expect(setup.getByRole("row", { name: "focus_pro_quarterly" })).toContainText("Not chosen");
+    await expect(setup.getByRole("row", { name: "focus_pro_monthly" })).toContainText("Left as it is");
+    await expect(page.getByTestId("pe-avail-needed")).toHaveText("Choose where the new product is sold first.");
+    await expect(page.getByRole("button", { name: "Commit 5 changes to App Store Connect" })).toBeDisabled();
+    const avail = page.getByTestId("pe-avail");
+    for (const name of ["All current territories (12)", "Only the ones I choose", "Add them automatically", "Don't add them"]) await expect(avail.getByRole("radio", { name })).not.toBeChecked();
+    await avail.getByText("All current territories (12)").click();
+    await avail.getByRole("checkbox", { name: "Leave out MEX" }).check();
+    await expect(page.getByTestId("pe-avail-count")).toHaveText("Sold in 11 of 12 · leaving out MEX");
+    await expect(avail.getByRole("button", { name: "Save availability" })).toBeDisabled();
+    await avail.getByText("Don't add them").click();
+    await avail.getByRole("button", { name: "Save availability" }).click();
+    await expect(page.getByTestId("pe-avail-saved")).toHaveText("Saved: all current territories except MEX (11); territories Apple adds later: not added.");
+    await expect(setup.getByRole("row", { name: "focus_pro_quarterly" })).toContainText("Will set: 11 territories");
     expect((await page.request.post(`${WEB}/__stores/editor/fail`, { data: { store: "asc", method: "POST", path_includes: "/v1/subscriptionPrices", territory: "GBR", status: 500, message: "An unexpected error occurred on the server side.", times: 1 } })).ok()).toBe(true);
     await page.getByRole("button", { name: "Commit 5 changes to App Store Connect" }).click();
+    await expect(page.getByTestId("pe-confirm-avail")).toHaveText("Sets where 1 product is sold, before any price: all current territories except MEX (11); territories Apple adds later: not added.");
     await page.getByRole("dialog", { name: "Commit to App Store Connect?" }).getByRole("button", { name: "Commit 5 changes" }).click();
     await expect(page.getByTestId("pe-status")).toHaveText("Partly committed", { timeout: 30_000 });
     await expect(diff.getByRole("row", { name: /^JPN JPY/ })).toContainText("The App Store has no price of 1600 JPY in JPN. The nearest App Store prices are 1500 and 1650.");
@@ -160,6 +180,10 @@ test("store prices, the product editor and Create with AI", async ({ page, baseU
     expect((await storePrice("asc", "focus_pro_monthly", "USA")).price).toBe("10.99");
     expect((await storePrice("asc", "focus_lifetime", "USA")).price).toBe("119.99");
     expect((await storePrice("asc", "focus_pro_quarterly", "USA")).price).toBe("24.99");
+    await expect(setup.getByRole("row", { name: "focus_pro_quarterly" })).toContainText("Created");
+    await expect(setup.getByRole("row", { name: "focus_pro_quarterly" })).toContainText("11 territories");
+    await expect(setup.getByRole("row", { name: "focus_pro_quarterly" })).toContainText("+11 · −0 · later territories not added");
+    expect(await (await page.request.get(`${WEB}/__stores/editor/availability?product=focus_pro_quarterly`)).json()).toEqual({ territories: ["AUS", "BRA", "CAN", "CHE", "DEU", "FRA", "GBR", "IND", "JPN", "KOR", "USA"], available_in_new_territories: false });
     await page.getByRole("button", { name: "Retry 2 failed" }).click();
     await expect(page.getByRole("button", { name: "Retry 1 failed" })).toBeVisible({ timeout: 30_000 });
     expect((await storePrice("asc", "focus_pro_quarterly", "GBR")).price).toBe("19.99");
@@ -181,6 +205,44 @@ test("store prices, the product editor and Create with AI", async ({ page, baseU
     // The Products page shows the committed prices.
     await page.goto(`${base}/products`);
     await expect(page.getByRole("region", { name: "Focus iOS products" }).getByRole("row", { name: /focus_pro_monthly/ })).toContainText("$10.99/month");
+  });
+
+  let readyEdit = "";
+  await test.step("App Store availability: a failed availability holds the prices; Retry finishes on the same product", async () => {
+    await page.goto(`${base}/product-editor?app=${ios}`);
+    writeFileSync(join(dir, "themes.csv"), ["store_identifier,display_name,type,duration,group,territory,currency,price,action", "focus_themes,Themes,non_consumable,,,USA,USD,4.99,create", "focus_themes,,,,,GBR,GBP,4.99,create"].join("\r\n"));
+    await page.locator("#pe-file").setInputFiles(join(dir, "themes.csv"));
+    const avail = page.getByTestId("pe-avail");
+    await avail.getByText("Only the ones I choose").click();
+    await avail.getByRole("checkbox", { name: "Sell in USA" }).check();
+    await avail.getByLabel("Find a territory").fill("gb");
+    await avail.getByRole("checkbox", { name: "Sell in GBR" }).check();
+    await expect(page.getByTestId("pe-avail-count")).toHaveText("2 chosen");
+    await avail.getByText("Add them automatically").click();
+    await avail.getByRole("button", { name: "Save availability" }).click();
+    await expect(page.getByTestId("pe-avail-saved")).toHaveText("Saved: only GBR, USA; territories Apple adds later: added automatically.");
+    expect((await page.request.post(`${WEB}/__stores/editor/fail`, { data: { store: "asc", method: "POST", path_includes: "/v1/inAppPurchaseAvailabilities", status: 500, message: "An unexpected error occurred on the server side.", times: 1 } })).ok()).toBe(true);
+    await page.getByRole("button", { name: "Commit 2 changes to App Store Connect" }).click();
+    await page.getByRole("dialog", { name: "Commit to App Store Connect?" }).getByRole("button", { name: "Commit 2 changes" }).click();
+    await expect(page.getByTestId("pe-status")).toHaveText("Partly committed", { timeout: 30_000 });
+    const row = page.getByTestId("pe-setup").getByRole("row", { name: "focus_themes" });
+    await expect(row).toContainText("Created");
+    await expect(page.getByTestId("pe-availability-error-focus_themes")).toContainText("App Store Connect is not responding");
+    await expect(row).toContainText("0 written · 2 failed");
+    await expect(page.getByTestId("pe-diff").getByRole("row", { name: /^USA USD/ })).toContainText("Not priced: availability did not save, and prices wait for it.");
+    expect((await storePrice("asc", "focus_themes", "USA")).price).toBeNull();
+    await page.getByRole("button", { name: "Retry 1 failed step and 2 prices" }).click();
+    await expect(page.getByTestId("pe-status")).toHaveText("Committed", { timeout: 30_000 });
+    await expect(row).toContainText("2 territories");
+    await expect(row).toContainText("2 written");
+    expect(await (await page.request.get(`${WEB}/__stores/editor/availability?product=focus_themes`)).json()).toEqual({ territories: ["GBR", "USA"], available_in_new_territories: true });
+    expect((await storePrice("asc", "focus_themes", "USA")).price).toBe("4.99");
+    // A file left in review, for the phone and dark checks.
+    await page.getByRole("button", { name: "Back to products" }).click();
+    writeFileSync(join(dir, "ready.csv"), ["store_identifier,display_name,type,duration,group,territory,currency,price,action", "focus_stickers,Stickers,consumable,,,USA,USD,0.99,create"].join("\r\n"));
+    await page.locator("#pe-file").setInputFiles(join(dir, "ready.csv"));
+    await expect(page.getByTestId("pe-avail")).toBeVisible();
+    readyEdit = new URL(page.url()).searchParams.get("edit")!;
   });
 
   await test.step("Product editor, Google Play: one-time products not selectable, a price Play refuses, a new base plan", async () => {
@@ -283,9 +345,14 @@ test("store prices, the product editor and Create with AI", async ({ page, baseU
   await test.step("Phone width and dark theme", async () => {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const path of ["/products", `/product-editor?app=${ios}`, `/products/${monthly}`]) {
+    for (const path of ["/products", `/product-editor?app=${ios}`, `/products/${monthly}`, `/product-editor?app=${ios}&edit=${readyEdit}`]) {
       await page.goto(`${base}${path}`);
       await page.waitForLoadState("networkidle");
+      if (path.includes("edit=")) {
+        await page.getByTestId("pe-avail").getByText("All current territories (12)").click();
+        await expect(page.getByTestId("pe-terr")).toBeVisible();
+        await page.screenshot({ path: join(dir, "availability-390-dark.png"), fullPage: true });
+      }
       const [scroll, client] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
       expect(scroll, `${path} scrolls sideways at 390px`).toBeLessThanOrEqual(client);
     }

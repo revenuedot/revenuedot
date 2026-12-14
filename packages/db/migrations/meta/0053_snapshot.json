@@ -1,5 +1,5 @@
 {
-  "id": "c77e6409-af55-4fb7-9308-882ac06dd6f3",
+  "id": "f1d545bc-a3ce-4911-b6da-3e3bdb6c2a95",
   "prevId": "d919981d-493b-4786-8080-eba177f9c407",
   "version": "7",
   "dialect": "postgresql",
@@ -7264,12 +7264,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
-        },
-        "store_version": {
-          "name": "store_version",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -8367,6 +8361,13 @@
         },
         "created": {
           "name": "created",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "steps": {
+          "name": "steps",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,

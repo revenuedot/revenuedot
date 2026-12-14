@@ -5,6 +5,9 @@
  * `included` and `links.next` paging, price points whose ids encode product, territory and tier like Apple's, price
  * schedules that replace manual prices, base plans with `regionalConfigs` priced in Google's Money, `pageToken` paging,
  * the `regionsVersion.version` and `updateMask` parameters Play requires on writes, and each store's error bodies.
+ * Availability follows Apple: seeded products are sold everywhere, a product made through the API has none until an
+ * availability is posted (which replaces the previous one), and a subscription price in a territory where the
+ * subscription is not available is refused.
  * Failures can be injected per request. No real store is called.
  */
 
@@ -53,6 +56,8 @@ export class FakeAppStoreConnect {
   subPrices: AscSubPrice[] = [];
   /** In-app purchase price schedules: base territory and manual prices (tier per territory). */
   schedules = new Map<string, { baseTerritory: string; manual: Map<string, number>; future?: { territory: string; tier: number; startDate: string }[] }>();
+  /** Territory availability of subscriptions and in-app purchases, by product id; none until set for products made through the API. */
+  availability = new Map<string, { availableInNewTerritories: boolean; territories: Set<string> }>();
   /** Page sizes, to exercise `links.next` paging. */
   pageSize = { prices: 200, iaps: 200, subscriptions: 200, pricePoints: 8000 };
   calls: { method: string; path: string; body?: unknown }[] = [];
@@ -82,12 +87,14 @@ export class FakeAppStoreConnect {
     if (!g) { g = { id: this.nextId(), appId, referenceName: group }; this.groups.push(g); }
     const id = this.nextId();
     this.subs.push({ id, groupId: g.id, productId, name, subscriptionPeriod: period, state, groupLevel: this.subs.filter((s) => s.groupId === g!.id).length + 1 });
+    this.availability.set(id, { availableInNewTerritories: true, territories: new Set(FAKE_TERRITORIES.map((t) => t.asc)) });
     if (usd !== undefined) for (const t of territories) this.subPrices.push({ id: this.nextId(), subscriptionId: id, territory: t, tier: this.tierOf(usd), startDate: null, preserved: false });
     return id;
   }
   addIap(appId: string, productId: string, name: string, type: string, state = "APPROVED", usd?: number, base = "USA") {
     const id = this.nextId();
     this.iaps.push({ id, appId, productId, name, inAppPurchaseType: type, state });
+    this.availability.set(id, { availableInNewTerritories: true, territories: new Set(FAKE_TERRITORIES.map((t) => t.asc)) });
     if (usd !== undefined) this.schedules.set(id, { baseTerritory: base, manual: new Map([[base, this.tierOf(usd)]]) });
     return id;
   }
@@ -194,6 +201,7 @@ export class FakeAppStoreConnect {
       if (!sub) return this.error(404, "The specified resource does not exist", "", "NOT_FOUND");
       const d = this.decodePoint(r.subscriptionPricePoint.data.id);
       if (d.s !== subId || d.t !== territory || !(d.tier >= 0 && d.tier < LADDER.length)) return this.error(409, "The provided entity includes a relationship with an invalid value", "The price point is not valid for this subscription and territory.", "ENTITY_ERROR.RELATIONSHIP.INVALID");
+      if (!this.availability.get(subId)?.territories.has(territory)) return this.error(409, "The provided entity includes a relationship with an invalid value", `The subscription is not available in territory ${territory}. Set its availability first.`, "ENTITY_ERROR.RELATIONSHIP.INVALID");
       if (sub.state === "REMOVED_FROM_SALE" || sub.state === "DEVELOPER_REMOVED_FROM_SALE") return this.error(409, "The request cannot be fulfilled because of the state of another resource.", "Prices cannot change while the subscription is removed from sale.", "STATE_ERROR");
       const p: AscSubPrice = { id: this.nextId(), subscriptionId: subId, territory, tier: d.tier, startDate: body.data.attributes?.startDate ?? this.today(), preserved: !!body.data.attributes?.preserveCurrentPrice };
       // Like Apple: one scheduled change per territory, and a new price replaces the one scheduled there.
@@ -250,6 +258,32 @@ export class FakeAppStoreConnect {
       if (!manual.has(base)) return this.error(409, "The provided entity is missing a required relationship", "The base territory needs a manual price.", "ENTITY_ERROR.RELATIONSHIP.REQUIRED");
       this.schedules.set(iapId, { baseTerritory: base, manual });
       return json(201, { data: { type: "inAppPurchasePriceSchedules", id: iapId } });
+    }
+    // Availability: GET of a product's availability (404 when it has none), its territories, and POST that replaces it.
+    if ((m = /^\/(?:v1\/subscriptions\/(\d+)\/subscriptionAvailability|v2\/inAppPurchases\/(\d+)\/inAppPurchaseAvailability)$/.exec(path)) && method === "GET") {
+      const id = m[1] ?? m[2]!;
+      const isSub = !!m[1];
+      if (!(isSub ? this.subs.some((x) => x.id === id) : this.iaps.some((x) => x.id === id))) return this.error(404, "The specified resource does not exist", "", "NOT_FOUND");
+      const a = this.availability.get(id);
+      if (!a) return this.error(404, "The specified resource does not exist", `There is no resource of type '${isSub ? "subscriptionAvailabilities" : "inAppPurchaseAvailabilities"}' for this product.`, "NOT_FOUND");
+      return json(200, { data: { type: isSub ? "subscriptionAvailabilities" : "inAppPurchaseAvailabilities", id, attributes: { availableInNewTerritories: a.availableInNewTerritories } } });
+    }
+    if ((m = /^\/v1\/(subscriptionAvailabilities|inAppPurchaseAvailabilities)\/(\d+)\/availableTerritories$/.exec(path)) && method === "GET") {
+      const a = this.availability.get(m[2]!);
+      if (!a) return this.error(404, "The specified resource does not exist", "", "NOT_FOUND");
+      return this.page(url, [...a.territories].sort().map((t) => this.territoryResource(t)), 200);
+    }
+    if ((m = /^\/v1\/(subscriptionAvailabilities|inAppPurchaseAvailabilities)$/.exec(path)) && method === "POST") {
+      const isSub = m[1] === "subscriptionAvailabilities";
+      const r = body?.data?.relationships ?? {};
+      const id = (isSub ? r.subscription : r.inAppPurchase)?.data?.id;
+      if (!(isSub ? this.subs.some((x) => x.id === id) : this.iaps.some((x) => x.id === id))) return this.error(404, "The specified resource does not exist", "", "NOT_FOUND");
+      if (typeof body.data.attributes?.availableInNewTerritories !== "boolean") return this.error(409, "The provided entity is missing a required attribute", "availableInNewTerritories is required.", "ENTITY_ERROR.ATTRIBUTE.REQUIRED");
+      const ts = ((r.availableTerritories?.data ?? []) as { id: string }[]).map((t) => t.id);
+      const bad = ts.find((t) => !this.territory(t));
+      if (bad) return this.error(409, "The provided entity includes a relationship with an invalid value", `'${bad}' is not a valid territory.`, "ENTITY_ERROR.RELATIONSHIP.INVALID");
+      this.availability.set(id, { availableInNewTerritories: body.data.attributes.availableInNewTerritories, territories: new Set(ts) });
+      return json(201, { data: { type: m[1], id, attributes: { availableInNewTerritories: body.data.attributes.availableInNewTerritories } } });
     }
     return this.error(404, "The specified resource does not exist", `The path ${path} could not be found.`, "NOT_FOUND");
   };
