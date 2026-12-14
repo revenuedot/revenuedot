@@ -15,10 +15,16 @@ COPY packages ./packages
 COPY ee ./ee
 COPY design ./design
 COPY brand ./brand
+# The source revision (GET /v1/version and Account settings → General, issue #208): publish-image.yml passes the commit,
+# the release tag and the build time. Without them the image reports "unknown". After the slow layers, so a new commit
+# keeps their cache.
+ARG REVENUEDOT_BUILD_COMMIT="" REVENUEDOT_BUILD_VERSION="" REVENUEDOT_BUILD_TIME=""
 RUN pnpm install --frozen-lockfile --offline && pnpm --filter @revenuedot/dashboard build
 
 FROM node:24-slim
 COPY --from=build /app /app
+ARG REVENUEDOT_BUILD_COMMIT="" REVENUEDOT_BUILD_VERSION="" REVENUEDOT_BUILD_TIME=""
+ENV REVENUEDOT_BUILD_COMMIT=$REVENUEDOT_BUILD_COMMIT REVENUEDOT_BUILD_VERSION=$REVENUEDOT_BUILD_VERSION REVENUEDOT_BUILD_TIME=$REVENUEDOT_BUILD_TIME
 WORKDIR /app/apps/server
 ENV NODE_ENV=production PORT=8787 DASHBOARD_DIST=/app/apps/dashboard/dist
 EXPOSE 8787

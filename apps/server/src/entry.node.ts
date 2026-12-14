@@ -28,6 +28,7 @@ import { dbStore, s3ConfigFromEnv, s3Store } from "./services/archive/store.js";
 import { advisoryLock, clusterSettingsFromEnv, healthResponse, localLock } from "./cluster.js";
 import { flushStoreForwards } from "./stores/forward.js";
 import { flushGoogleForwards } from "./stores/google/notifications.js";
+import { buildInfoFrom } from "./build-info.js";
 
 // Several replicas can share one database (prd/ha-self-host/PRD.md): migrations run under a lock (or in a separate Job
 // with REVENUEDOT_MIGRATE=skip here), and the background job runs on one replica at a time.
@@ -108,7 +109,9 @@ const runScheduled = async () => {
 const interval = setInterval(() => { void runTick(); void runScheduled(); }, cluster.tickIntervalMs);
 // Self-hosted servers let only their first account (the owner) sign up, unless REVENUEDOT_ALLOW_SIGNUP=true.
 const signup = process.env.REVENUEDOT_ALLOW_SIGNUP === "true" ? "open" : "owner_only";
-const app = createApp({ db, now: () => new Date(), stores, kick: () => kick(), signup, mailer, publicUrl, archiveStore, edition, billing, encryptionKey: process.env.REVENUEDOT_ENCRYPTION_KEY?.trim() || undefined,
+const app = createApp({ db, now: () => new Date(), stores,
+  // The image's commit, tag and build time (Dockerfile build args); "unknown" when the image was built without them.
+  build: buildInfoFrom(process.env), kick: () => kick(), signup, mailer, publicUrl, archiveStore, edition, billing, encryptionKey: process.env.REVENUEDOT_ENCRYPTION_KEY?.trim() || undefined,
   // "Generate with AI" on paywalls and funnels (services/paywall-ai.ts): AI_GATEWAY_API_KEY (Vercel AI Gateway, GPT-6 Luna),
   // else OPENAI_API_KEY, else ANTHROPIC_API_KEY; REVENUEDOT_PAYWALL_MODEL picks the model; off without a key.
   ai: paywallModelFromEnv(process.env), apiUrl: process.env.REVENUEDOT_API_URL?.trim() || undefined, googleOAuth,

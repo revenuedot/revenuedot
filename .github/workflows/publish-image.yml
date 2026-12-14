@@ -85,6 +85,11 @@ jobs:
           # layer, the slow one under QEMU, comes from this cache whenever the lockfile is unchanged.
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # The source revision the image reports at GET /v1/version (issue #208); the tag only on a v* tag push.
+          build-args: |
+            REVENUEDOT_BUILD_COMMIT=${{ github.sha }}
+            REVENUEDOT_BUILD_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
+            REVENUEDOT_BUILD_TIME=${{ steps.meta.outputs.created || '' }}
 
   # The image as self-hosters get it: pulled from the registry by digest, started against Postgres 16, healthy.
   smoke:
@@ -112,6 +117,8 @@ jobs:
           docker run -d --name app --network rd -p 8787:8787 -e DATABASE_URL=postgres://postgres:ci@db:5432/revenuedot "$IMAGE@${{ needs.build.outputs.digest }}"
           for i in $(seq 1 90); do curl -sf http://localhost:8787/healthz && break; sleep 1; done
           curl -sf http://localhost:8787/healthz && curl -sf http://localhost:8787/readyz && curl -sf -o /dev/null http://localhost:8787/login || { docker logs app; exit 1; }
+          # The image reports the commit it was built from.
+          curl -sf http://localhost:8787/v1/version | tee version.json && grep -q '"commit":"${{ github.sha }}"' version.json
           docker stop -t 30 app
       - name: Summary
         run: |

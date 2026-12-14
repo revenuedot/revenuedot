@@ -298,6 +298,8 @@ jobs:
           context: .
           load: true
           tags: revenuedot:ci
+          build-args: |
+            REVENUEDOT_BUILD_COMMIT=${{ github.sha }}
       - name: Start with Postgres and check health
         run: |
           docker network create rd
@@ -306,6 +308,8 @@ jobs:
           docker run -d --name app --network rd -p 8787:8787 -e DATABASE_URL=postgres://postgres:ci@db:5432/revenuedot revenuedot:ci
           for i in $(seq 1 60); do curl -sf http://localhost:8787/ && break; sleep 1; done
           curl -sf http://localhost:8787/ || { docker logs app; exit 1; }
+          # The build arg reaches GET /v1/version (issue #208).
+          curl -sf http://localhost:8787/v1/version | tee version.json && grep -q '"commit":"${{ github.sha }}"' version.json
       # The way the Helm chart runs it (prd/ha-self-host/PRD.md): a replica that skips migrating refuses an unmigrated
       # database, the migration job runs, then replicas start as a non-root user on a read-only root filesystem; SIGTERM
       # drains and exits 0.
