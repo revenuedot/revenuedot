@@ -5,7 +5,7 @@ import type { Block, ComparePage, Source } from "./types";
 import type { Faq } from "../site";
 import { cloudBill, usd } from "../lib/pricing.ts"; // with .ts so scripts/og.mjs can load this file in plain Node
 
-const CHECKED = "October 2026";
+const CHECKED = "December 2026";
 const SIGNUP = "https://app.revenuedot.app/signup";
 
 // ---- Sources -------------------------------------------------------------------------------------------------------
@@ -2293,7 +2293,7 @@ const THREE_WAY_RC_SUPERWALL: ComparePage = {
     },
     {
       q: "Which of the three has SOC 2?",
-      a: "RevenueCat, which publishes a SOC 2 Type II report under NDA. Superwall's GDPR page names no SOC 2 report, and RevenueDot has no certification yet. RevenueDot has no certification yet.",
+      a: "RevenueCat, which publishes a SOC 2 Type II report under NDA. Superwall's GDPR page names no SOC 2 report, and RevenueDot has no certification yet.",
     },
     {
       q: "Do I have to change my app code to switch?",
@@ -2405,8 +2405,6 @@ Purchases.configure(withAPIKey: "appl_...")`,
       h2: "Where is RevenueCat still ahead of RevenueDot?",
       bullets: [
         "**Compliance.** RevenueCat publishes a SOC 2 Type II report. RevenueDot offers signed DPAs and compliance exports on Enterprise, and open-source AGPL-3.0 server code you can audit directly.",
-        "**No SOC 2 yet.** RevenueCat publishes SOC 2 Type II. RevenueDot has no certification yet.",
-        "**Zero-risk cutover.** RevenueDot imports your RevenueCat project in one command and forwards App Store and Google Play notifications to RevenueCat so both systems run side by side until you cut over.",
         "**Single-screen paywalls.** RevenueDot's paywall editor builds single-screen paywalls; multi-step flows are not built yet.",
       ],
     },

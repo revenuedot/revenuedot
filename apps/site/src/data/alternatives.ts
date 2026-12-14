@@ -36,6 +36,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "An open-source backend for in-app purchases and subscriptions that implements the API the RevenueCat SDKs call. You change the SDK's proxy URL and keep your app code, then run it on RevenueDot Cloud. It includes 43 charts, paywalls with a visual editor, experiments, web checkout, 36 integrations, Refund Control and win-back.",
     pricing: "Pro is free until your app makes $10,000 a month in tracked revenue, then 0.5% of revenue above $10,000, capped at $999 a month.",
+    cost50k: "$200",
+    cost100k: "$450",
+    sdkCompat: "Yes (1-line RC SDK)",
     openSource: "Yes. Server and dashboard are AGPL-3.0; SDK forks, CLI and MCP server are MIT.",
     selfHost: "Not needed: RevenueDot Cloud is hosted for you.",
     pros: [
@@ -64,6 +67,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "A hosted subscription backend with a drag-and-drop flow and paywall builder, 50+ templates, an AI generator, A/B tests with unlimited variants, web payments through Stripe and Paddle, and revenue analytics. Open-source SDKs cover iOS, Android, React Native, Flutter, Unity and more.",
     pricing: "Free while you earn under $5K a month, then 1% of that month's revenue, counted before store fees. Add-ons cost extra: Refund Saver 0.2%, Ads Manager 3.5% of ad spend, Mail 20% of extra revenue, attribution priced on request. Enterprise is custom.",
+    cost50k: "$500",
+    cost100k: "$1,000",
+    sdkCompat: "No (Adapty SDK)",
     openSource: "SDKs only (MIT). The backend is a hosted service.",
     selfHost: "No self-host option is listed.",
     pros: [
@@ -93,6 +99,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "A paywall platform that also runs subscription infrastructure: entitlements, purchase APIs, webhooks and SQL access are free. It adds a paywall editor, template gallery, A/B testing, audiences, campaigns, App-to-Web Checkout with Stripe and an AI paywall builder. It supports the App Store, Google Play and Stripe.",
     pricing: "Infrastructure is free at any scale. The paywall product is free up to $10K a month of paywall-attributed revenue, then 1% of that revenue. Startup adds $49 a month and Scale $199. Enterprise is custom.",
+    cost50k: "$0–$500*",
+    cost100k: "$0–$1,000*",
+    sdkCompat: "No (Superwall SDK)",
     openSource: "SDKs only (MIT). The backend is a hosted service.",
     selfHost: "No self-host option is described.",
     pros: [
@@ -117,14 +126,17 @@ export const ALTERNATIVES: Alternative[] = [
   {
     name: "Qonversion",
     url: "https://qonversion.io",
-    bestFor: "Teams that want one hosted plan with every feature included and the lowest published percentage.",
+    bestFor: "Teams that want one hosted plan with every feature included at 0.8% above $7K (below RevenueCat's 1%, above RevenueDot's 0.5% capped at $999).",
     summary:
       "A hosted subscription backend with a no-code paywall builder, A/B experiments, LTV and cohort analytics, Refund Keeper, raw data export and an MCP server. It supports the App Store, Google Play, Stripe and Paddle, with unlimited apps and seats.",
     pricing: "Free up to $7K a month in tracked revenue, then 0.8% of all tracked revenue, not only the part above $7K. Enterprise is custom.",
+    cost50k: "$400",
+    cost100k: "$800",
+    sdkCompat: "No (Qonversion SDK)",
     openSource: "SDKs only (MIT). The backend is a hosted service.",
     selfHost: "No self-host option is listed in its docs.",
     pros: [
-      "Lowest published hosted rate, 0.8%, and a $7K free tier.",
+      "Lower rate than RevenueCat (0.8% vs 1%), with a $7K free tier.",
       "Every feature in one plan, with unlimited apps and seats and 24/7 priority support.",
       "Written migration guide from RevenueCat; it says most apps finish in one to two days.",
     ],
@@ -149,6 +161,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "A hosted subscription backend with revenue analytics, experiments, rules, a visual screen builder, paywall screens from Figma designs, and no-code web funnels (Flows) paid through Stripe or Paddle. Data is stored in the EU and US.",
     pricing: "Free up to $10K of monthly tracked revenue. Pro is 0.99% of all tracked revenue, at least $49 a month. Expert is 1.19%, at least $59 a month. Enterprise is quoted for apps over $100K a month.",
+    cost50k: "$495",
+    cost100k: "$990",
+    sdkCompat: "No (Apphud SDK)",
     openSource: "SDKs only (MIT). The backend is a hosted service.",
     selfHost: "No self-host option is listed.",
     pros: [
@@ -177,6 +192,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "A hosted platform for paywalls, A/B tests, audience targeting and lifecycle campaigns, with receipt validation and entitlements handled for the App Store, Google Play and Stripe web funnels. SDKs cover iOS, Android, Flutter, React Native and Cordova.",
     pricing: "No public pricing. The site directs you to talk to sales.",
+    cost50k: "Custom",
+    cost100k: "Custom",
+    sdkCompat: "No (Purchasely SDK)",
     openSource: "No open-source backend. The iOS SDK repository shows no recognized license on GitHub.",
     selfHost: "No self-host option is described.",
     pros: [
@@ -204,6 +222,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "A hosted in-app purchase service with SDKs for iOS, Android, React Native, Flutter and .NET, receipt validation, cross-platform sync, webhooks and Stripe web billing. Its SDKs are open source.",
     pricing: "Sandbox is free. Basic is $29 a month up to $10K a month of revenue. Pro is 0.7% of monthly tracked revenue with a $59 monthly minimum; the page offers 0.6% for Pro plans started before Nov 15, 2026.",
+    cost50k: "$350",
+    cost100k: "$700",
+    sdkCompat: "No (IAPHUB SDK)",
     openSource: "SDKs only (MIT). The backend is a hosted service.",
     selfHost: "No self-host option is listed.",
     pros: [
@@ -229,6 +250,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "A hosted platform for no-code paywall pages, experiments, subscriber flows and insights, with integrations for StoreKit, Google Play and Stripe. SDKs cover Apple, Android, web, React Native and connected TV.",
     pricing: "Enterprise only, on custom annual contracts. No list prices and no free tier. Pricing depends on subscriber scale, surfaces and impression volume.",
+    cost50k: "Enterprise",
+    cost100k: "Enterprise",
+    sdkCompat: "No (Nami SDK)",
     openSource: "No open-source backend is described.",
     selfHost: "No self-host option is described.",
     pros: [
@@ -250,6 +274,9 @@ export const ALTERNATIVES: Alternative[] = [
     summary:
       "You use StoreKit 2 and Google Play Billing in the app and run your own server that verifies purchases, listens to App Store Server Notifications and Google's Real-time Developer Notifications, and keeps each user's entitlement in your database. Apple publishes an open-source App Store Server Library in Swift, Java, Python and Node.js to help.",
     pricing: "No vendor fee and no revenue share. You pay for engineering time and servers.",
+    cost50k: "$0 vendor",
+    cost100k: "$0 vendor",
+    sdkCompat: "StoreKit 2 / Play",
     openSource: "Your code is yours. Apple's App Store Server Library is MIT.",
     selfHost: "Yes, by definition.",
     pros: [
