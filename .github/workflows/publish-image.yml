@@ -89,7 +89,7 @@ jobs:
           build-args: |
             REVENUEDOT_BUILD_COMMIT=${{ github.sha }}
             REVENUEDOT_BUILD_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
-            REVENUEDOT_BUILD_TIME=${{ steps.meta.outputs.created || '' }}
+            REVENUEDOT_BUILD_TIME=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
 
   # The image as self-hosters get it: pulled from the registry by digest, started against Postgres 16, healthy.
   smoke:
