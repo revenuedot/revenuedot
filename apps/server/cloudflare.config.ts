@@ -23,6 +23,11 @@ export default defineConfig({
     // CPU time per invocation: the cron's work (the tick, then daily chart rollups within a 20-second budget) needs
     // headroom over the default 30 seconds.
     limits: { cpuMs: 60_000 },
+    // Run next to the database, not next to the caller. A receipt or an App Store notification makes 30 to 150
+    // sequential queries; each one from Tokyo or Virginia took about 200 ms through Hyperdrive, so receipts took 25 s
+    // and Apple timed out notifications (issues #209, #211). From gcp:us-west2 a query takes about 30 ms. The Railway
+    // production Postgres runs in us-west2: move this with it. Static assets still come from the nearest location.
+    placement: { region: "gcp:us-west2" },
     observability: { enabled: true },
     // RevenueDot AI: one Cloudflare Agents Durable Object per conversation (src/assistant-agent.worker.ts, SQLite storage).
     exports: { AssistantAgent: exports.durableObject({ storage: "sqlite" }) },
