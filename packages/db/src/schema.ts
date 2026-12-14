@@ -426,6 +426,8 @@ export const nonSubscriptions = pgTable("non_subscriptions", {
   /** As on subscriptions: refund and owner flips, the last part of a refund, reversal or transfer event's `dedup_key`. */
   refundFlips: integer("refund_flips").notNull().default(0),
   ownerFlips: integer("owner_flips").notNull().default(0),
+  /** As on subscriptions: the store's time for the stored state (App Store signedDate); an older one never replaces it. */
+  storeVersion: ts("store_version"),
 }, (t) => [uniqueIndex("non_subs_store_tx").on(t.projectId, t.store, t.storeTransactionId), index("non_subs_customer").on(t.customerId)]);
 
 /** Every billing event (purchase, renewal, refund) for revenue charts and the transaction feed. */

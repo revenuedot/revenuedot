@@ -153,8 +153,9 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
     previous: existing?.kind === "subscription" ? { unsubscribeDetectedAt: existing.row.unsubscribeDetectedAt, billingIssuesDetectedAt: existing.row.billingIssuesDetectedAt } : null,
     ...overrides(n.notificationType, n.subtype),
   });
-  // The notification is Apple's newest word on this chain: its signedDate versions the state it carries.
-  if (purchase.kind === "subscription" && typeof n.signedDate === "number" && n.signedDate > (purchase.storeVersion?.getTime() ?? 0)) purchase.storeVersion = new Date(n.signedDate);
+  // The notification is Apple's newest word on this purchase: its signedDate versions the state it carries, for a
+  // subscription chain and a one-time purchase alike (a late ONE_TIME_CHARGE must not undo a REFUND applied before it).
+  if (typeof n.signedDate === "number" && n.signedDate > (purchase.storeVersion?.getTime() ?? 0)) purchase.storeVersion = new Date(n.signedDate);
   // A refund of an older period does not change the chain, but it still answers a refund request for that transaction.
   if (n.notificationType === "REFUND") await noteAppleRefund(deps.db, app.projectId, store, tx.transactionId, tx.revocationDate ? new Date(tx.revocationDate) : now);
   const applied = await applyFromStore(deps.db, {

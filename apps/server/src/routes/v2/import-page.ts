@@ -507,7 +507,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     refundedAt: existing?.refundedAt && refundedAt ? existing.refundedAt : refundedAt, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
     priceUsd: revenueUsd, countryCode: v.countryCode ?? null,
   };
-  if (!existing || !sameState(existing, values)) ws.putNonSub(existing ? { ...existing, ...values } : { id: newId("", 10), presentedOfferingId: null, refundFlips: 0, ownerFlips: 0, ...values });
+  if (!existing || !sameState(existing, values)) ws.putNonSub(existing ? { ...existing, ...values } : { id: newId("", 10), presentedOfferingId: null, refundFlips: 0, ownerFlips: 0, storeVersion: null, ...values });
   const row = (kind: string, sign: number, at: Date): TxnRow => ({
     id: newId("txn_", 16), projectId, customerId, appId: values.appId, store: p.store, storeTransactionId: p.store_purchase_identifier,
     productIdentifier: p.product_identifier, kind, isSandbox: v.isSandbox, purchasedAt: at, revenueUsd: sign * (revenueUsd ?? 0),

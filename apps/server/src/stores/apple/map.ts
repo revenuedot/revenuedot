@@ -118,6 +118,7 @@ export function fromTransaction(tx: AppleTransaction, o: MapOptions): VerifiedPu
     return {
       kind: "non_subscription", store: o.store, productIdentifier: tx.productId, storeTransactionId: tx.transactionId, isSandbox,
       isConsumable: tx.type === "Consumable", purchaseDate, refundedAt: date(tx.revocationDate), price, countryCode,
+      storeVersion: signedAt(tx.signedDate),
     };
   }
   const r = o.renewal;
@@ -149,15 +150,26 @@ export function fromTransaction(tx: AppleTransaction, o: MapOptions): VerifiedPu
   return sub;
 }
 
-/** The latest transaction of each subscription chain, and every one-time transaction. */
+/**
+ * Of two copies of the same transaction (the device's JWS and Apple's history or status), the one Apple signed later:
+ * a refund or upgrade changes the transaction but not its purchaseDate. Equal or missing dates keep the first.
+ */
+const newerCopy = (cur: AppleTransaction, tx: AppleTransaction) => (tx.signedDate ?? 0) > (cur.signedDate ?? 0);
+
+/** The latest transaction of each subscription chain, and every one-time transaction (its latest signed copy). */
 export function latestPerChain(txs: AppleTransaction[]): AppleTransaction[] {
   const chains = new Map<string, AppleTransaction>();
   const oneTime = new Map<string, AppleTransaction>();
   for (const tx of txs) {
-    if (tx.type !== AUTO_RENEWABLE) { oneTime.set(tx.transactionId, tx); continue; }
+    if (tx.type !== AUTO_RENEWABLE) {
+      const cur = oneTime.get(tx.transactionId);
+      if (!cur || !newerCopy(tx, cur)) oneTime.set(tx.transactionId, tx);
+      continue;
+    }
     const cur = chains.get(tx.originalTransactionId);
     // An upgraded transaction was replaced by the one for the higher product, even when bought at the same moment.
-    const better = !cur || (cur.isUpgraded && !tx.isUpgraded) || (!!cur.isUpgraded === !!tx.isUpgraded && tx.purchaseDate > cur.purchaseDate);
+    const better = !cur || (cur.transactionId === tx.transactionId ? newerCopy(cur, tx)
+      : (cur.isUpgraded && !tx.isUpgraded) || (!!cur.isUpgraded === !!tx.isUpgraded && tx.purchaseDate > cur.purchaseDate));
     if (better) chains.set(tx.originalTransactionId, tx);
   }
   return [...chains.values(), ...oneTime.values()];
