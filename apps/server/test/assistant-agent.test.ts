@@ -110,6 +110,9 @@ describe("RevenueDot AI agent loop", () => {
     const cid2 = await s.newConversation();
     await s.chat(s.admin.browser, cid2, userMessage("How is revenue?"));
     expect((s.model.fake.calls.at(-1)!.tools ?? []).some((t) => t.name === "create-product")).toBe(false);
+    // The read-only turn saves in the background; the next turn on the same conversation waits for it (on a slow
+    // Postgres the chat route otherwise answers that the conversation is busy, not that AI is off).
+    await s.settle();
 
     await s.admin.browser.call("POST", `${s.P}/ai/settings`, { access: "disabled" });
     const off = await s.chat(s.admin.browser, cid2, userMessage("How is revenue?"));
