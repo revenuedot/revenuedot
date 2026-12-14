@@ -119,7 +119,12 @@ describe("CSV and validation (pure)", () => {
       "pro_monthly in USA changes by +100.1% (9.99 → 19.99). Check it is not a typo.",
       "new.sub gets a price in 1 of 4 territories; the App Store sells it only where it has one.",
     ]);
-    expect(validateFile("apple", `${HEADER}\npro_monthly,,,,,USA,USD,9.99,`, LIVE, TERR).errors).toEqual([{ line: null, message: "The file changes nothing: every price matches App Store Connect." }]);
+    // App Store: a file whose prices all match is ready, so availability can still be set for its products (issue #212).
+    const same = validateFile("apple", `${HEADER}\npro_monthly,,,,,USA,USD,9.99,`, LIVE, TERR);
+    expect(same.errors).toEqual([]);
+    expect(same.products).toEqual([{ store_identifier: "pro_monthly", new: false, line: 2 }]);
+    expect(same.warnings.map((w) => w.message)).toEqual(["The file changes no prices: every price matches App Store Connect. Commit it only to set where its products are sold (Availability, including existing products)."]);
+    expect(validateFile("play", `${HEADER}\npremium:monthly,,,,,US,USD,9.99,`, [listing("premium:monthly", [["US", "USD", 9_990_000]])], new Map([["US", "USD"]])).errors).toEqual([{ line: null, message: "The file changes nothing: every price matches Google Play." }]);
     expect(validateFile("apple", "id,price\n1,2", LIVE, TERR).errors[0]!.message).toMatch(/store_identifier, territory, currency is missing|are missing/);
     expect(validateFile("apple", "", LIVE, TERR).errors[0]!.message).toMatch(/The file is empty/);
   });
@@ -178,7 +183,10 @@ describe("App Store commits", () => {
     expect(s.asc.calls.filter((c) => c.method !== "GET")).toEqual([]);
 
     // Keep existing subscribers off: Apple's preserveCurrentPrice follows the option.
-    expect((await s.api("POST", `${s.P}/product_edits/${up.body.id}`, { preserve_current_price: false })).body.options).toEqual({ preserve_current_price: false });
+    expect((await s.api("POST", `${s.P}/product_edits/${up.body.id}`, { preserve_current_price: false })).body.options).toEqual({ preserve_current_price: false, availability: null });
+    // The new subscription needs its availability chosen first (issue #212).
+    expect(await commit(s, up.body.id)).toMatchObject({ status: 409, body: { param: "availability", message: expect.stringMatching(/^Choose where the new product is sold before committing \(Availability\): focus_pro_weekly_v2\./) } });
+    await s.api("POST", `${s.P}/product_edits/${up.body.id}`, { availability: { mode: "all", available_in_new_territories: true } });
     const done = await commit(s, up.body.id);
     expect(done.status).toBe(200);
     expect(done.body).toMatchObject({ status: "committed", results: { pending: 0, succeeded: 5, failed: 0 } });
@@ -556,6 +564,7 @@ describe("second review: prices moved in the store, a create that went through, 
   it("App Store: a create that went through but whose answer was lost is picked up by the retry", async () => {
     s = await storeCatalogServer();
     const up = await upload(s, "app_ios", `${HEADER}\nfocus_gems,Gems,consumable,,,USA,USD,0.99,create`);
+    await s.api("POST", `${s.P}/product_edits/${up.body.id}`, { availability: { mode: "selected", territories: ["USA"], available_in_new_territories: false } });
     s.asc.fail((m, p) => m === "POST" && p === "/v2/inAppPurchases", 503, "Service Unavailable", "", 1);
     expect((await commit(s, up.body.id)).body.rows[0]).toMatchObject({ status: "failed", attempts: 1 });
     // Apple made the product anyway (the answer was lost on the way back).
@@ -571,5 +580,144 @@ describe("second review: prices moved in the store, a create that went through, 
     const notes = (csv: string) => validateFile("apple", `${HEADER}\n${csv}`, live, TERR).warnings.map((w) => w.message);
     expect(notes("coins,,,,,GBR,GBP,1.49,")).toContain("GBR is the base territory of coins: Apple also moves its automatic prices in every territory without a manual price.");
     expect(notes("coins,,,,,USA,USD,1.49,").some((m) => m.includes("base territory"))).toBe(false);
+  });
+});
+
+describe("App Store availability (issue #212): chosen explicitly, set before prices, finished on the same product", () => {
+  const ALL = ["AUS", "BRA", "CAN", "CHE", "DEU", "FRA", "GBR", "IND", "JPN", "KOR", "MEX", "USA"];
+  const options = (srv: Server, id: string, body: unknown) => srv.api("POST", `${srv.P}/product_edits/${id}`, body);
+  const writes = (srv: Server) => srv.asc.calls.filter((c) => c.method === "POST").map((c) => c.path);
+
+  it("new products: preview shows availability apart from prices, nothing is implied, then create → availability → price with an exclusion and no future territories", async () => {
+    s = await storeCatalogServer();
+    const up = await upload(s, "app_ios", [HEADER,
+      "focus_pro_weekly_v3,Focus Pro Weekly v3,subscription,P1W,Focus Pro,USA,USD,2.99,create", "focus_pro_weekly_v3,,,,,GBR,GBP,2.99,create",
+      "focus_unlock_all,Unlock all,non_consumable,,,USA,USD,19.99,create"].join("\n"));
+    expect(up.body).toMatchObject({ status: "ready", options: { availability: null } });
+    expect(up.body.products).toEqual([
+      { object: "product_edit_product", store_identifier: "focus_pro_weekly_v3", new: true, store_id: null, create: expect.objectContaining({ status: "pending" }), availability: { status: "not_chosen" }, price: { status: "pending", succeeded: 0, failed: 0, pending: 2 } },
+      { object: "product_edit_product", store_identifier: "focus_unlock_all", new: true, store_id: null, create: expect.objectContaining({ status: "pending" }), availability: { status: "not_chosen" }, price: { status: "pending", succeeded: 0, failed: 0, pending: 1 } },
+    ]);
+    // Price rows are not consent to sell anywhere: no commit until availability is chosen, and the choice has no defaults.
+    expect(await commit(s, up.body.id)).toMatchObject({ status: 409, body: { param: "availability", message: expect.stringMatching(/the new products are sold.*focus_pro_weekly_v3, focus_unlock_all/) } });
+    expect(writes(s)).toEqual([]);
+    expect((await options(s, up.body.id, { availability: { mode: "all", exclude: ["CHE"] } })).body.message).toMatch(/choose whether territories Apple adds later are included/);
+    expect((await options(s, up.body.id, { availability: { mode: "all", exclude: ["XYZ"], available_in_new_territories: false } })).body).toMatchObject({ param: "availability", message: "availability: XYZ is not an App Store territory." });
+    expect((await options(s, up.body.id, { availability: { mode: "selected", available_in_new_territories: false } })).status).toBe(400);
+    const set = await options(s, up.body.id, { availability: { mode: "all", exclude: ["che"], available_in_new_territories: false } });
+    expect(set.status).toBe(200);
+    expect(set.body.options.availability).toEqual({ mode: "all", exclude: ["CHE"], available_in_new_territories: false });
+    expect(set.body.products.map((p: any) => p.availability.status)).toEqual(["pending", "pending"]);
+
+    const done = await commit(s, up.body.id);
+    expect(done.body).toMatchObject({ status: "committed", results: { succeeded: 3, failed: 0, pending: 0 } });
+    const sub = s.asc.subs.find((x) => x.productId === "focus_pro_weekly_v3")!;
+    const iap = s.asc.iaps.find((x) => x.productId === "focus_unlock_all")!;
+    // Availability is written after the create and before any price.
+    const order = writes(s);
+    expect(order.indexOf("/v1/subscriptions")).toBeLessThan(order.indexOf("/v1/subscriptionAvailabilities"));
+    expect(order.indexOf("/v1/subscriptionAvailabilities")).toBeLessThan(order.indexOf("/v1/subscriptionPrices"));
+    expect(order.indexOf("/v1/inAppPurchaseAvailabilities")).toBeLessThan(order.indexOf("/v1/inAppPurchasePriceSchedules"));
+    const want = ALL.filter((t) => t !== "CHE");
+    for (const id of [sub.id, iap.id]) expect(s.asc.availability.get(id)).toEqual({ availableInNewTerritories: false, territories: new Set(want) });
+    expect(s.asc.currentSubPrice(sub.id, "GBR")).toBe("2.99");
+    expect(done.body.products[0]).toMatchObject({
+      store_id: sub.id, create: { status: "succeeded" }, price: { status: "succeeded", succeeded: 2 },
+      availability: { status: "succeeded", territories: 11, added: want, removed: [], available_in_new_territories: false },
+    });
+    const audit = await s.db.select().from(schema.auditLogs).where(eq(schema.auditLogs.actionType, "store_availability_changed"));
+    expect(audit.map((a) => [a.targetIdentifier, (a.additionalData as any).result, (a.additionalData as any).territories, (a.additionalData as any).available_in_new_territories])).toEqual([
+      ["focus_pro_weekly_v3", "succeeded", 11, false], ["focus_unlock_all", "succeeded", 11, false],
+    ]);
+  });
+
+  it("a failed availability step holds the prices and the retry finishes on the same product", async () => {
+    s = await storeCatalogServer();
+    const up = await upload(s, "app_ios", `${HEADER}\nfocus_pro_daily,Focus Pro Daily,subscription,P1W,Focus Pro,USA,USD,0.99,create\nfocus_pro_daily,,,,,GBR,GBP,0.99,create`);
+    await options(s, up.body.id, { availability: { mode: "selected", territories: ["USA", "GBR"], available_in_new_territories: true } });
+    s.asc.fail((m, p) => m === "POST" && p === "/v1/subscriptionAvailabilities", 500, "An unexpected error occurred on the server side.", "", 1, "UNEXPECTED_ERROR");
+    const first = await commit(s, up.body.id);
+    expect(first.body.status).toBe("partially_committed");
+    const made = s.asc.subs.find((x) => x.productId === "focus_pro_daily")!;
+    expect(first.body.products[0]).toMatchObject({ store_id: made.id, create: { status: "succeeded" }, availability: { status: "failed", error: expect.stringMatching(/App Store Connect is not responding/) }, price: { status: "failed", failed: 2 } });
+    expect(first.body.rows[0].error).toMatch(/^Not priced: availability did not save, and prices wait for it\./);
+    expect(writes(s).filter((p) => p === "/v1/subscriptionPrices")).toEqual([]);
+    expect(s.asc.availability.has(made.id)).toBe(false);
+
+    const again = await commit(s, up.body.id, "retry");
+    expect(again.body).toMatchObject({ status: "committed", results: { succeeded: 2, failed: 0 } });
+    expect(again.body.products[0]).toMatchObject({ store_id: made.id, create: { status: "succeeded" }, availability: { status: "succeeded", territories: 2, added: ["GBR", "USA"] }, price: { status: "succeeded" } });
+    // One product in App Store Connect: the retry used the id the first run made.
+    expect(s.asc.subs.filter((x) => x.productId === "focus_pro_daily")).toHaveLength(1);
+    expect(writes(s).filter((p) => p === "/v1/subscriptions")).toHaveLength(1);
+    expect(s.asc.availability.get(made.id)).toEqual({ availableInNewTerritories: true, territories: new Set(["GBR", "USA"]) });
+    expect([s.asc.currentSubPrice(made.id, "USA"), s.asc.currentSubPrice(made.id, "GBR")]).toEqual(["0.99", "0.99"]);
+    expect(await commit(s, up.body.id, "retry")).toMatchObject({ status: 409, body: { message: "No row or step failed, so there is nothing to retry." } });
+  });
+
+  it("a subscription price in a territory outside its availability fails with Apple's error and the territory named", async () => {
+    s = await storeCatalogServer();
+    const up = await upload(s, "app_ios", `${HEADER}\nfocus_pro_eu,Focus Pro EU,subscription,P1M,Focus Pro,USA,USD,4.99,create\nfocus_pro_eu,,,,,DEU,EUR,${s.asc.customerPrice("DEU", s.asc.tierOf(4.99))},create`);
+    await options(s, up.body.id, { availability: { mode: "selected", territories: ["USA"], available_in_new_territories: false } });
+    const r = await commit(s, up.body.id);
+    expect(r.body.rows.map((x: any) => [x.territory, x.status])).toEqual([["USA", "succeeded"], ["DEU", "failed"]]);
+    expect(r.body.rows[1].error).toMatch(/not available in territory DEU/);
+  });
+
+  it("an existing product made without availability is finished from its unchanged file with include_existing; a second run writes nothing", async () => {
+    s = await storeCatalogServer();
+    s.asc.availability.delete(s.ids.proMonthly);
+    const csv = (await download(s, "app_ios", "store_identifiers=focus_pro_monthly")).text;
+    const up = await upload(s, "app_ios", csv);
+    expect(up.body).toMatchObject({ status: "ready", rows: [], products: [{ store_identifier: "focus_pro_monthly", new: false, create: { status: "not_needed" }, availability: { status: "not_needed" }, price: { status: "not_needed" } }] });
+    expect(await commit(s, up.body.id)).toMatchObject({ status: 409, body: { message: expect.stringMatching(/^Nothing to commit/) } });
+    await options(s, up.body.id, { availability: { mode: "all", exclude: ["JPN"], available_in_new_territories: false } });
+    expect(await commit(s, up.body.id)).toMatchObject({ status: 409, body: { message: expect.stringMatching(/^Nothing to commit/) } });
+    await options(s, up.body.id, { availability: { mode: "all", exclude: ["JPN"], available_in_new_territories: false, include_existing: true } });
+    const done = await commit(s, up.body.id);
+    expect(done.body).toMatchObject({ status: "committed", products: [{ availability: { status: "succeeded", territories: 11, removed: [] } }] });
+    expect(s.asc.availability.get(s.ids.proMonthly)!.territories.has("JPN")).toBe(false);
+
+    // The same choice again: App Store Connect already has it, so nothing is written and the audit says unchanged.
+    const up2 = await upload(s, "app_ios", csv);
+    await options(s, up2.body.id, { availability: { mode: "all", exclude: ["JPN"], available_in_new_territories: false, include_existing: true } });
+    const before = writes(s).length;
+    const again = await commit(s, up2.body.id);
+    expect(again.body.products[0].availability).toMatchObject({ status: "succeeded", note: "Already available in these territories.", added: [], removed: [] });
+    expect(writes(s).length).toBe(before);
+    // An existing product's availability is replaced, with the territories it loses listed.
+    const up3 = await upload(s, "app_ios", csv);
+    await options(s, up3.body.id, { availability: { mode: "selected", territories: ["USA", "GBR"], available_in_new_territories: false, include_existing: true } });
+    const narrowed = await commit(s, up3.body.id);
+    expect(narrowed.body.products[0].availability).toMatchObject({ territories: 2, added: [], removed: ["AUS", "BRA", "CAN", "CHE", "DEU", "FRA", "IND", "KOR", "MEX"] });
+    const audit = await s.db.select().from(schema.auditLogs).where(eq(schema.auditLogs.actionType, "store_availability_changed"));
+    expect(audit.map((a) => (a.additionalData as any).result)).toEqual(["succeeded", "unchanged", "succeeded"]);
+  });
+
+  it("read-only: territories and one product's setup (group, prices, availability) without writing; empty is told apart from no access", async () => {
+    s = await storeCatalogServer();
+    const viewer = await s.member("vic@example.com", "viewer");
+    const terr = await viewer.browser.call("GET", `${s.P}/apps/app_ios/store_territories`);
+    expect(terr.status).toBe(200);
+    expect(terr.body.items.map((t: any) => t.id)).toEqual(ALL);
+    expect(terr.body.items[0]).toEqual({ object: "store_territory", id: "AUS", currency: "AUD" });
+    expect((await viewer.browser.call("GET", `${s.P}/apps/app_play/store_territories`)).status).toBe(422);
+
+    const setup = await viewer.browser.call("GET", `${s.P}/apps/app_ios/store_products/focus_pro_monthly/setup`);
+    expect(setup.status).toBe(200);
+    expect(setup.body).toMatchObject({
+      object: "app_store_product_setup", store_identifier: "focus_pro_monthly", store_id: s.ids.proMonthly, type: "subscription", duration: "P1M", group: { name: "Focus Pro" },
+      price_schedule: { status: "configured", scheduled_territories: [] }, availability: { status: "configured", available_in_new_territories: true, territory_count: 12, territories: ALL },
+    });
+    expect(setup.body.price_schedule.prices.find((p: any) => p.territory === "USA")).toMatchObject({ customer_price: "9.99", currency: "USD" });
+    const life = await viewer.browser.call("GET", `${s.P}/apps/app_ios/store_products/focus_lifetime/setup`);
+    expect(life.body.price_schedule).toMatchObject({ status: "configured", base_territory: "USA" });
+    s.asc.availability.delete(s.ids.proAnnual);
+    expect((await s.api("GET", `${s.P}/apps/app_ios/store_products/focus_pro_annual/setup`)).body.availability).toEqual({ status: "not_configured" });
+    expect((await s.api("GET", `${s.P}/apps/app_ios/store_products/focus_pro_weekly/setup`)).body.price_schedule).toEqual({ status: "not_configured" });
+    s.asc.fail((m, p) => m === "GET" && p.includes("/subscriptionAvailability"), 403, "This request is forbidden for security reasons", "The API key in use does not allow this request", 1, "FORBIDDEN_ERROR");
+    expect((await s.api("GET", `${s.P}/apps/app_ios/store_products/focus_pro_monthly/setup`)).body.availability).toMatchObject({ status: "no_access", message: expect.stringMatching(/refused this read \(403\)/) });
+    expect((await s.api("GET", `${s.P}/apps/app_ios/store_products/nope/setup`))).toMatchObject({ status: 404, body: { param: "store_identifier" } });
+    expect(s.asc.calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 });

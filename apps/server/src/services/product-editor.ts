@@ -1,10 +1,10 @@
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { newId } from "@revenuedot/core";
-import { schema } from "@revenuedot/db";
+import { schema, type ProductEditAvailability, type ProductEditOptions, type ProductEditStep, type ProductEditSteps } from "@revenuedot/db";
 import type { Deps } from "../context.js";
 import type { AppRow } from "../stores/types.js";
 import { appleHttpFor } from "../stores/apple/index.js";
-import { AppStoreConnectApi, ConnectError, ascToday, connectCredentials } from "../stores/apple/connect.js";
+import { AppStoreConnectApi, ConnectError, ascToday, connectCredentials, type AvailabilityKind } from "../stores/apple/connect.js";
 import { GoogleApiError, hasServiceAccount, microsMoney, moneyMicros, type PlayBasePlan, type PlaySubscription } from "../stores/google/api.js";
 import { googleClientFor } from "../stores/google/index.js";
 import type { AuditActor } from "../routes/v2/audit.js";
@@ -123,7 +123,8 @@ export interface ChangeInput {
   product: { type: string; duration: string | null; display_name: string; group: string | null } | null;
 }
 
-export interface Validation { errors: Problem[]; warnings: Problem[]; changes: ChangeInput[]; summary: Record<string, number> }
+/** `products`: every product the file names (existing ones that can be edited, and new ones) with its first line. */
+export interface Validation { errors: Problem[]; warnings: Problem[]; changes: ChangeInput[]; summary: Record<string, number>; products: { store_identifier: string; new: boolean; line: number }[] }
 
 const APPLE_TYPES = new Set(["subscription", "consumable", "non_consumable", "non_renewing_subscription"]);
 const APPLE_DURATIONS = new Set(["P1W", "P1M", "P2M", "P3M", "P6M", "P1Y"]);
@@ -152,7 +153,8 @@ export function validateFile(kind: "apple" | "play", text: string, live: PricedL
   const errors: Problem[] = [], warnings: Problem[] = [];
   const store = STORE_NAME[kind];
   const fail = (line: number | null, message: string) => { if (errors.length < 500) errors.push({ line, message }); };
-  const empty: Validation = { errors, warnings, changes: [], summary: {} };
+  const empty: Validation = { errors, warnings, changes: [], summary: {}, products: [] };
+  const named = new Map<string, { new: boolean; line: number }>();
   let records: { line: number; cells: string[] }[];
   try { records = readCsv(text); } catch (e) { fail(null, `This is not a valid CSV file: ${(e as Error).message}`); return empty; }
   records = records.filter((r) => r.cells.some((c) => c.trim() !== ""));
@@ -225,6 +227,7 @@ export function validateFile(kind: "apple" | "play", text: string, live: PricedL
         : `${id} cannot be changed with the product editor.${existing.note ? ` ${existing.note}` : ""}`);
       continue;
     }
+    if (!named.has(id)) named.set(id, { new: action === "create", line });
 
     // Territory, currency and price.
     if (!territory && !currency && !rawPrice) { if (action === "create") fail(line, `${id} needs a territory, currency and price.`); else blank++; continue; }
@@ -294,9 +297,15 @@ export function validateFile(kind: "apple" | "play", text: string, live: PricedL
       warnings.push({ line: np.line, message: `${id} gets a price in ${count} of ${territories.size} territories; ${kind === "apple" ? "the App Store" : "Google Play"} sells it only where it has one.` });
     }
   }
-  if (!errors.length && !changes.length) fail(null, `The file changes nothing: every price matches ${store}${blank ? ` (${blank} rows have no price)` : ""}.`);
+  if (!errors.length && !changes.length) {
+    // App Store: a file whose prices all match can still set where its products are sold (a product made without
+    // availability is finished this way), so it is ready with a note instead of an error.
+    if (kind === "apple" && named.size) warnings.push({ line: null, message: `The file changes no prices: every price matches ${store}. Commit it only to set where its products are sold (Availability, including existing products).` });
+    else fail(null, `The file changes nothing: every price matches ${store}${blank ? ` (${blank} rows have no price)` : ""}.`);
+  }
   const products = new Set(changes.map((c) => c.store_identifier));
   return {
+    products: errors.length ? [] : [...named].map(([store_identifier, p]) => ({ store_identifier, ...p })),
     errors, warnings, changes: errors.length ? [] : changes,
     summary: {
       price_changes: changes.filter((c) => c.kind === "price_change").length, new_products: newProducts.size,
@@ -410,7 +419,9 @@ export async function createEdit(deps: Deps, row: App, input: { fileName: string
     const [row] = await tx.insert(schema.productEdits).values({
       id, projectId: app.projectId, appId: app.id, store: app.type, status: v.errors.length ? "invalid" : "ready", fileName: input.fileName.slice(0, 200) || "products.csv",
       csv: input.csv, errors: v.errors, warnings: v.warnings.slice(0, 500), summary: v.summary,
-      options: kind === "apple" ? { preserve_current_price: input.preserveCurrentPrice ?? true } : {}, createdBy: input.createdBy, createdAt: now, updatedAt: now,
+      // Availability is never implied: null until the user chooses it (options route).
+      options: kind === "apple" ? { preserve_current_price: input.preserveCurrentPrice ?? true, availability: null } : {}, createdBy: input.createdBy, createdAt: now, updatedAt: now,
+      steps: kind === "apple" ? Object.fromEntries(v.products.map((p) => [p.store_identifier, p.new ? { new: true, line: p.line, create: { status: "pending" as const } } : { new: false, line: p.line }])) : {},
     }).returning();
     // The edit and its rows land together: a ready edit never misses rows.
     for (let i = 0; i < v.changes.length; i += 500) {
@@ -456,9 +467,38 @@ class FatalStoreError extends Error { constructor(message: string, public done: 
 /** The time budget ran out between two store calls: the group's rows stay pending for the next commit call. */
 class OutOfTime extends Error {}
 
+/** Whether the edit's availability applies to a product: every new product, and existing ones when chosen. */
+export const availabilityTarget = (options: ProductEditOptions, s: ProductEditSteps | undefined) => !!options.availability && !!s && (s.new || !!options.availability.include_existing);
+
+/** An App Store edit's products and steps; edits uploaded before steps existed get them from their rows. */
+export function stepsOf(edit: Pick<EditRow, "store" | "steps" | "created">, rows: EditLineRow[]): Record<string, ProductEditSteps> {
+  if (storeKind(edit.store) !== "apple") return {};
+  const out: Record<string, ProductEditSteps> = structuredClone(edit.steps ?? {});
+  for (const r of rows) {
+    if (out[r.storeIdentifier]) continue;
+    out[r.storeIdentifier] = r.kind === "new_product" ? { new: true, line: r.line ?? undefined, create: { status: edit.created[r.storeIdentifier] ? "succeeded" : "pending" } } : { new: false, line: r.line ?? undefined };
+  }
+  // In file order (Postgres keeps jsonb keys in its own order).
+  return Object.fromEntries(Object.entries(out).sort(([a, x], [b, y]) => (x.line ?? Infinity) - (y.line ?? Infinity) || a.localeCompare(b)));
+}
+
+/** Why an App Store edit cannot be committed as it is: new products with no availability chosen, or nothing to do. */
+function commitProblem(edit: EditRow, rows: EditLineRow[], steps: Record<string, ProductEditSteps>): string | null {
+  if (storeKind(edit.store) !== "apple") return null;
+  const unchosen = Object.entries(steps).filter(([, s]) => s.new && s.availability?.status !== "succeeded").map(([id]) => id);
+  if (unchosen.length && !edit.options.availability) {
+    return `Choose where ${unchosen.length === 1 ? "the new product is" : "the new products are"} sold before committing (Availability): ${unchosen.slice(0, 5).join(", ")}${unchosen.length > 5 ? ` and ${unchosen.length - 5} more` : ""}. A price is not a choice of territories.`;
+  }
+  if (!rows.length && !Object.values(steps).some((s) => availabilityTarget(edit.options, s))) {
+    return "Nothing to commit: the file changes no prices. Set availability for its existing products, or upload a file with changes.";
+  }
+  return null;
+}
+
 /**
  * Commits an edit's pending rows to the store, one product at a time, for at most `budgetMs`. Rows sharing a store call
- * share its outcome. Returns the edit after the run; `committing` means rows are left for the next call.
+ * share its outcome. App Store products run create → availability → prices, each step recorded on the edit. Returns
+ * the edit after the run; `committing` means rows or steps are left for the next call.
  */
 export async function commitEdit(deps: Deps, edit: EditRow, actor: AuditActor, opts: { budgetMs?: number; retry?: boolean } = {}): Promise<EditRow> {
   const row = (await deps.db.select().from(schema.apps).where(eq(schema.apps.id, edit.appId)).limit(1))[0];
@@ -467,6 +507,9 @@ export async function commitEdit(deps: Deps, edit: EditRow, actor: AuditActor, o
   if (!COMMITTABLE.includes(edit.status)) {
     throw new StoreOpError("conflict", edit.status === "invalid" ? "This file has errors. Fix them and upload it again." : edit.status === "committed" ? "This edit is already committed." : `This edit is ${edit.status} and cannot be committed.`, "status");
   }
+  const before = await editRows(deps, edit.id);
+  const problem = commitProblem(edit, before, stepsOf(edit, before));
+  if (problem) throw new StoreOpError("conflict", problem, "availability");
   requireCredentials(row, kind, true);
   const now = deps.now();
   const E = schema.productEdits, R = schema.productEditRows;
@@ -492,25 +535,38 @@ export async function commitEdit(deps: Deps, edit: EditRow, actor: AuditActor, o
 
   const started = Date.now();
   const budget = opts.budgetMs ?? COMMIT_BUDGET_MS;
-  const pending = (await editRows(deps, edit.id)).filter((r) => r.status === "pending");
+  const allRows = await editRows(deps, edit.id);
+  const pending = allRows.filter((r) => r.status === "pending");
+  // App Store steps: failed ones go back to pending on retry; availability becomes a step of every product it applies to.
+  const steps = stepsOf(locked, allRows);
+  for (const s of Object.values(steps)) {
+    for (const k of ["create", "availability"] as const) if (opts.retry && s[k]?.status === "failed") s[k] = { status: "pending" };
+    if (availabilityTarget(locked.options, s) && !s.availability) s.availability = { status: "pending" };
+  }
   const groups = new Map<string, EditLineRow[]>();
+  // App Store products in file order, also those with only steps left (availability of an existing product).
+  if (kind === "apple") for (const [id, s] of Object.entries(steps)) if (stepPending(s)) groups.set(id, []);
   for (const r of pending) {
     const key = kind === "play" ? r.storeIdentifier.split(":")[0]! : r.storeIdentifier;
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
-  const ctx: CommitContext = { deps, app, edit: locked, actor, created: { ...locked.created }, pricePoints: new Map(), deadline: started + budget };
+  const firstRow = new Map<string, EditLineRow>();
+  for (const r of allRows) if (!firstRow.has(r.storeIdentifier)) firstRow.set(r.storeIdentifier, r);
+  const ctx: CommitContext = { deps, app, edit: locked, actor, created: { ...locked.created }, steps, pricePoints: new Map(), deadline: started + budget };
+  await deps.db.update(E).set({ steps }).where(eq(E.id, edit.id));
   let fatal: string | null = null;
   try {
     for (const [key, rows] of groups) {
       if (Date.now() - started > budget) break;
-      if (fatal) { await finish(ctx, rows, rows.map(() => ({ ok: false, error: fatal! }))); continue; }
+      if (fatal) { await failSteps(ctx, key, fatal); await finish(ctx, rows, rows.map(() => ({ ok: false, error: fatal! }))); continue; }
       let outcomes: MaybeOutcome[];
       try {
-        outcomes = kind === "apple" ? await commitApple(ctx, rows) : await commitPlay(ctx, key, rows);
+        outcomes = kind === "apple" ? await commitApple(ctx, key, rows, firstRow.get(key)) : await commitPlay(ctx, key, rows);
       } catch (e) {
         if (e instanceof OutOfTime) break;
         const msg = storeMessage(kind, e);
         if (e instanceof FatalStoreError || isCredentialError(e)) fatal = msg;
+        await failSteps(ctx, key, msg);
         const done = e instanceof FatalStoreError ? e.done : [];
         outcomes = rows.map((_, i) => done[i] ?? { ok: false, error: msg });
       }
@@ -518,18 +574,35 @@ export async function commitEdit(deps: Deps, edit: EditRow, actor: AuditActor, o
     }
   } finally {
     const all = await editRows(deps, edit.id);
-    const left = all.filter((r) => r.status === "pending").length;
-    const ok = all.filter((r) => r.status === "succeeded").length;
-    const failed = all.filter((r) => r.status === "failed").length;
+    const states = [...all.map((r) => r.status), ...Object.values(ctx.steps).flatMap((s) => [s.create?.status, s.availability?.status].filter((x): x is ProductEditStep["status"] => !!x))];
+    const left = states.filter((x) => x === "pending").length;
+    const ok = states.filter((x) => x === "succeeded").length;
+    const failed = states.filter((x) => x === "failed").length;
     const status = left ? "committing" : failed && ok ? "partially_committed" : failed ? "failed" : "committed";
     const end = deps.now();
-    await deps.db.update(E).set({ status, lockedUntil: null, created: ctx.created, updatedAt: end, ...(left ? {} : { committedAt: end }) }).where(eq(E.id, edit.id));
+    await deps.db.update(E).set({ status, lockedUntil: null, created: ctx.created, steps: ctx.steps, updatedAt: end, ...(left ? {} : { committedAt: end }) }).where(eq(E.id, edit.id));
   }
   // The cache shows what the store has now (best effort: the commit already happened).
-  if (!(await editRows(deps, edit.id)).some((r) => r.status === "pending")) {
-    await refreshStorePrices(deps, app).catch(() => undefined);
-  }
-  return (await findEdit(deps, edit.projectId, edit.id))!;
+  const after = (await findEdit(deps, edit.projectId, edit.id))!;
+  if (after.status !== "committing") await refreshStorePrices(deps, app).catch(() => undefined);
+  return after;
+}
+
+const stepPending = (s: ProductEditSteps) => s.create?.status === "pending" || s.availability?.status === "pending";
+
+/** Records a step of a product and keeps it on the edit at once, so an interrupted commit never repeats a done step. */
+async function setStep(ctx: CommitContext, id: string, step: "create" | "availability", value: ProductEditStep) {
+  const s = (ctx.steps[id] ??= { new: false });
+  s[step] = { ...value, at: ctx.deps.now().getTime() };
+  await ctx.deps.db.update(schema.productEdits).set({ steps: ctx.steps }).where(eq(schema.productEdits.id, ctx.edit.id));
+}
+
+/** A product's steps left pending fail with this message (the store refused, or an earlier step failed). */
+async function failSteps(ctx: CommitContext, id: string, msg: string) {
+  const s = ctx.steps[id];
+  if (!s) return;
+  if (s.create?.status === "pending") await setStep(ctx, id, "create", { status: "failed", error: msg });
+  if (s.availability?.status === "pending") await setStep(ctx, id, "availability", { status: "failed", error: s.create?.status === "failed" ? `Not set: the product was not created. ${msg}` : msg });
 }
 
 interface CommitContext {
@@ -539,6 +612,10 @@ interface CommitContext {
   actor: AuditActor;
   /** Store ids of products this edit created (kept on the edit, so a retry does not create them twice). */
   created: Record<string, string>;
+  /** App Store: each product's create and availability steps (kept on the edit). */
+  steps: Record<string, ProductEditSteps>;
+  /** App Store Connect's territories, read once per commit when availability is "all". */
+  territories?: string[];
   pricePoints: Map<string, { id: string; customerPrice: string }[]>;
   /** Date.now() after which no new store write starts. */
   deadline: number;
@@ -636,45 +713,120 @@ function movedSinceUpload(kind: "apple" | "play", r: EditLineRow, nowMicros: num
   return { ok: false, error: `The price in ${r.territory} changed in ${STORE_NAME[kind]} after this file was uploaded (${text(nowMicros)} now, ${text(r.oldMicros)} in the file). Upload a new file to change it.` };
 }
 
-async function commitApple(ctx: CommitContext, rows: EditLineRow[]): Promise<MaybeOutcome[]> {
+/** The territories an availability choice names: every current App Store territory minus `exclude`, or exactly `territories`. */
+export function availabilityTerritories(a: ProductEditAvailability, all: string[]): { territories: string[] } | { error: string } {
+  const known = new Set(all);
+  const unknown = [...(a.territories ?? []), ...(a.exclude ?? [])].filter((t) => !known.has(t));
+  if (unknown.length) return { error: `${unknown.slice(0, 5).join(", ")} ${unknown.length === 1 ? "is not an App Store territory" : "are not App Store territories"}.` };
+  const exclude = new Set(a.exclude ?? []);
+  const territories = a.mode === "all" ? all.filter((t) => !exclude.has(t)) : [...new Set(a.territories ?? [])];
+  if (!territories.length) return { error: "The availability names no territory: choose at least one." };
+  return { territories: territories.sort() };
+}
+
+/**
+ * Sets a product's availability as the edit chose it, unless App Store Connect already has exactly that. Records the
+ * step (with the territories added and removed) and audits the write. A refused key stops the commit.
+ */
+async function applyAvailability(ctx: CommitContext, api: AppStoreConnectApi, id: string, kind: AvailabilityKind, ref: string): Promise<ProductEditStep> {
+  const choice = ctx.edit.options.availability!;
+  const audit = (step: ProductEditStep) => writeAudit(ctx.deps, ctx.app.projectId, ctx.actor, {
+    actionType: "store_availability_changed", targetType: "product", targetIdentifier: id,
+    data: {
+      app_id: ctx.app.id, store: ctx.app.type, edit_id: ctx.edit.id, store_id: ref, territories: step.territories ?? null, available_in_new_territories: choice.available_in_new_territories,
+      added: step.added ?? [], removed: step.removed ?? [], result: step.status === "failed" ? "failed" : step.note ? "unchanged" : "succeeded", ...(step.error ? { error: step.error } : {}),
+    },
+  });
+  let step: ProductEditStep;
+  try {
+    if (choice.mode === "all" && !ctx.territories) ctx.territories = [...(await api.territories()).keys()];
+    const want = availabilityTerritories(choice, ctx.territories ?? (choice.territories ?? []));
+    if ("error" in want) step = { status: "failed", error: want.error };
+    else {
+      const now = await api.availability(kind, ref);
+      const had = new Set(now?.territories ?? []);
+      const added = want.territories.filter((t) => !had.has(t));
+      const removed = now ? now.territories.filter((t) => !want.territories.includes(t)) : [];
+      const base = { territories: want.territories.length, added, removed, available_in_new_territories: choice.available_in_new_territories };
+      if (now && !now.truncated && !added.length && !removed.length && now.availableInNewTerritories === choice.available_in_new_territories) {
+        step = { status: "succeeded", note: "Already available in these territories.", ...base };
+      } else {
+        await api.setAvailability(kind, ref, want.territories, choice.available_in_new_territories);
+        step = { status: "succeeded", ...base };
+      }
+    }
+  } catch (e) {
+    const msg = storeMessage("apple", e);
+    await setStep(ctx, id, "availability", { status: "failed", error: msg });
+    await audit({ status: "failed", error: msg });
+    if (isCredentialError(e)) throw new FatalStoreError(msg);
+    return { status: "failed", error: msg };
+  }
+  await setStep(ctx, id, "availability", step);
+  await audit(step);
+  return step;
+}
+
+/**
+ * One App Store product: create (new products), then availability (when the edit's availability applies to it), then
+ * prices. Prices wait for availability: Apple refuses subscription prices where the product is not available, and a
+ * price row is never taken as consent to sell in a territory. `meta` is any row of the product (its type and name).
+ */
+async function commitApple(ctx: CommitContext, id: string, rows: EditLineRow[], meta: EditLineRow | undefined): Promise<MaybeOutcome[]> {
   const { deps, app } = ctx;
   const api = ascApi(deps, app);
-  const first = rows[0]!;
-  const id = first.storeIdentifier;
   const today = ascToday(deps.now());
+  const st = (ctx.steps[id] ??= { new: meta?.kind === "new_product" });
   let ref: string | null = ctx.created[id] ?? null;
   let isSub: boolean;
-  if (first.kind === "new_product") {
-    const p = first.product ?? {};
+  if (st.new) {
+    const p = meta?.product ?? {};
     isSub = p.type === "subscription";
     if (!ref) {
-      // Only new products need the App Store Connect app: the other products of the file still commit.
-      if (!app.bundleId) throw new StoreOpError("invalid", "The app has no bundle ID. Add it in the app's settings.");
-      const ascApp = await api.appByBundleId(app.bundleId);
-      if (!ascApp) throw new StoreOpError("invalid", `App Store Connect has no app with bundle ID ${app.bundleId} that this API key can see.`);
-      const name = (p.display_name ?? id).slice(0, 64);
       try {
-        const created = isSub
-          ? await api.createSubscription(await api.subscriptionGroup(ascApp.id, p.group ?? "Subscriptions"), { name, productId: id, subscriptionPeriod: ASC_PERIOD[p.duration ?? ""] ?? "ONE_MONTH" })
-          : await api.createInAppPurchase(ascApp.id, { name, productId: id, inAppPurchaseType: ASC_IAP[p.type ?? ""] ?? "NON_CONSUMABLE" });
-        ref = created.data.id;
+        // Only new products need the App Store Connect app: the other products of the file still commit.
+        if (!app.bundleId) throw new StoreOpError("invalid", "The app has no bundle ID. Add it in the app's settings.");
+        const ascApp = await api.appByBundleId(app.bundleId);
+        if (!ascApp) throw new StoreOpError("invalid", `App Store Connect has no app with bundle ID ${app.bundleId} that this API key can see.`);
+        const name = (p.display_name ?? id).slice(0, 64);
+        try {
+          const created = isSub
+            ? await api.createSubscription(await api.subscriptionGroup(ascApp.id, p.group ?? "Subscriptions"), { name, productId: id, subscriptionPeriod: ASC_PERIOD[p.duration ?? ""] ?? "ONE_MONTH" })
+            : await api.createInAppPurchase(ascApp.id, { name, productId: id, inAppPurchaseType: ASC_IAP[p.type ?? ""] ?? "NON_CONSUMABLE" });
+          ref = created.data.id;
+        } catch (e) {
+          // An earlier attempt's create went through at Apple but its answer never arrived: Apple now refuses the product
+          // id as taken, so the retry carries on with the product that attempt made.
+          if (!(e instanceof ConnectError && e.kind === "conflict") || !rows.some((r) => r.attempts > 0)) throw e;
+          const made = (await listStoreProducts(deps, app)).items.find((i) => i.store_identifier === id && i.ref?.kind === (isSub ? "asc_subscription" : "asc_iap"));
+          if (!made?.ref || !("id" in made.ref)) throw e;
+          ref = made.ref.id;
+        }
       } catch (e) {
-        // An earlier attempt's create went through at Apple but its answer never arrived: Apple now refuses the product
-        // id as taken, so the retry carries on with the product that attempt made.
-        if (!(e instanceof ConnectError && e.kind === "conflict") || !rows.some((r) => r.attempts > 0)) throw e;
-        const made = (await listStoreProducts(deps, app)).items.find((i) => i.store_identifier === id && i.ref?.kind === (isSub ? "asc_subscription" : "asc_iap"));
-        if (!made?.ref || !("id" in made.ref)) throw e;
-        ref = made.ref.id;
+        await setStep(ctx, id, "create", { status: "failed", error: storeMessage("apple", e) });
+        throw e;
       }
       await productCreated(ctx, id, ref, p);
     }
+    if (st.create?.status !== "succeeded") await setStep(ctx, id, "create", { status: "succeeded", note: `App Store Connect id ${ref}` });
   } else {
     const [listing] = await deps.db.select().from(schema.storeListings).where(and(eq(schema.storeListings.appId, app.id), eq(schema.storeListings.storeIdentifier, id))).limit(1);
     ref = listing?.storeRef ?? null;
-    if (!ref) return rows.map(() => ({ ok: false, error: `${id} is no longer in App Store Connect.` }));
+    if (!ref) {
+      await failSteps(ctx, id, `${id} is no longer in App Store Connect.`);
+      return rows.map(() => ({ ok: false, error: `${id} is no longer in App Store Connect.` }));
+    }
     isSub = listing!.type === "subscription";
   }
 
+  if (Date.now() > ctx.deadline) return rows.map(() => null);
+  if (st.availability?.status === "pending") {
+    const done = await applyAvailability(ctx, api, id, isSub ? "subscription" : "iap", ref);
+    if (done.status !== "succeeded") return rows.map(() => ({ ok: false, error: `Not priced: availability did not save, and prices wait for it. ${done.error ?? ""}`.trim() }));
+  } else if (st.availability?.status === "failed") {
+    return rows.map(() => ({ ok: false, error: "Not priced: availability did not save, and prices wait for it. Retry to finish this product." }));
+  }
+  if (!rows.length) return [];
   if (Date.now() > ctx.deadline) return rows.map(() => null);
   if (isSub) {
     const preserve = ctx.edit.options.preserve_current_price !== false;
@@ -852,9 +1004,52 @@ export function editShape(e: Omit<EditRow, "csv">, rows?: EditLineRow[]) {
   return {
     object: "product_edit" as const, id: e.id, app_id: e.appId, store: e.store, status: e.status, file_name: e.fileName,
     created_at: e.createdAt.getTime(), updated_at: e.updatedAt.getTime(), committed_at: e.committedAt?.getTime() ?? null, created_by: e.createdBy,
-    errors: e.errors, warnings: e.warnings, summary: e.summary, options: e.options, ...(counts ? { results: counts } : {}),
+    errors: e.errors, warnings: e.warnings, summary: e.summary, options: { ...e.options, ...(storeKind(e.store) === "apple" ? { availability: e.options.availability ?? null } : {}) },
+    ...(counts ? { results: counts } : {}),
+    ...(rows && storeKind(e.store) === "apple" ? { products: productsShape(e, rows) } : {}),
     ...(rows ? { rows: rows.map(rowShape) } : {}),
   };
+}
+
+type StepOut = { status: string; error?: string | null; note?: string | null; territories?: number; added?: string[]; removed?: string[]; available_in_new_territories?: boolean; updated_at?: number | null };
+const stepOut = (x: ProductEditStep): StepOut => ({
+  status: x.status, error: x.error ?? null, note: x.note ?? null,
+  ...(x.territories !== undefined ? { territories: x.territories, added: x.added ?? [], removed: x.removed ?? [], available_in_new_territories: x.available_in_new_territories } : {}),
+  updated_at: x.at ?? null,
+});
+
+/**
+ * Each App Store product of an edit with its three steps, apart from the price diff: `create` (new products),
+ * `availability` (where it is sold: `not_chosen` until the user chooses, `not_needed` for existing products left as they
+ * are) and `price` (its rows).
+ */
+export function productsShape(e: Pick<EditRow, "store" | "steps" | "created" | "options">, rows: EditLineRow[]) {
+  const steps = stepsOf(e, rows);
+  const byId = new Map<string, EditLineRow[]>();
+  for (const r of rows) { const l = byId.get(r.storeIdentifier); if (l) l.push(r); else byId.set(r.storeIdentifier, [r]); }
+  return Object.entries(steps).map(([id, s]) => {
+    const rs = byId.get(id) ?? [];
+    const n = (st: string) => rs.filter((r) => r.status === st).length;
+    const price = { status: !rs.length ? "not_needed" : n("pending") ? "pending" : n("failed") ? "failed" : "succeeded", succeeded: n("succeeded"), failed: n("failed"), pending: n("pending") };
+    const availability: StepOut = s.availability ? stepOut(s.availability) : availabilityTarget(e.options, s) ? { status: "pending" } : { status: s.new ? "not_chosen" : "not_needed" };
+    return {
+      object: "product_edit_product" as const, store_identifier: id, new: s.new, store_id: e.created[id] ?? null,
+      create: s.new ? stepOut(s.create ?? { status: "pending" }) : { status: "not_needed" }, availability, price,
+    };
+  });
+}
+
+/** Failed App Store steps of an edit (Retry sets them back to pending). */
+export const failedSteps = (e: Pick<EditRow, "steps">) => Object.values(e.steps ?? {}).flatMap((s) => [s.create, s.availability]).filter((x) => x?.status === "failed").length;
+
+/** App Store Connect's territories with their currency, for the availability picker. */
+export async function storeTerritories(deps: Deps, row: App): Promise<{ id: string; currency: string }[]> {
+  const app = await openForStore(deps, row);
+  if (storeKind(app.type) !== "apple") throw new StoreOpError("unsupported", "Territory availability is set for App Store products only; Google Play base plans are sold where they have a price.");
+  requireCredentials(app, "apple", false);
+  try {
+    return [...(await ascApi(deps, app).territories())].map(([id, currency]) => ({ id, currency })).sort((a, b) => a.id.localeCompare(b.id));
+  } catch (e) { throw fromConnect(e); }
 }
 
 export function rowShape(r: EditLineRow) {
@@ -863,5 +1058,55 @@ export function rowShape(r: EditLineRow) {
     old_amount_micros: r.oldMicros, new_amount_micros: r.newMicros,
     change_percent: r.oldMicros ? Math.round((r.newMicros / r.oldMicros - 1) * 1000) / 10 : null,
     product: r.product ?? null, status: r.status, error: r.error, attempts: r.attempts, updated_at: r.updatedAt?.getTime() ?? null,
+  };
+}
+
+// ---- Read-only setup inspection -------------------------------------------------------------------------------------
+
+type Part<T> = { status: "configured"; value: T } | { status: "not_configured" } | { status: "no_access"; message: string };
+
+/**
+ * What App Store Connect has for one product, read live and changing nothing: the product and its group, its current
+ * price schedule, and where it is sold. An empty part (`not_configured`) is told apart from one this key may not read
+ * (`no_access`), so a missing availability is never mistaken for a permission problem.
+ */
+export async function productSetup(deps: Deps, row: App, storeIdentifier: string) {
+  const app = await openForStore(deps, row);
+  if (storeKind(app.type) !== "apple") throw new StoreOpError("unsupported", "Product setup is read for App Store products only.");
+  requireCredentials(app, "apple", false);
+  const api = ascApi(deps, app);
+  let item;
+  try { item = (await listStoreProducts(deps, app)).items.find((i) => i.store_identifier === storeIdentifier); } catch (e) { throw fromConnect(e); }
+  const ref = item?.ref && "id" in item.ref ? item.ref : null;
+  if (!item || !ref) throw new StoreOpError("not_found", `${storeIdentifier} is not in App Store Connect for this app.`, "store_identifier");
+  const isSub = ref.kind === "asc_subscription";
+  const today = ascToday(deps.now());
+  const part = async <T>(read: () => Promise<T | null>): Promise<Part<T>> => {
+    try {
+      const value = await read();
+      return value === null ? { status: "not_configured" } : { status: "configured", value };
+    } catch (e) {
+      if (e instanceof ConnectError && e.kind === "credentials") return { status: "no_access", message: `App Store Connect refused this read (${e.status}). Reading prices and availability needs a team key with the App Manager role.` };
+      throw fromConnect(e);
+    }
+  };
+  const price = (p: { territory: string; currency: string | null; customerPrice: string; startDate: string | null; manual?: boolean }) => ({ territory: p.territory, currency: p.currency, customer_price: p.customerPrice, start_date: p.startDate, ...(p.manual !== undefined ? { manual: p.manual } : {}) });
+  const prices = await part(async () => {
+    if (isSub) {
+      const s = await api.subscriptionPriceSchedule(ref.id, today);
+      return s.current.length || s.scheduled.length ? { base_territory: null, prices: s.current.map(price), scheduled_territories: s.scheduled, truncated: s.truncated } : null;
+    }
+    const s = await api.inAppPurchaseSchedule(ref.id, today);
+    return s ? { base_territory: s.baseTerritory, prices: [...s.manual, ...s.automatic].map(price).sort((a, b) => a.territory.localeCompare(b.territory)), scheduled_territories: s.scheduled, truncated: s.truncated } : null;
+  });
+  const availability = await part(() => api.availability(isSub ? "subscription" : "iap", ref.id));
+  const flat = <T extends object>(p: Part<T>) => (p.status === "configured" ? { status: p.status, ...p.value } : p);
+  return {
+    object: "app_store_product_setup" as const, app_id: app.id, store_identifier: item.store_identifier, store_id: ref.id, type: item.type,
+    display_name: item.display_name, duration: item.duration, store_state: item.store_state, group: item.group,
+    price_schedule: flat(prices),
+    availability: availability.status === "configured"
+      ? { status: "configured" as const, available_in_new_territories: availability.value.availableInNewTerritories, territory_count: availability.value.territories.length, territories: availability.value.territories, truncated: availability.value.truncated }
+      : availability,
   };
 }

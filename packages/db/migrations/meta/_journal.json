@@ -351,6 +351,13 @@
       "when": 1796717691246,
       "tag": "0052_event_dedup_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797264519525,
+      "tag": "0053_product_edit_steps",
+      "breakpoints": true
     }
   ]
 }

@@ -187,6 +187,17 @@ export const storeListingSyncs = pgTable("store_listing_syncs", {
  * A product editor file (prd/catalog/PRD.md "Product editor"): the uploaded CSV, its validation, and the commit to the
  * store. `status`: invalid, ready, committing, committed, partially_committed, failed, discarded.
  */
+/**
+ * Where an App Store edit's products are sold, chosen by the user (never inferred from price rows): every current
+ * territory minus `exclude`, or exactly `territories`; whether territories Apple adds later join; and whether existing
+ * products of the file get it too.
+ */
+export interface ProductEditAvailability { mode: "all" | "selected"; territories?: string[]; exclude?: string[]; available_in_new_territories: boolean; include_existing?: boolean }
+export interface ProductEditOptions { preserve_current_price?: boolean; availability?: ProductEditAvailability | null }
+export interface ProductEditStep { status: "pending" | "succeeded" | "failed"; error?: string | null; note?: string | null; territories?: number; added?: string[]; removed?: string[]; available_in_new_territories?: boolean; at?: number }
+/** One product of an App Store edit: whether the file creates it, and its create and availability steps. */
+export interface ProductEditSteps { new: boolean; /** The product's first line in the file. */ line?: number; create?: ProductEditStep; availability?: ProductEditStep }
+
 export const productEdits = pgTable("product_edits", {
   id: text("id").primaryKey(),
   projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
@@ -198,9 +209,11 @@ export const productEdits = pgTable("product_edits", {
   errors: jsonb("errors").$type<{ line: number | null; message: string }[]>().notNull().default([]),
   warnings: jsonb("warnings").$type<{ line: number | null; message: string }[]>().notNull().default([]),
   summary: jsonb("summary").$type<Record<string, number>>().notNull().default({}),
-  options: jsonb("options").$type<{ preserve_current_price?: boolean }>().notNull().default({}),
+  options: jsonb("options").$type<ProductEditOptions>().notNull().default({}),
   /** Store ids of products this edit created, so a retry never creates one twice. */
   created: jsonb("created").$type<Record<string, string>>().notNull().default({}),
+  /** App Store: the create and availability steps of each product of the file, by store identifier (prices are the rows). */
+  steps: jsonb("steps").$type<Record<string, ProductEditSteps>>().notNull().default({}),
   createdBy: text("created_by"),
   lockedUntil: ts("locked_until"),
   committedAt: ts("committed_at"),
