@@ -80,7 +80,7 @@ a.cat-lnk:hover{text-decoration-color:var(--fg)}
 .cat-flabel{font:600 12px/16px var(--font);color:var(--fg-2)}
 .cat-ptable{table-layout:fixed}
 .cat-ptable td{overflow:hidden;text-overflow:ellipsis}
-.cat-ptable .cat-w-type{width:136px}.cat-ptable .cat-w-dur{width:108px}.cat-ptable .cat-w-ent{width:144px}.cat-ptable .cat-w-date{width:124px}.cat-ptable .cat-w-act{width:64px}
+.cat-ptable .cat-w-type{width:136px}.cat-ptable .cat-w-dur{width:108px}.cat-ptable .cat-w-ent{width:144px}.cat-ptable .cat-w-date{width:136px}.cat-ptable .cat-w-act{width:64px}
 .cat-ptable .cat-prodcell{display:flex;align-items:center;gap:8px;min-width:0}
 .cat-ptable .cat-prodcell .cat-cell{min-width:0}
 .cat-ptable .cat-prodcell .cat-cell>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
