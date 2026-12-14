@@ -354,19 +354,36 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   let id = existing?.id;
   // Refund and owner flips after this write (the last part of the refund, reversal and transfer events' dedup keys).
   let oneFlips = { refundFlips: values.refundedAt ? 1 : 0, ownerFlips: 0 };
+  // The store's time for this state (App Store signedDate). An older copy than the stored one (a ONE_TIME_CHARGE
+  // notification delivered after the REFUND, a stale device JWS) changes nothing and announces nothing, decided by the
+  // write against the stored row. Without a version on either side the state applies, as before.
+  const version = p.storeVersion ?? null;
+  const versionSql = version ? sql`${version.toISOString()}::timestamptz` : sql`NULL::timestamptz`;
+  let older = false;
   if (existing) {
+    const ownerFlip = sql`${nonSubscriptions.ownerFlips} + CASE WHEN ${nonSubscriptions.customerId} <> ${values.customerId}::text THEN 1 ELSE 0 END`;
     const [u] = await db.update(nonSubscriptions).set({
       ...values,
       refundFlips: sql`${nonSubscriptions.refundFlips} + ${nullFlip(nonSubscriptions.refundedAt, values.refundedAt)}`,
-      ownerFlips: sql`${nonSubscriptions.ownerFlips} + CASE WHEN ${nonSubscriptions.customerId} <> ${values.customerId}::text THEN 1 ELSE 0 END`,
-    }).where(eq(nonSubscriptions.id, existing.id)).returning({ refundFlips: nonSubscriptions.refundFlips, ownerFlips: nonSubscriptions.ownerFlips });
+      ownerFlips: ownerFlip,
+      storeVersion: sql`GREATEST(${nonSubscriptions.storeVersion}, ${versionSql})`,
+    }).where(and(eq(nonSubscriptions.id, existing.id),
+      sql`(${nonSubscriptions.storeVersion} IS NULL OR ${versionSql} IS NULL OR ${nonSubscriptions.storeVersion} <= ${versionSql})`))
+      .returning({ refundFlips: nonSubscriptions.refundFlips, ownerFlips: nonSubscriptions.ownerFlips });
+    older = !u;
     if (u) oneFlips = u;
+    // The purchase still moves to the customer who posted it.
+    if (older && transferFrom) {
+      const [moved] = await db.update(nonSubscriptions).set({ customerId: owner.id, ownerFlips: ownerFlip })
+        .where(eq(nonSubscriptions.id, existing.id)).returning({ refundFlips: nonSubscriptions.refundFlips, ownerFlips: nonSubscriptions.ownerFlips });
+      if (moved) oneFlips = moved;
+    }
   } else {
     id = newId("", 10);
     // A store webhook and the app's receipt for the same purchase can arrive together: whichever inserts second gets the
     // stored row back from this write (a no-op update; never a cached read) and applies the purchase as an existing one,
     // instead of failing with a 500 on POST /v1/receipts. Once, since the row is passed in.
-    const [row] = await db.insert(nonSubscriptions).values({ id, ...values, ...oneFlips })
+    const [row] = await db.insert(nonSubscriptions).values({ id, ...values, ...oneFlips, storeVersion: version })
       .onConflictDoUpdate({ target: [nonSubscriptions.projectId, nonSubscriptions.store, nonSubscriptions.storeTransactionId], set: { id: sql`${nonSubscriptions.id}` } })
       .returning();
     if (row && row.id !== id) return applyOneTime(db, customer, p, ctx, row);
@@ -379,7 +396,8 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   };
   const scope = `ONCE:${webhookStore(p.store)}:${p.storeTransactionId}`;
   if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject, `TRANSFER:${scope}:${oneFlips.ownerFlips}`);
-  for (const d of diffNonSubscription(prev, next)) {
+  // An older copy changes nothing stored, so it announces nothing.
+  for (const d of older ? [] : diffNonSubscription(prev, next)) {
     const kind = d.isRefund ? "refund" : d.type === "REFUND_REVERSED" ? "refund_reversal" : "one_time";
     const inserted = await db.insert(transactions).values({
       id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,

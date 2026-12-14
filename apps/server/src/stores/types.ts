@@ -66,6 +66,12 @@ export interface VerifiedOneTime {
   refundedAt?: Date | null;
   price?: Price | null;
   countryCode?: string | null;
+  /**
+   * As on subscriptions: when the store signed this state (App Store: the transaction's or notification's `signedDate`).
+   * A request carrying an older version than the stored one (a late notification, a stale device copy) never replaces it,
+   * so it cannot undo a refund. Undefined: unknown.
+   */
+  storeVersion?: Date | null;
   /** The price is what the store charged (Stripe: a completed Checkout Session's total), so a 0 is a real $0 sale. */
   priceFinal?: boolean;
 }

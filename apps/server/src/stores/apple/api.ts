@@ -117,7 +117,14 @@ export class AppStoreServerApi {
         const body = await res.json().catch(() => ({})) as { errorCode?: number; errorMessage?: string };
         throw new AppleApiClientError(res.status, body.errorCode ?? null, body.errorMessage ?? `App Store Server API answered ${res.status}`);
       }
-      const text = await res.text().catch(() => "");
+      // A body that fails mid-read (connection reset after the headers) is a transport failure, not an empty answer:
+      // treating it as "" would turn a lost history page into "no purchases". Only a body that really is empty (202/204) is {}.
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (e) {
+        throw new RCError(503, Codes.STORE_PROBLEM, `The App Store response could not be read (${networkReason(e)}). Try again later.`);
+      }
       if (!text.trim()) return {} as T;
       try {
         return JSON.parse(text) as T;
