@@ -101,7 +101,7 @@ const shotCount = (r: ComparePage["rows"][number]) => (r.evidence?.length ?? 0) 
   {page.price && (
     <section class="section" id="price">
       <div class="wrap">
-        <div class="head"><p class="label">Price</p><h2 class="h2 sm">What each costs per month</h2><Md class="lede" text={page.price.intro} /></div>
+        <div class="head"><p class="label">Price</p><h2 class="h2 sm">How much does each cost per month?</h2><Md class="lede" text={page.price.intro} /></div>
         <div class="table-wrap"><table>
           <thead><tr>{page.price.head.map((h) => <th scope="col">{h}</th>)}</tr></thead>
           <tbody>{page.price.rows.map((r) => <tr>{r.map((c, i) => i === 0 ? <th scope="row" class="num-cell">{c}</th> : <td class="num-cell">{c}</td>)}</tr>)}</tbody>

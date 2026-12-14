@@ -143,7 +143,6 @@ const ADAPTY_ALT: VendorPage = {
       bullets: [
         "**Compliance.** Adapty lists SOC 2 Type II and a 99.99% uptime SLA on every plan, per its [pricing page](https://adapty.io/pricing/). RevenueDot has no SOC 2 report yet.",
         "**Onboarding flows.** Adapty's builder combines onboarding screens and paywalls. RevenueDot's paywalls are single-screen.",
-        "**Compliance & flow builder.** Adapty holds SOC 2 Type II and ships a multi-step onboarding flow builder.",
         "**Paddle web payments and payout advances** through Adapty Finance, from 2.5% per advance.",
       ],
     },

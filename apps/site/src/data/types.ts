@@ -165,6 +165,9 @@ export type Alternative = {
   bestFor: string;
   summary: string;
   pricing: string;
+  cost50k: string;
+  cost100k: string;
+  sdkCompat: string;
   openSource: string;
   selfHost: string;
   pros: string[];
