@@ -1,5 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
+  "url": "https://context7.com/revenuedot/revenuedot",
+  "public_key": "pk_bQlaEnUdkFxIBXScHleVi",
   "projectTitle": "RevenueDot",
   "description": "RevenueDot is the open-source RevenueCat alternative: a self-hostable in-app purchase and subscription server that works with the RevenueCat SDK, plus paywalls, experiments and web checkout.",
   "folders": [],

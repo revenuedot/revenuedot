@@ -165,6 +165,9 @@ export function renderContext7(rule: Context7Rule, vars: Vars): string {
   if (rules.length > 50 || rules.some((x) => x.length < 1 || x.length > 255)) throw new Error("context7 rules: at most 50, each 1-255 characters");
   const obj = {
     $schema: "https://context7.com/schema/context7.json",
+    ...(vars.org && vars.repo && vars.context7PublicKey
+      ? { url: `https://context7.com/${vars.org}/${vars.repo}`, public_key: vars.context7PublicKey }
+      : {}),
     projectTitle: title,
     description,
     folders: rule.folders ?? [],
