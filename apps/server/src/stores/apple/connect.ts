@@ -41,6 +41,10 @@ export const relId = (r: Resource, name: string): string | null => {
 /** A territory's price as App Store Connect reports it: the price point's customer price, in the territory's currency. */
 export interface AscPrice { territory: string; currency: string | null; customerPrice: string; pricePointId: string | null; startDate: string | null; manual?: boolean }
 
+export type AvailabilityKind = "subscription" | "iap";
+/** A product's territory availability in App Store Connect. */
+export interface AscAvailability { id: string; availableInNewTerritories: boolean; territories: string[]; truncated: boolean }
+
 /**
  * Today's date as App Store Connect counts it: price `startDate`s are days in US Pacific time, so between midnight UTC and
  * midnight in California a price starting on the UTC date has not started yet.
@@ -293,6 +297,39 @@ export class AppStoreConnectApi {
         },
       },
       included,
+    });
+  }
+
+  /**
+   * Where a subscription or in-app purchase is sold: its availability's territories and whether territories Apple adds
+   * later join automatically. Null when the product has none yet (a new product). `truncated` when the territory list
+   * had more pages than RevenueDot reads.
+   */
+  async availability(kind: AvailabilityKind, ref: string): Promise<AscAvailability | null> {
+    const path = kind === "subscription" ? `/v1/subscriptions/${encodeURIComponent(ref)}/subscriptionAvailability` : `/v2/inAppPurchases/${encodeURIComponent(ref)}/inAppPurchaseAvailability`;
+    let r: { data?: Resource | null };
+    try { r = await this.send("GET", path); } catch (e) {
+      if (e instanceof ConnectError && e.status === 404) return null;
+      throw e;
+    }
+    if (!r.data?.id) return null;
+    const base = kind === "subscription" ? "subscriptionAvailabilities" : "inAppPurchaseAvailabilities";
+    const list = await this.listAll(`/v1/${base}/${encodeURIComponent(r.data.id)}/availableTerritories?limit=200&fields[territories]=currency`, 5);
+    return { id: r.data.id, availableInNewTerritories: r.data.attributes?.availableInNewTerritories === true, territories: list.data.map((t) => t.id).sort(), truncated: list.truncated };
+  }
+
+  /** Sets where a subscription or in-app purchase is sold; Apple replaces the product's availability with this one. */
+  setAvailability(kind: AvailabilityKind, ref: string, territories: string[], availableInNewTerritories: boolean) {
+    const sub = kind === "subscription";
+    return this.send<{ data: Resource }>("POST", sub ? "/v1/subscriptionAvailabilities" : "/v1/inAppPurchaseAvailabilities", {
+      data: {
+        type: sub ? "subscriptionAvailabilities" : "inAppPurchaseAvailabilities",
+        attributes: { availableInNewTerritories },
+        relationships: {
+          [sub ? "subscription" : "inAppPurchase"]: { data: { type: sub ? "subscriptions" : "inAppPurchases", id: ref } },
+          availableTerritories: { data: territories.map((id) => ({ type: "territories", id })) },
+        },
+      },
     });
   }
 

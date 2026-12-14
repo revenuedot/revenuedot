@@ -6,7 +6,7 @@ import { connectKeySet } from "../../services/store-secrets.js";
 import { hasServiceAccount } from "../../stores/google/api.js";
 import { StoreOpError } from "../../services/store-ops.js";
 import { PRICE_STORES, cachedListings, refreshStorePrices, type ListingRow, type SyncRow } from "../../services/store-prices.js";
-import { MAX_CSV_BYTES, commitEdit, createEdit, editRows, editShape, exportCsv, findEdit, listEdits, storeKind } from "../../services/product-editor.js";
+import { MAX_CSV_BYTES, availabilityTerritories, commitEdit, createEdit, editRows, editShape, exportCsv, failedSteps, findEdit, listEdits, productSetup, storeKind, storeTerritories } from "../../services/product-editor.js";
 import { auditActor } from "./audit.js";
 import { V2Error, body, listOf, notFound, paramError, scope, type V2Context, type V2Router } from "./common.js";
 import { v2StoreError } from "./store-ops.js";
@@ -19,6 +19,8 @@ import { v2StoreError } from "./store-ops.js";
  *   GET    /v2/projects/{id}/product_edits?app_id=  ·  POST /v2/projects/{id}/product_edits   upload a CSV
  *   GET    /v2/projects/{id}/product_edits/{edit_id}  ·  POST (options)  ·  DELETE (discard before commit)
  *   POST   /v2/projects/{id}/product_edits/{edit_id}/actions/commit  ·  …/actions/retry
+ *   GET    /v2/projects/{id}/apps/{app_id}/store_territories                         App Store territories, for availability
+ *   GET    /v2/projects/{id}/apps/{app_id}/store_products/{store_identifier}/setup   one App Store product's group, prices and availability, read live
  * Reads need `project_configuration:products:read`; uploads, commits, retries and refreshes need `…:read_write`
  * (admins and developers).
  */
@@ -29,7 +31,21 @@ const Upload = z.object({
   csv: z.string().min(1, "the file is empty.").refine((t) => new TextEncoder().encode(t).length <= MAX_CSV_BYTES, `the file is larger than ${MAX_CSV_BYTES / 1_000_000} MB.`),
   preserve_current_price: z.boolean().optional(),
 });
-const Options = z.object({ preserve_current_price: z.boolean() });
+const Territory = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "territories are three-letter App Store codes such as USA.");
+/** Where the products are sold: chosen explicitly, including the policy for territories Apple adds later (no default). */
+const Availability = z.object({
+  mode: z.enum(["all", "selected"]),
+  territories: z.array(Territory).max(400).optional(),
+  exclude: z.array(Territory).max(400).optional(),
+  available_in_new_territories: z.boolean({ required_error: "choose whether territories Apple adds later are included (true or false)." }),
+  include_existing: z.boolean().optional(),
+}).strict().superRefine((a, ctx) => {
+  if (a.mode === "selected" && !a.territories?.length) ctx.addIssue({ code: "custom", path: ["territories"], message: "mode selected needs the territories to sell in." });
+  if (a.mode === "selected" && a.exclude?.length) ctx.addIssue({ code: "custom", path: ["exclude"], message: "exclude goes with mode all." });
+  if (a.mode === "all" && a.territories?.length) ctx.addIssue({ code: "custom", path: ["territories"], message: "mode all sells in every current territory; name the ones to leave out in exclude." });
+});
+const Options = z.object({ preserve_current_price: z.boolean().optional(), availability: Availability.nullable().optional() })
+  .refine((o) => o.preserve_current_price !== undefined || o.availability !== undefined, "Send preserve_current_price or availability.");
 
 /** Product editor failures: a commit already running is locked (409), other state conflicts are 409 invalid_request. */
 function editError(e: unknown): unknown {
@@ -172,10 +188,23 @@ export function productEditorRoutes(r: V2Router, deps: Deps) {
     const e = await findEditOr404(c);
     const b = await body(c, Options);
     if (e.status !== "ready") throw new V2Error(409, "invalid_request", "Options can only change before the edit is committed.");
-    if (storeKind(e.store) !== "apple") throw paramError("preserve_current_price applies to App Store subscriptions only.", "preserve_current_price");
+    if (storeKind(e.store) !== "apple") throw paramError(`${b.availability !== undefined ? "availability" : "preserve_current_price"} applies to App Store products only.`, b.availability !== undefined ? "availability" : "preserve_current_price");
+    const next = { ...e.options };
+    if (b.preserve_current_price !== undefined) next.preserve_current_price = b.preserve_current_price;
+    if (b.availability !== undefined) {
+      if (b.availability) {
+        // Checked against App Store Connect's territories now, so a typo shows here rather than at commit.
+        let all: string[];
+        try { all = (await storeTerritories(deps, await findApp(c, e.appId))).map((t) => t.id); } catch (err) { throw v2StoreError(err); }
+        const a = { ...b.availability, territories: b.availability.territories ? [...new Set(b.availability.territories)].sort() : undefined, exclude: b.availability.exclude ? [...new Set(b.availability.exclude)].sort() : undefined };
+        const r = availabilityTerritories(a, all);
+        if ("error" in r) throw paramError(`availability: ${r.error}`, "availability");
+        next.availability = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)) as typeof a;
+      } else next.availability = null;
+    }
     // Only while the edit is still ready: a commit that starts at the same moment keeps the options it read.
     const E = schema.productEdits;
-    const [row] = await db.update(E).set({ options: { ...e.options, preserve_current_price: b.preserve_current_price }, updatedAt: deps.now() })
+    const [row] = await db.update(E).set({ options: next, updatedAt: deps.now() })
       .where(and(eq(E.id, e.id), eq(E.status, "ready"), or(isNull(E.lockedUntil), lt(E.lockedUntil, deps.now())))).returning();
     if (!row) throw new V2Error(409, "invalid_request", "Options can only change before the edit is committed.");
     return c.json(editShape(row, await editRows(deps, e.id)));
@@ -192,10 +221,22 @@ export function productEditorRoutes(r: V2Router, deps: Deps) {
     return c.json({ object: "product_edit", id: e.id, deleted_at: deps.now().getTime() });
   });
 
+  r.get(`${P}/apps/:app_id/store_territories`, scope("project_configuration:products:read"), async (c) => {
+    const app = await findApp(c);
+    let items;
+    try { items = await storeTerritories(deps, app); } catch (e) { throw v2StoreError(e); }
+    return c.json(listOf(c, items.map((t) => ({ object: "store_territory", ...t })), null));
+  });
+
+  r.get(`${P}/apps/:app_id/store_products/:store_identifier/setup`, scope("project_configuration:products:read"), async (c) => {
+    const app = await findApp(c);
+    try { return c.json(await productSetup(deps, app, c.req.param("store_identifier")!)); } catch (e) { throw v2StoreError(e); }
+  });
+
   for (const action of ["commit", "retry"] as const) {
     r.post(`${P}/product_edits/:edit_id/actions/${action}`, scope("project_configuration:products:read_write"), async (c) => {
       const e = await findEditOr404(c);
-      if (action === "retry" && !(await editRows(deps, e.id)).some((x) => x.status === "failed")) throw new V2Error(409, "invalid_request", "No row failed, so there is nothing to retry.");
+      if (action === "retry" && !failedSteps(e) && !(await editRows(deps, e.id)).some((x) => x.status === "failed")) throw new V2Error(409, "invalid_request", "No row or step failed, so there is nothing to retry.");
       let done;
       try { done = await commitEdit(deps, e, await auditActor(deps, c.get("principal")), { retry: action === "retry" }); } catch (err) { throw editError(err); }
       return c.json(editShape(done, await editRows(deps, done.id)));

@@ -375,6 +375,12 @@ web.get("/__stores/editor/price", (c) => {
   const bp = editorPlay.subscriptions.find((x) => x.productId === id)?.basePlans?.find((b: any) => b.basePlanId === plan);
   return c.json({ price: micros === null ? null : micros / 1_000_000, exists: !!bp, state: bp?.state ?? null });
 });
+/** Where an App Store product of the editor's fake is sold (issue #212): null when it has no availability. */
+web.get("/__stores/editor/availability", (c) => {
+  const id = editorAsc.subs.find((x) => x.productId === c.req.query("product"))?.id ?? editorAsc.iaps.find((x) => x.productId === c.req.query("product"))?.id;
+  const a = id ? editorAsc.availability.get(id) : undefined;
+  return c.json(a ? { territories: [...a.territories].sort(), available_in_new_territories: a.availableInNewTerritories } : null);
+});
 // The nightly benchmark job, run to the end now (today's run is redone), and one pass of the weekly digest.
 web.post("/__jobs/benchmarks", async (c) => {
   await db.delete(schema.benchmarkRuns);

@@ -6,6 +6,9 @@
  *   2. Review changes: the server's validation (every problem with its line) or the diff of every price per territory
  *      and every new product, with the warnings; App Store subscriptions keep existing subscribers' prices by default.
  *   3. Commit to store: App Store Connect or Google Play, each row's outcome and the store's message; Retry failed rows.
+ * App Store files also choose where their products are sold (Availability, issue #212): nothing is implied by price rows;
+ * the user picks all current territories (with exclusions) or a list, and whether territories Apple adds later join.
+ * Each product's steps (create, availability, prices) are shown apart from the price diff, before and after the commit.
  * The URL holds the app and the file (`?app=…&edit=…`), so a reload or a Files link opens the same step. Viewers read
  * and download; admins and developers upload and commit.
  */
@@ -32,8 +35,13 @@ interface Edit {
   created_at: number; committed_at: number | null; created_by_email?: string | null;
   errors: { line: number | null; message: string }[]; warnings: { line: number | null; message: string }[];
   summary: { price_changes?: number; new_products?: number; new_product_prices?: number; unchanged?: number; products?: number; rows?: number };
-  options: { preserve_current_price?: boolean }; results?: { pending: number; succeeded: number; failed: number }; rows?: EditRowT[];
+  options: { preserve_current_price?: boolean; availability?: AvailabilityT | null }; results?: { pending: number; succeeded: number; failed: number }; rows?: EditRowT[];
+  products?: ProductT[];
 }
+interface AvailabilityT { mode: "all" | "selected"; territories?: string[]; exclude?: string[]; available_in_new_territories: boolean; include_existing?: boolean }
+interface StepT { status: string; error?: string | null; note?: string | null; territories?: number; added?: string[]; removed?: string[]; available_in_new_territories?: boolean }
+interface ProductT { store_identifier: string; new: boolean; store_id: string | null; create: StepT; availability: StepT; price: { status: string; succeeded: number; failed: number; pending: number } }
+interface Territory { id: string; currency: string }
 
 type StoreKey = "app_store" | "play_store";
 const STORE_NAME: Record<StoreKey, string> = { app_store: "App Store Connect", play_store: "Google Play" };
@@ -285,6 +293,12 @@ function EditView({ pid, app, editId, canEdit, onBack, onOpen }: { pid: string; 
     refetchInterval: (q) => (q.state.data?.status === "committing" && !running ? 3000 : false),
   });
   const listings = useStorePrices(pid);
+  const apple = storeOf(app) === "app_store";
+  // App Store territories, for choosing availability and counting what "all current territories" means.
+  const territories = useQuery({
+    queryKey: [...catalogKey(pid), "territories", app.id], enabled: apple && !!edit.data?.products?.length, staleTime: 10 * 60_000,
+    queryFn: () => api<List<Territory>>(`${v2(pid)}/apps/${encodeURIComponent(app.id)}/store_territories`).then((r) => r.items),
+  });
   const [confirm, setConfirm] = useState(false);
   const [discard, setDiscard] = useState(false);
   // The checkbox follows the click at once; the server's copy is the truth after the save.
@@ -316,8 +330,17 @@ function EditView({ pid, app, editId, canEdit, onBack, onOpen }: { pid: string; 
   if (edit.isError) return <><Steps at={2} /><LoadError error={edit.error} retry={() => edit.refetch()} /><p><button type="button" className="btn btn-line" onClick={onBack}>Back to products</button></p></>;
   if (!e) return <><Steps at={2} /><LoadingRows label="Loading the file" rows={5} /></>;
   const rows = e.rows ?? [];
+  const products = e.products ?? [];
   const reviewing = e.status === "ready" || e.status === "invalid";
   const committable = rows.length;
+  const avail = e.options.availability ?? null;
+  const unchosen = products.filter((p) => p.availability.status === "not_chosen");
+  const availTargets = products.filter((p) => p.availability.status !== "not_needed" && p.availability.status !== "not_chosen").length;
+  const availCount = avail ? countOf(avail, territories.data) : null;
+  // A failed create or availability also fails what waits for it; Retry names the steps and the prices apart.
+  const failedSteps = products.reduce((n, p) => n + (p.create.status === "failed" ? 1 : p.availability.status === "failed" ? 1 : 0), 0);
+  const failedRows = e.results?.failed ?? rows.filter((r) => r.status === "failed").length;
+  const retryLabel = failedSteps ? `Retry ${failedSteps} failed ${failedSteps === 1 ? "step" : "steps"}${failedRows ? ` and ${failedRows} ${failedRows === 1 ? "price" : "prices"}` : ""}` : `Retry ${failedRows} failed`;
   // Apple's preserveCurrentPrice concerns price changes of existing subscriptions (in-app purchases have no subscribers).
   const typeOf = (id: string) => listings.data?.items.find((l) => l.app_id === app.id && l.store_identifier === id)?.type;
   const hasSubChanges = storeOf(app) === "app_store" && rows.some((r) => r.kind === "price_change" && (typeOf(r.store_identifier) ?? "subscription") === "subscription");
@@ -351,6 +374,11 @@ function EditView({ pid, app, editId, canEdit, onBack, onOpen }: { pid: string; 
           <ul>{e.warnings.map((x, i) => <li key={i}>{x.line ? <span className="mono">Line {x.line}: </span> : null}{x.message}</li>)}</ul>
         </details>
       )}
+      {e.status !== "invalid" && products.length > 0 && <SetupSteps products={products} reviewing={reviewing} availCount={availCount} />}
+      {e.status === "ready" && apple && products.length > 0 && (
+        <AvailabilityPanel key={JSON.stringify(avail)} pid={pid} editId={editId} saved={avail} products={products} territories={territories} canEdit={canEdit}
+          onSaved={(r) => qc.setQueryData(key, r)} />
+      )}
       {e.status !== "invalid" && <Diff rows={rows} results={!reviewing} />}
       {e.status === "ready" && hasSubChanges && (
         <div className="pe-opt">
@@ -365,18 +393,22 @@ function EditView({ pid, app, editId, canEdit, onBack, onOpen }: { pid: string; 
         <button type="button" className="btn btn-line" onClick={onBack}><Icon name="undo" />{e.status === "invalid" ? "Upload a corrected file" : reviewing ? "Back" : "Back to products"}</button>
         {reviewing && canEdit && <button type="button" className="btn btn-ghost" onClick={() => setDiscard(true)}><Icon name="trash" />Discard file</button>}
         <span className="grow" />
+        {e.status === "ready" && canEdit && unchosen.length > 0 && <span className="cat-note" data-testid="pe-avail-needed">Choose where {unchosen.length === 1 ? "the new product is" : "the new products are"} sold first.</span>}
         {e.status === "ready" && canEdit && (
           // Not while the subscriber option is saving: the commit uses the option the server has when it starts.
-          <button type="button" className="btn btn-dark" disabled={running || preserveShown !== null} onClick={() => setConfirm(true)}><Icon name="send" />Commit {committable} {committable === 1 ? "change" : "changes"} to {store}</button>
+          <button type="button" className="btn btn-dark" disabled={running || preserveShown !== null || unchosen.length > 0 || (!committable && !availTargets)} onClick={() => setConfirm(true)}>
+            <Icon name="send" />{committable ? `Commit ${committable} ${committable === 1 ? "change" : "changes"} to ${store}` : `Commit availability to ${store}`}
+          </button>
         )}
         {(e.status === "partially_committed" || e.status === "failed") && canEdit && (
-          <button type="button" className="btn btn-dark" disabled={running} onClick={() => void run("retry")}><Icon name="refresh" />{running ? "Retrying…" : `Retry ${e.results?.failed ?? rows.filter((r) => r.status === "failed").length} failed`}</button>
+          <button type="button" className="btn btn-dark" disabled={running} onClick={() => void run("retry")}><Icon name="refresh" />{running ? "Retrying…" : retryLabel}</button>
         )}
         {e.status === "committing" && <span className="cat-note"><Icon name="hourglass" />Committing to {store}…</span>}
       </div>
       {confirm && (
-        <ConfirmDialog title={`Commit to ${store}?`} confirmLabel={`Commit ${committable} ${committable === 1 ? "change" : "changes"}`} onClose={() => setConfirm(false)} onConfirm={async () => { setConfirm(false); await run("commit"); }}>
+        <ConfirmDialog title={`Commit to ${store}?`} confirmLabel={committable ? `Commit ${committable} ${committable === 1 ? "change" : "changes"}` : "Commit availability"} onClose={() => setConfirm(false)} onConfirm={async () => { setConfirm(false); await run("commit"); }}>
           <p>This changes {e.summary.price_changes ?? 0} {e.summary.price_changes === 1 ? "price" : "prices"}{e.summary.new_products ? ` and creates ${e.summary.new_products} ${e.summary.new_products === 1 ? "product" : "products"}` : ""} in {store} for {app.name}. Customers see new prices once {store} applies them.</p>
+          {avail && availTargets > 0 && <p data-testid="pe-confirm-avail">Sets where {availTargets === 1 ? "1 product is" : `${availTargets} products are`} sold, before any price: {availabilityText(avail, availCount)}.</p>}
           <p>Each change is recorded in the audit log. Rows that fail can be retried.</p>
         </ConfirmDialog>
       )}
@@ -392,6 +424,138 @@ function EditView({ pid, app, editId, canEdit, onBack, onOpen }: { pid: string; 
         </ConfirmDialog>
       )}
     </>
+  );
+}
+
+/** How many territories an availability choice names (null until the territory list is read, for "all"). */
+function countOf(a: AvailabilityT, all: Territory[] | undefined): number | null {
+  if (a.mode === "selected") return a.territories?.length ?? 0;
+  return all ? all.filter((t) => !(a.exclude ?? []).includes(t.id)).length : null;
+}
+/** One text per choice, whatever order the server keeps its keys in. */
+const canon = (a: AvailabilityT | null) => (a ? JSON.stringify([a.mode, a.territories ?? [], a.exclude ?? [], a.available_in_new_territories, !!a.include_existing]) : "");
+/** "all current territories except CHN (174); territories Apple adds later: not added" */
+function availabilityText(a: AvailabilityT, count: number | null): string {
+  const n = count === null ? "" : ` (${count})`;
+  const where = a.mode === "all" ? `all current territories${a.exclude?.length ? ` except ${a.exclude.join(", ")}` : ""}${n}` : `only ${a.territories!.length <= 6 ? a.territories!.join(", ") : `${a.territories!.length} chosen territories`}`;
+  return `${where}; territories Apple adds later: ${a.available_in_new_territories ? "added automatically" : "not added"}`;
+}
+
+/** Each App Store product's steps, apart from prices: what the commit will do, then what it did. */
+function SetupSteps({ products, reviewing, availCount }: { products: ProductT[]; reviewing: boolean; availCount: number | null }) {
+  const cell = (st: StepT, kind: "create" | "availability", id: string) => {
+    switch (st.status) {
+      case "not_needed": return <span className="subtle">{kind === "create" ? "Exists" : "Left as it is"}</span>;
+      case "not_chosen": return <Tag tone="gold">Not chosen</Tag>;
+      case "pending": return reviewing ? <span>{kind === "create" ? "Will create" : `Will set${availCount === null ? "" : `: ${availCount} ${availCount === 1 ? "territory" : "territories"}`}`}</span> : <Tag>Pending</Tag>;
+      case "failed": return <span className="pe-res"><Tag tone="down">Failed</Tag><span className="pe-msg" data-testid={`pe-${kind}-error-${id}`}>{st.error}</span></span>;
+      default: return kind === "create" ? <Tag tone="up">Created</Tag> : (
+        <span className="pe-res"><Tag tone="up">{st.territories} {st.territories === 1 ? "territory" : "territories"}</Tag>
+          <span className="pe-msg subtle">{st.note ?? `${st.added?.length ? `+${st.added.length}` : "+0"} · ${st.removed?.length ? `−${st.removed.length} (${st.removed.slice(0, 6).join(", ")}${st.removed.length > 6 ? " …" : ""})` : "−0"}`} · later territories {st.available_in_new_territories ? "added" : "not added"}</span></span>
+      );
+    }
+  };
+  const price = (p: ProductT["price"]) => p.status === "not_needed" ? <span className="subtle">No changes</span>
+    : reviewing ? <span>{p.pending} to write</span>
+      : <span>{p.succeeded} written{p.failed ? <span className="down"> · {p.failed} failed</span> : null}{p.pending ? <span className="subtle"> · {p.pending} pending</span> : null}</span>;
+  return (
+    <section className="panel pe-setup" aria-label="Setup steps" data-testid="pe-setup">
+      <div className="ph"><b>Steps per product</b><span className="cat-note">Create, then availability, then prices</span></div>
+      <div className="tbl"><table className="pe-setupt">
+        <thead><tr><th>Product</th><th>Create</th><th>Availability</th><th>Prices</th></tr></thead>
+        <tbody>{products.map((p) => (
+          <tr key={p.store_identifier} aria-label={p.store_identifier}>
+            <td><span className="cat-cell"><b className="cat-t mono">{p.store_identifier}</b>{p.store_id && <span className="cat-s">App Store Connect {p.store_id}</span>}</span></td>
+            <td>{cell(p.create, "create", p.store_identifier)}</td>
+            <td>{cell(p.availability, "availability", p.store_identifier)}</td>
+            <td>{price(p.price)}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </section>
+  );
+}
+
+/**
+ * Where the file's App Store products are sold. Nothing is preselected: the user picks all current territories (and
+ * checks the ones to leave out) or only the ones they check, and whether territories Apple adds later join.
+ */
+function AvailabilityPanel({ pid, editId, saved, products, territories, canEdit, onSaved }: {
+  pid: string; editId: string; saved: AvailabilityT | null; products: ProductT[]; territories: ReturnType<typeof useQuery<Territory[]>>; canEdit: boolean; onSaved: (e: Edit) => void;
+}) {
+  const toast = useToast();
+  const [mode, setMode] = useState<AvailabilityT["mode"] | null>(saved?.mode ?? null);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(saved ? (saved.mode === "all" ? saved.exclude : saved.territories) ?? [] : []));
+  const [future, setFuture] = useState<boolean | null>(saved ? saved.available_in_new_territories : null);
+  const [existing, setExisting] = useState(!!saved?.include_existing);
+  const [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fresh = products.filter((p) => p.new);
+  const old = products.filter((p) => !p.new);
+  const all = territories.data ?? [];
+  const choice: AvailabilityT | null = mode && future !== null
+    ? { mode, ...(mode === "all" ? (picked.size ? { exclude: [...picked].sort() } : {}) : { territories: [...picked].sort() }), available_in_new_territories: future, ...(existing ? { include_existing: true } : {}) }
+    : null;
+  const count = mode === "selected" ? picked.size : mode === "all" && territories.data ? all.length - all.filter((t) => picked.has(t.id)).length : null;
+  const valid = !!choice && (fresh.length > 0 || existing) && (mode === "all" ? count !== 0 : picked.size > 0);
+  const dirty = canon(choice) !== canon(saved);
+  const shown = all.filter((t) => !filter || t.id.includes(filter.toUpperCase()) || t.currency.includes(filter.toUpperCase()));
+  const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const save = async () => {
+    setBusy(true);
+    try { onSaved(await api<Edit>(`${v2(pid)}/product_edits/${encodeURIComponent(editId)}`, { method: "POST", json: { availability: choice } })); toast("Availability saved"); }
+    catch (err) { toast(errMsg(err)); }
+    setBusy(false);
+  };
+  return (
+    <section className="panel pe-avail" aria-label="Availability" data-testid="pe-avail">
+      <div className="ph"><b>Availability</b>{saved ? <Tag tone="up">Chosen</Tag> : <Tag tone="gold">Not chosen</Tag>}</div>
+      <div className="pb pe-avail-b">
+        <p className="cat-note">Where the products are sold in the App Store. This is set apart from prices: a price in a territory does not put a product on sale there. App Store Connect gets it before any price.</p>
+        {fresh.length > 0 && <p className="pe-avail-for">For the new {fresh.length === 1 ? "product" : "products"} <span className="mono">{fresh.map((p) => p.store_identifier).join(", ")}</span>.</p>}
+        {old.length > 0 && (
+          <Check checked={existing} disabled={!canEdit} onChange={setExisting} label={`Also set it for the ${old.length === 1 ? "existing product" : `${old.length} existing products`} in this file`}
+            hint={<>Replaces where <span className="mono">{old.slice(0, 4).map((p) => p.store_identifier).join(", ")}{old.length > 4 ? " …" : ""}</span> {old.length === 1 ? "is" : "are"} sold now. Use it to finish a product made without availability.</>} />
+        )}
+        <fieldset className="pe-avail-q" disabled={!canEdit}>
+          <legend>Territories</legend>
+          <div className="radio-row">
+            <label><input type="radio" name="pe-avail-mode" checked={mode === "all"} onChange={() => { setMode("all"); setPicked(new Set()); }} />All current territories{all.length ? ` (${all.length})` : ""}</label>
+            <label><input type="radio" name="pe-avail-mode" checked={mode === "selected"} onChange={() => { setMode("selected"); setPicked(new Set()); }} />Only the ones I choose</label>
+          </div>
+        </fieldset>
+        {mode && (
+          <div className="pe-terr" data-testid="pe-terr">
+            <div className="pe-terr-bar">
+              <span data-testid="pe-avail-count">{mode === "all" ? `Sold in ${count ?? "…"} of ${all.length || "…"}${picked.size ? ` · leaving out ${[...picked].sort().join(", ")}` : ""}` : `${picked.size} chosen`}</span>
+              <input className="input" type="search" aria-label="Find a territory" placeholder="Find a territory (USA, EUR)" value={filter} onChange={(ev) => setFilter(ev.target.value)} />
+            </div>
+            <p className="cat-note">{mode === "all" ? "Check the territories to leave out." : "Check the territories to sell in."}</p>
+            {territories.isError ? <LoadError error={territories.error} retry={() => territories.refetch()} /> : territories.isLoading ? <LoadingRows label="Loading territories" rows={2} /> : (
+              <div className="pe-terr-list" role="group" aria-label={mode === "all" ? "Territories to leave out" : "Territories to sell in"}>
+                {shown.map((t) => (
+                  <label key={t.id} className="check"><input type="checkbox" aria-label={`${mode === "all" ? "Leave out" : "Sell in"} ${t.id}`} checked={picked.has(t.id)} disabled={!canEdit} onChange={() => toggle(t.id)} /><span><b className="mono">{t.id}</b><small>{t.currency}</small></span></label>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        <fieldset className="pe-avail-q" disabled={!canEdit}>
+          <legend>Territories Apple adds later</legend>
+          <div className="radio-row">
+            <label><input type="radio" name="pe-avail-future" checked={future === true} onChange={() => setFuture(true)} />Add them automatically</label>
+            <label><input type="radio" name="pe-avail-future" checked={future === false} onChange={() => setFuture(false)} />Don't add them</label>
+          </div>
+        </fieldset>
+        {canEdit && (
+          <div className="pe-avail-save">
+            <button type="button" className="btn btn-line" disabled={!valid || !dirty || busy} onClick={() => void save()}>{busy ? "Saving…" : "Save availability"}</button>
+            {saved && !dirty && <span className="cat-note" data-testid="pe-avail-saved">Saved: {availabilityText(saved, countOf(saved, territories.data))}.</span>}
+            {!saved && !valid && <span className="cat-note">{!mode ? "Choose the territories." : future === null ? "Choose what happens with territories Apple adds later." : !fresh.length && !existing ? "Check the existing products to set it for." : "Choose at least one territory."}</span>}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
