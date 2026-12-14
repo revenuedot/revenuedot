@@ -85,7 +85,8 @@ echo "2/4 Hyperdrive config \"revenuedot\""
 if [[ -z "$REVENUEDOT_HYPERDRIVE_ID" && -z "$DRY_RUN" ]]; then
   # The connection string goes in a temp file (mode 600), never on the command line.
   body=$(mktemp); TMP_FILES+=("$body"); chmod 600 "$body"
-  CLOUD_DATABASE_URL="$CLOUD_DATABASE_URL" node -e 'const u=new URL(process.env.CLOUD_DATABASE_URL);process.stdout.write(JSON.stringify({name:"revenuedot",origin:{scheme:"postgres",host:u.hostname,port:Number(u.port||5432),database:decodeURIComponent(u.pathname.slice(1)),user:decodeURIComponent(u.username),password:decodeURIComponent(u.password)}}))' > "$body"
+  # Query caching off: Hyperdrive never invalidates a cached read after a write, and entitlements must be fresh.
+  CLOUD_DATABASE_URL="$CLOUD_DATABASE_URL" node -e 'const u=new URL(process.env.CLOUD_DATABASE_URL);process.stdout.write(JSON.stringify({name:"revenuedot",caching:{disabled:true},origin:{scheme:"postgres",host:u.hostname,port:Number(u.port||5432),database:decodeURIComponent(u.pathname.slice(1)),user:decodeURIComponent(u.username),password:decodeURIComponent(u.password)}}))' > "$body"
   REVENUEDOT_HYPERDRIVE_ID=$("${CF[@]}" hyperdrive create --body "@$body" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).id))')
   rm -f "$body"
   echo "Created Hyperdrive config $REVENUEDOT_HYPERDRIVE_ID"

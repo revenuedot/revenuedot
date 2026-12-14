@@ -34,6 +34,19 @@ describe("self-host configuration", () => {
   });
 });
 
+describe("RevenueDot Cloud configuration", () => {
+  // Issues #209 and #211: run in the caller's nearest location, each of a receipt's 30 to 150 sequential queries took about
+  // 200 ms to reach Postgres in us-west2, so receipts took 25 s and Apple timed out notifications.
+  it("the Worker runs next to the production Postgres (Railway us-west2), not next to the caller", () => {
+    const config = read("apps/server/cloudflare.config.ts");
+    expect(config).toMatch(/^\s+placement: \{ region: "gcp:us-west2" \},$/m);
+  });
+
+  it("a Hyperdrive config the deploy creates has query caching off, so reads after a write are fresh", () => {
+    expect(read("scripts/deploy-cloud.sh")).toContain('JSON.stringify({name:"revenuedot",caching:{disabled:true},origin:');
+  });
+});
+
 describe("repo documentation", () => {
   it("README states the real number of SDK and webhook fixtures", () => {
     const count = (dir: string) => readdirSync(join(root, "packages/contract/fixtures", dir)).filter((f) => f.endsWith(".json")).length;
