@@ -401,6 +401,7 @@ const ADAPTY_PRICING: VendorPage = {
         head: ["Plan", "Price", "What it includes"],
         rows: [
           ["Pro", "$0 under $5K a month; then 1% of monthly tracked revenue", "Purchase infrastructure, flow and paywall builder, A/B tests, revenue analytics; email support, live chat once paying"],
+          ["Builder only", "1% of flow revenue, set up with sales", "Adapty's flow and paywall builder, A/B tests and analytics on top of purchase code you already have"],
           ["Enterprise", "Custom, after a call with sales", "Everything in Pro, plus white-glove migration, a dedicated Slack channel and success manager, custom exports, custom contract and SLAs, US or EU data residency"],
           ["Every plan", "", "SOC 2 Type II, GDPR and a 99.99% uptime SLA"],
         ],
