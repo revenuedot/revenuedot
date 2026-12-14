@@ -485,11 +485,12 @@ export function stepsOf(edit: Pick<EditRow, "store" | "steps" | "created">, rows
 /** Why an App Store edit cannot be committed as it is: new products with no availability chosen, or nothing to do. */
 function commitProblem(edit: EditRow, rows: EditLineRow[], steps: Record<string, ProductEditSteps>): string | null {
   if (storeKind(edit.store) !== "apple") return null;
-  const unchosen = Object.entries(steps).filter(([, s]) => s.new && s.availability?.status !== "succeeded").map(([id]) => id);
+  // Checked before the first commit only: files uploaded before availability existed carry on as they started.
+  const unchosen = edit.status !== "ready" ? [] : Object.entries(steps).filter(([, s]) => s.new && s.availability?.status !== "succeeded").map(([id]) => id);
   if (unchosen.length && !edit.options.availability) {
     return `Choose where ${unchosen.length === 1 ? "the new product is" : "the new products are"} sold before committing (Availability): ${unchosen.slice(0, 5).join(", ")}${unchosen.length > 5 ? ` and ${unchosen.length - 5} more` : ""}. A price is not a choice of territories.`;
   }
-  if (!rows.length && !Object.values(steps).some((s) => availabilityTarget(edit.options, s))) {
+  if (edit.status === "ready" && !rows.length && !Object.values(steps).some((s) => availabilityTarget(edit.options, s))) {
     return "Nothing to commit: the file changes no prices. Set availability for its existing products, or upload a file with changes.";
   }
   return null;

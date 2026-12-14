@@ -231,7 +231,7 @@ test("store prices, the product editor and Create with AI", async ({ page, baseU
     await expect(row).toContainText("0 written · 2 failed");
     await expect(page.getByTestId("pe-diff").getByRole("row", { name: /^USA USD/ })).toContainText("Not priced: availability did not save, and prices wait for it.");
     expect((await storePrice("asc", "focus_themes", "USA")).price).toBeNull();
-    await page.getByRole("button", { name: "Retry 3 failed" }).click();
+    await page.getByRole("button", { name: "Retry 1 failed step and 2 prices" }).click();
     await expect(page.getByTestId("pe-status")).toHaveText("Committed", { timeout: 30_000 });
     await expect(row).toContainText("2 territories");
     await expect(row).toContainText("2 written");

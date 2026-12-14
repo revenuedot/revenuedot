@@ -337,8 +337,10 @@ function EditView({ pid, app, editId, canEdit, onBack, onOpen }: { pid: string; 
   const unchosen = products.filter((p) => p.availability.status === "not_chosen");
   const availTargets = products.filter((p) => p.availability.status !== "not_needed" && p.availability.status !== "not_chosen").length;
   const availCount = avail ? countOf(avail, territories.data) : null;
-  const failedSteps = products.reduce((n, p) => n + (p.create.status === "failed" ? 1 : 0) + (p.availability.status === "failed" ? 1 : 0), 0);
-  const failedCount = (e.results?.failed ?? rows.filter((r) => r.status === "failed").length) + failedSteps;
+  // A failed create or availability also fails what waits for it; Retry names the steps and the prices apart.
+  const failedSteps = products.reduce((n, p) => n + (p.create.status === "failed" ? 1 : p.availability.status === "failed" ? 1 : 0), 0);
+  const failedRows = e.results?.failed ?? rows.filter((r) => r.status === "failed").length;
+  const retryLabel = failedSteps ? `Retry ${failedSteps} failed ${failedSteps === 1 ? "step" : "steps"}${failedRows ? ` and ${failedRows} ${failedRows === 1 ? "price" : "prices"}` : ""}` : `Retry ${failedRows} failed`;
   // Apple's preserveCurrentPrice concerns price changes of existing subscriptions (in-app purchases have no subscribers).
   const typeOf = (id: string) => listings.data?.items.find((l) => l.app_id === app.id && l.store_identifier === id)?.type;
   const hasSubChanges = storeOf(app) === "app_store" && rows.some((r) => r.kind === "price_change" && (typeOf(r.store_identifier) ?? "subscription") === "subscription");
@@ -399,7 +401,7 @@ function EditView({ pid, app, editId, canEdit, onBack, onOpen }: { pid: string; 
           </button>
         )}
         {(e.status === "partially_committed" || e.status === "failed") && canEdit && (
-          <button type="button" className="btn btn-dark" disabled={running} onClick={() => void run("retry")}><Icon name="refresh" />{running ? "Retrying…" : `Retry ${failedCount} failed`}</button>
+          <button type="button" className="btn btn-dark" disabled={running} onClick={() => void run("retry")}><Icon name="refresh" />{running ? "Retrying…" : retryLabel}</button>
         )}
         {e.status === "committing" && <span className="cat-note"><Icon name="hourglass" />Committing to {store}…</span>}
       </div>

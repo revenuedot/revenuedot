@@ -694,6 +694,19 @@ describe("App Store availability (issue #212): chosen explicitly, set before pri
     expect(audit.map((a) => (a.additionalData as any).result)).toEqual(["succeeded", "unchanged", "succeeded"]);
   });
 
+  it("a file uploaded before availability existed, part committed, still retries without asking for availability", async () => {
+    s = await storeCatalogServer();
+    const up = await upload(s, "app_ios", `${HEADER}\nfocus_gems_old,Gems,consumable,,,USA,USD,0.99,create`);
+    // As such a file is stored: no steps, no availability option, part committed with the product made.
+    const gems = s.asc.addIap(s.ids.ascApp, "focus_gems_old", "Gems", "CONSUMABLE", "MISSING_METADATA");
+    await s.db.update(schema.productEdits).set({ status: "failed", steps: {}, options: { preserve_current_price: true }, created: { focus_gems_old: gems } }).where(eq(schema.productEdits.id, up.body.id));
+    await s.db.update(schema.productEditRows).set({ status: "failed", attempts: 1, error: "App Store Connect is not responding." }).where(eq(schema.productEditRows.editId, up.body.id));
+    const r = await commit(s, up.body.id, "retry");
+    expect(r.body).toMatchObject({ status: "committed", products: [{ create: { status: "succeeded" }, availability: { status: "not_chosen" }, price: { status: "succeeded" } }] });
+    expect(writes(s).filter((p) => p.includes("Availabilities"))).toEqual([]);
+    expect(s.asc.currentIapPrice(gems, "USA")).toBe("0.99");
+  });
+
   it("read-only: territories and one product's setup (group, prices, availability) without writing; empty is told apart from no access", async () => {
     s = await storeCatalogServer();
     const viewer = await s.member("vic@example.com", "viewer");
