@@ -51,6 +51,10 @@ export default defineConfig({
       // snippets, asset, pay and email links point at the local server instead of api. and app.revenuedot.app.
       ...(process.env.REVENUEDOT_API_URL ? { REVENUEDOT_API_URL: bindings.text(process.env.REVENUEDOT_API_URL) } : {}),
       ...(process.env.REVENUEDOT_PUBLIC_URL ? { REVENUEDOT_PUBLIC_URL: bindings.text(process.env.REVENUEDOT_PUBLIC_URL) } : {}),
+      // The commit, release tag and build time of this version (GET /v1/version), set by scripts/deploy-cloud.sh from the
+      // checkout it deploys. Unset (local `cf dev`): "unknown".
+      ...Object.fromEntries((["REVENUEDOT_BUILD_COMMIT", "REVENUEDOT_BUILD_VERSION", "REVENUEDOT_BUILD_TIME"] as const)
+        .filter((k) => process.env[k]).map((k) => [k, bindings.text(process.env[k]!)])),
       // Cloudflare Email Sending: password resets, verification, invites and alerts (prd/account-email/PRD.md). The
       // sending domain mail.revenuedot.app is onboarded on the Circo account; the binding may send as no-reply@ and, for the
       // onboarding and growth emails (prd/onboarding-emails/PRD.md), hello@.

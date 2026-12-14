@@ -14,6 +14,9 @@
 .acct-row-l label,.acct-label{font:600 13px/20px var(--font);color:var(--fg)}
 .acct-row-l .hint{font-size:12.5px;line-height:18px;color:var(--fg-3)}
 .acct-row-r{display:flex;flex-direction:column;gap:8px;min-width:0}
+/* Build (General): short commit with copy, the GitHub link, then version and build time; wraps on phones. */
+.build-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}
+.build-line .subtle{font-size:12px}
 .acct-inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
 .acct-inline .input,.acct-inline .select{flex:1;min-width:0}
 .acct-value{font:500 14px/20px var(--font);overflow-wrap:anywhere}

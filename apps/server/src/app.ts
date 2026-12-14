@@ -25,6 +25,7 @@ import { importRoutes } from "./routes/imports.js";
 import { dataExportDownloadRoutes } from "./routes/data-export-download.js";
 import { billingRoutes } from "./routes/billing.js";
 import { moveGate } from "./services/archive/gate.js";
+import { buildInfoFrom } from "./build-info.js";
 
 export function createApp(input: Deps): Hono & { deps: Deps } {
   // Receipt checks that the store answers with a credentials error mark the app failing (the credentials alert).
@@ -97,6 +98,9 @@ export function createApp(input: Deps): Hono & { deps: Deps } {
   app.use("/rcbilling/*", responseSigning(signer, deps.now));
   app.get(SIGNING_KEY_PATH, signingKeyHandler(signer));
   app.get("/", (c) => c.json({ name: "RevenueDot", docs: "https://revenuedot.app/docs" }));
+  // The running build's version and commit (issue #208): no API key, nothing but the four build facts.
+  const build = deps.build ?? buildInfoFrom(undefined);
+  app.get("/v1/version", (c) => c.json(build, 200, { "cache-control": "no-store" }));
   // Enterprise extensions (extensions.ts): their middleware and routes come before every core route. None in the open-source build.
   for (const x of deps.extensions ?? []) x.mount?.(app, deps);
   // Store notifications are mounted before the SDK routes, which require an SDK API key.
