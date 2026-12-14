@@ -22,6 +22,8 @@ export interface Deps {
    * REVENUEDOT_ENCRYPTION_KEY, then to a key derived from the signing key.
    */
   encryptionKey?: string;
+  /** The running build's version and commit (build-info.ts), answered by GET /v1/version. Unset: all "unknown". */
+  build?: import("./build-info.js").BuildInfo;
   /** "cloud" on RevenueDot Cloud (Workers); self-hosted otherwise. Shown to dashboard users with their plan. */
   edition?: "cloud" | "self-hosted";
   /**

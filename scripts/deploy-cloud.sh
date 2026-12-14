@@ -62,6 +62,20 @@ if [[ -z "$DRY_RUN" && -z "${CLOUD_DATABASE_URL:-}" ]]; then
   exit 1
 fi
 
+# The build's source revision (GET /v1/version and Account settings → General in the dashboard, issue #208): read from
+# this checkout, never looked up. The dashboard bundle bakes the same values in, and the Worker gets them as text
+# bindings (cloudflare.config.ts). A release tag only when this commit has one; anything missing shows "unknown".
+REVENUEDOT_BUILD_COMMIT="${REVENUEDOT_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || true)}"
+REVENUEDOT_BUILD_VERSION="${REVENUEDOT_BUILD_VERSION:-$(git describe --tags --exact-match HEAD 2>/dev/null || true)}"
+REVENUEDOT_BUILD_TIME="${REVENUEDOT_BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+# A manual deploy of a tree with uncommitted changes is not that commit.
+if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+  echo "The working tree has uncommitted changes: the build's commit is reported as unknown."
+  REVENUEDOT_BUILD_COMMIT=""
+fi
+export REVENUEDOT_BUILD_COMMIT REVENUEDOT_BUILD_VERSION REVENUEDOT_BUILD_TIME
+echo "Build: commit ${REVENUEDOT_BUILD_COMMIT:-unknown}, version ${REVENUEDOT_BUILD_VERSION:-unknown}, built $REVENUEDOT_BUILD_TIME"
+
 echo "1/4 Building the dashboard"
 pnpm --filter @revenuedot/dashboard build
 

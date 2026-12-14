@@ -10,6 +10,7 @@ import type { Deps } from "./context.js";
 import { stripeConnectFromEnv } from "./services/stripe-connect-config.js";
 import { r2Store } from "./services/archive/store.js";
 import { billingConfigFromEnv } from "./services/billing/stripe.js";
+import { buildInfoFrom } from "./build-info.js";
 
 /** A Durable Object namespace, typed only as far as we use it (the shared tsconfig has no Workers types). */
 export interface DurableObjectNamespaceLike { idFromName(name: string): unknown; get(id: unknown): unknown }
@@ -21,6 +22,10 @@ export interface ExecutionContext { waitUntil(p: Promise<unknown>): void; passTh
 export interface ScheduledController { scheduledTime: number; cron: string }
 
 export interface Env {
+  /** The deployed commit, release tag and build time (scripts/deploy-cloud.sh); answered by GET /v1/version. */
+  REVENUEDOT_BUILD_COMMIT?: string;
+  REVENUEDOT_BUILD_VERSION?: string;
+  REVENUEDOT_BUILD_TIME?: string;
   HYPERDRIVE: Hyperdrive;
   /** The built dashboard (apps/dashboard/dist), served with single-page-app fallback. */
   ASSETS: Fetcher;
@@ -109,6 +114,8 @@ export function baseDeps(env: Env): Omit<Deps, "db"> {
   now: () => new Date(),
   stores,
   edition: "cloud",
+  // REVENUEDOT_BUILD_* text bindings that scripts/deploy-cloud.sh puts on each version it deploys.
+  build: buildInfoFrom(env as unknown as Record<string, unknown>),
   // Anonymized benchmarks and the weekly insights digest are Cloud features (prd/attribution-benchmarks-insights).
   benchmarks: true,
   insightsDigest: true,

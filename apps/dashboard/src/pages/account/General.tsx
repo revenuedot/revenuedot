@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { signOut, useMe, type Me } from "../../components/Shell";
+import { Copy, signOut, useMe, type Me } from "../../components/Shell";
 import { Dialog, Field, Tag, useToast } from "../../components/ui";
 import { api, ApiError, fmt } from "../../lib/api";
 import { AccountLayout, Row, Section, errText } from "./AccountLayout";
+import { buildRows, toBuild, UNKNOWN, type Build } from "../../lib/build";
 
 /**
  * General (RevenueCat: Settings → General): name, email with a verified change, Stripe accounts (placeholder until
@@ -18,9 +19,34 @@ export function AccountGeneralPage() {
         <Profile me={me.data} />
         {me.data.account?.features?.stripe_connect && <StripeAccounts />}
         <SignOut />
+        <BuildInfo />
         <DangerZone me={me.data} />
       </>}
     </AccountLayout>
+  );
+}
+
+/**
+ * The source revision this server runs (issue #208): the API's from GET /v1/version, and the dashboard bundle's own when
+ * it differs. Short commit with the full one to copy, a link to the commit on GitHub, the release tag and build time.
+ */
+function BuildInfo() {
+  const q = useQuery({ queryKey: ["build"], queryFn: () => api<Partial<Build>>("/v1/version"), retry: false, staleTime: 60_000 });
+  const rows = buildRows(q.data ? toBuild(q.data) : null);
+  return (
+    <Section title="Build" id="build" sub="The source revision this server runs. Include it in bug reports.">
+      {rows.map(({ label, build: b }) => (
+        <Row key={label} label={label} help={label === "API" ? "Read from the running server." : "This page's own bundle, which differs from the API."}>
+          <div className="build-line" data-build={label.toLowerCase()}>
+            {q.isLoading && label === "API" ? <span className="subtle">Loading…</span> : b.commit === UNKNOWN ? <span className="mono" data-commit="unknown">unknown</span> : <>
+              <Copy value={b.commit} label={b.commit_short} />
+              <a className="link-u" href={b.commit_url!} target="_blank" rel="noreferrer">View commit</a>
+            </>}
+            {!(q.isLoading && label === "API") && <span className="subtle">{b.version === UNKNOWN ? "Version unknown" : <span className="mono">{b.version}</span>} · {b.built_at === UNKNOWN ? "built unknown" : `built ${fmt.dateTime(b.built_at)}`}</span>}
+          </div>
+        </Row>
+      ))}
+    </Section>
   );
 }
 

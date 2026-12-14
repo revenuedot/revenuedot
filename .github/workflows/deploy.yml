@@ -114,6 +114,15 @@ jobs:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
       - name: Live smoke checks
         run: node scripts/smoke-cloud.mjs https://api.revenuedot.app --read-only --app https://app.revenuedot.app --public-key gXdn2hmqR/TbdtQwK02laE0YgFz0Rtf918LICLrgZhg=
+      # The API now answers with this commit (GET /v1/version, issue #208): proof the new version serves requests.
+      - name: Running build is this commit
+        run: |
+          for i in $(seq 1 12); do
+            commit=$(curl -sf https://api.revenuedot.app/v1/version | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).commit))' || true)
+            [ "$commit" = "${{ github.sha }}" ] && { echo "api.revenuedot.app runs $commit"; exit 0; }
+            sleep 5
+          done
+          echo "::error::api.revenuedot.app reports commit ${commit:-none}, expected ${{ github.sha }}"; exit 1
 
   # Runs alongside the server deploy: a separate Worker with nothing in common.
   site:

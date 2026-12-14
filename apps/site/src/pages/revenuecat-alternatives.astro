@@ -49,9 +49,10 @@ const PRICING_CROPS = [
         <p class="lede">Every option compared by monthly cost at $50K and $100K in tracked revenue, SDK compatibility and open-source server availability.</p>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th scope="col">Option</th><th scope="col">Best for</th><th scope="col">Pricing</th><th scope="col">Open source</th></tr></thead>
-        <tbody>{ALTERNATIVES.map((a) => <tr><th scope="row"><a href={`#${id(a.name)}`}>{a.name}</a></th><td set:html={md(a.bestFor)} /><td set:html={md(a.pricing)} /><td set:html={md(a.openSource)} /></tr>)}</tbody>
+        <thead><tr><th scope="col">Option</th><th scope="col">Best for</th><th scope="col">$50K / mo</th><th scope="col">$100K / mo</th><th scope="col">Keep RC SDK?</th><th scope="col">Open source</th></tr></thead>
+        <tbody>{ALTERNATIVES.map((a) => <tr><th scope="row"><a href={`#${id(a.name)}`}>{a.name}</a></th><td set:html={md(a.bestFor)} /><td class="num-cell">{a.cost50k}</td><td class="num-cell">{a.cost100k}</td><td>{a.sdkCompat}</td><td set:html={md(a.openSource)} /></tr>)}</tbody>
       </table></div>
+      <p class="tiny caption">For comparison, RevenueCat costs $500/mo at $50K and $1,000/mo at $100K (1% of all tracked revenue above $2,500). *Superwall bills 1% only on paywall-attributed revenue above $10K/mo; subscription infrastructure is free.</p>
       <div class="price-ev">
         <p class="label">The pricing pages behind the table, each with its capture date</p>
         <p class="small muted">RevenueCat first, then each alternative. Each crop links to the live page and to the full-page capture.</p>
