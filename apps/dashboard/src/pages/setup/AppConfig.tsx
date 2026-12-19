@@ -227,7 +227,7 @@ function AppleHistoryImport({ pid, appId, keyOk }: { pid: string; appId: string;
       {!keyOk ? <p className="subtle">Save the In-App Purchase key above to import from Apple.</p>
         : q.isLoading ? <span className="sk line" style={{ width: "60%" }} />
         : !run ? <StatusLine tone="idle">No import yet.</StatusLine>
-        : open ? <StatusLine tone="live">{run.status === "queued" ? "Starting…" : `Importing: ${Math.round(run.progress * 100)}% (through ${fmt.date(run.through)}). ${counts(run)}.`}{run.last_error ? ` Waiting: ${run.last_error}` : ""}</StatusLine>
+        : open ? <StatusLine tone="live">{run.status === "queued" ? "Starting…" : `Importing: ${Math.round(run.progress * 100)}% (through ${fmt.date(run.through)}). ${counts(run)}.`}{run.last_error ? ` Last problem: ${run.last_error}` : ""}</StatusLine>
         : run.status === "done" ? <StatusLine tone="ok">Imported {fmt.date(run.start_date)} to {fmt.date(run.end_date)} on {fmt.dateTime(run.finished_at)}: {counts(run)}.</StatusLine>
         : <StatusLine tone="bad">The import stopped: {run.last_error ?? "unknown error"}. Start it again to carry on.</StatusLine>}
       {keyOk && (

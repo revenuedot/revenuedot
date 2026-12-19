@@ -7,7 +7,7 @@ import { AppleApiClientError, AppleRateLimitError } from "../stores/apple/api.js
 import { appleApiFor, readAppleSubscription } from "../stores/apple/index.js";
 import { NotificationError, replayAppleNotification, type Outcome } from "../stores/apple/notifications.js";
 import { notMoving } from "./archive/moving.js";
-import { applyFromStore } from "./purchases.js";
+import { HISTORY_SOURCE, applyFromStore } from "./purchases.js";
 import { appleKeySet, withStoreSecrets } from "./store-secrets.js";
 import { recordExpiration } from "./expiration.js";
 import { recordDueExpirations } from "./tick.js";
@@ -28,6 +28,7 @@ import { recordDueExpirations } from "./tick.js";
 
 const H = schema.appleHistoryImports;
 const S = schema.subscriptions;
+const T = schema.transactions;
 const DAY = 86_400_000;
 /** Apple keeps 180 days; the window starts a little later so a run queued now is still inside it when it first asks. */
 export const HISTORY_DAYS = 180;
@@ -179,7 +180,8 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
         await save({
           pages: sql`${H.pages} + 1`, notifications: sql`${H.notifications} + ${items.length}`,
           known: sql`${H.known} + ${counts.known}`, created: sql`${H.created} + ${counts.created}`, skipped: sql`${H.skipped} + ${counts.skipped}`, failed: sql`${H.failed} + ${counts.failed}`,
-          cursor, attempts: 0, queryStart: done ? null : new Date(startMs), paginationToken: done ? null : body!.paginationToken!, ...(lastError ? { lastError } : {}),
+          // The page's own problem, or none: an earlier wait or failure no longer shows once a page goes through.
+          cursor, attempts: 0, queryStart: done ? null : new Date(startMs), paginationToken: done ? null : body!.paginationToken!, lastError,
         });
         if (done) break;
         token = body!.paginationToken!;
@@ -252,15 +254,19 @@ const signedDateOf = (jws: string): number => {
 
 /**
  * The replay dates events at Apple's time, so a period it applied that has since ended has no EXPIRATION yet, and the
- * expiry sweep (which skips the app while the run is open) would announce it months late. Each such period of the app
- * that ended before the run started gets its EXPIRATION now, dated at its end and delivered nowhere. Periods ending
- * after the run started are left to the sweep, which announces them as usual.
+ * expiry sweep (which skips the app while the run is open) would announce it months late. Each period the replay wrote
+ * (its sale is `store_history`) that ended before the run was queued gets its EXPIRATION now, dated at its end and
+ * delivered nowhere. Everything else (periods ending later, chains a live request wrote meanwhile) is left to the sweep,
+ * which announces it as usual.
  */
 export async function settleReplayedChains(db: DB, appId: string, before: Date, more: () => boolean): Promise<{ count: number; complete: boolean }> {
   let count = 0;
   const end = sql`coalesce(${S.gracePeriodExpiresDate}, ${S.expiresDate})`;
   while (more()) {
-    const batch = await db.select().from(S).where(and(eq(S.appId, appId), isNull(S.expiredEventAt), sql`${S.expiresDate} IS NOT NULL`, sql`${end} <= ${before.toISOString()}::timestamptz`)).limit(200);
+    // Only chains whose current period the replay wrote (its sale is `store_history`): one a live request created while
+    // the run was open is left to the sweep, which announces it as usual once the run ends.
+    const replayed = sql`exists (select 1 from ${T} where ${T.projectId} = ${S.projectId} and ${T.store} = ${S.store} and ${T.storeTransactionId} = ${S.storeTransactionId} and ${T.source} = ${HISTORY_SOURCE})`;
+    const batch = await db.select().from(S).where(and(eq(S.appId, appId), isNull(S.expiredEventAt), sql`${S.expiresDate} IS NOT NULL`, sql`${end} <= ${before.toISOString()}::timestamptz`, replayed)).limit(200);
     if (!batch.length) return { count, complete: true };
     for (const s of batch) {
       const at = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate!;
