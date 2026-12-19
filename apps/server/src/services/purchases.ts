@@ -110,11 +110,17 @@ const laterApplePeriod = (p: Extract<VerifiedPurchase, { kind: "subscription" }>
   (p.store === "app_store" || p.store === "mac_app_store") && !!p.originalTransactionId && p.storeTransactionId !== p.originalTransactionId
   && p.purchaseDate.getTime() > p.originalPurchaseDate.getTime();
 
-async function applySubscription(db: DB, customer: CustomerRow, p: Extract<VerifiedPurchase, { kind: "subscription" }>, ctx: ApplyContext, known?: typeof subscriptions.$inferSelect) {
+async function applySubscription(db: DB, poster: CustomerRow, p: Extract<VerifiedPurchase, { kind: "subscription" }>, ctx: ApplyContext, known?: typeof subscriptions.$inferSelect) {
+  let customer = poster;
   // The time this state is from: now, or Apple's signed date when replaying history (the events derived and their dates).
   const at = ctx.at ?? ctx.now;
   // A chain imported before its real store key was known takes that key now (instead of a second row and a false INITIAL_PURCHASE).
-  if (!known) await adoptImportedChain(db, ctx.projectId, p, customer.id);
+  if (!known) {
+    await adoptImportedChain(db, ctx.projectId, p, customer.id);
+    // Folding an imported row can merge an anonymous poster into the imported row's customer: carry on as that customer.
+    const [still] = await db.select({ id: customers.id }).from(customers).where(eq(customers.id, customer.id));
+    if (!still) customer = (await findCustomer(db, ctx.projectId, ctx.appUserId)) ?? customer;
+  }
   const [existing] = known ? [known] : await db.select().from(subscriptions)
     .where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey))).limit(1);
   let owner = customer;

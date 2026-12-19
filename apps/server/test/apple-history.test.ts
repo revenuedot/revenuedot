@@ -474,6 +474,31 @@ describe("importing history: round 2", () => {
     expect(sold).toEqual(["5000000001", "5000000007", "5000000009"]);
   });
 
+  it("a device posting again after an import folded its chain carries on as the imported customer", async () => {
+    // An anonymous device bought chain 7000000001 (transaction 7000000002); an import without the key then added user1's
+    // row for the same chain keyed 7000000002. The device's next post folds the two (merging the device into user1).
+    h = await appleHarness();
+    const dev = "$RCAnonymousID:0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+    const tx = transaction({ transactionId: "7000000002", originalTransactionId: "7000000001", purchaseDate: T0, originalPurchaseDate: T0 - 30 * DAY, expiresDate: T0 + 30 * DAY });
+    expect((await h.postReceipt(dev, await signJws(tx, pki))).status).toBe(200);
+    const { key } = await createSecretKey(h.db, "proj1", "import");
+    const res = await h.request("/v2/projects/proj1/import/customers", { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ customers: [{
+      id: "user1", first_seen_at: T0 - 30 * DAY, last_seen_at: T0 - DAY,
+      subscriptions: [{ source_id: "sub_rc_c", app_id: APP_ID, store: "app_store", product_identifier: "pro_monthly", environment: "production",
+        starts_at: T0, current_period_starts_at: T0, current_period_ends_at: T0 + 30 * DAY, status: "active", auto_renewal_status: "will_renew",
+        store_subscription_identifier: "7000000002", original_transaction_id: null, transactions: [{ id: "7000000002", purchased_at: T0, revenue_usd: 9.99 }] }],
+    }] }) });
+    expect(res.status).toBe(200);
+    expect((await subs(h)).map((x) => x.storeKey).sort()).toEqual(["7000000001", "7000000002"]);
+    h.setNow(T0 + HOUR);
+    expect((await h.postReceipt(dev, await signJws(tx, pki), { is_restore: true })).status).toBe(200);
+    const after = await subs(h);
+    expect(after).toHaveLength(1);
+    const owner = (await h.db.select().from(schema.customers).where(eq(schema.customers.id, after[0]!.customerId)))[0]!;
+    expect(owner.originalAppUserId).toBe("user1");
+    expect((await h.customerInfo(dev)).subscriber.entitlements.pro?.expires_date).toBeTruthy();
+  });
+
   it("writes replayed events at the real time, dated at Apple's", async () => {
     const mock = mockApple({ history: (await history()).slice(0, 3) });
     h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
