@@ -3,7 +3,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../src/context.js";
 import { createSecretKey } from "../src/services/auth.js";
-import { processAppleHistoryImports, queueAppleHistoryImport, reconcileAppleSubscriptions } from "../src/services/apple-history.js";
+import { processAppleHistoryImports, queueAppleHistoryImport, reconcileAppleSubscriptions, stillRetrying } from "../src/services/apple-history.js";
 import { HISTORY_SOURCE } from "../src/services/purchases.js";
 import { recordDueExpirations, tick } from "../src/services/tick.js";
 import { defaultStores } from "../src/stores/index.js";
@@ -294,7 +294,10 @@ describe("importing history: what review found", () => {
       const [r] = await runs(h);
       notified.push(r!.notifications);
       if (r!.status === "done") break;
+      h.setNow(h.now().getTime() + 60_000);
     }
+    // Apple was asked once per page: the stored token carried every tick on, with the clock moving between them.
+    expect(mock.calls.filter((c) => c.path.startsWith("/inApps/v1/notifications/history")).length).toBe((await runs(h))[0]!.pages);
     // Every tick moves on (no page is read twice) until the run is done.
     expect(notified.every((n, i) => i === 0 || n > notified[i - 1]!)).toBe(true);
     expect(notified.length).toBeGreaterThan(2);
@@ -357,6 +360,72 @@ describe("importing history: what review found", () => {
     await replayAll(h, deps);
     expect((await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION")).toHaveLength(2);
     expect(await recordDueExpirations(h.db, h.now())).toBe(0);
+  });
+});
+
+describe("importing history: round 2", () => {
+  it("knows when Apple will retry: 1, 12, 24, 48 and 72 hours after the previous try", () => {
+    const H0 = Date.parse("2026-12-01T00:00:00Z");
+    const tries = (...hours: number[]) => hours.map((x) => ({ attemptDate: H0 + x * HOUR, sendAttemptResult: "NO_RESPONSE" }));
+    expect(stillRetrying([], H0)).toBe(false);
+    expect(stillRetrying(tries(0), H0 + 2 * HOUR)).toBe(true);
+    expect(stillRetrying(tries(0), H0 + 4 * HOUR)).toBe(false);
+    // Four tries (0, 1, 13, 37 h): the fifth is due 48 h after the fourth, 85 h after the first.
+    expect(stillRetrying(tries(0, 1, 13, 37), H0 + 80 * HOUR)).toBe(true);
+    expect(stillRetrying(tries(0, 1, 13, 37), H0 + 90 * HOUR)).toBe(false);
+    expect(stillRetrying(tries(0, 1, 13, 37, 85, 157), H0 + 158 * HOUR)).toBe(false);
+    expect(stillRetrying([{ attemptDate: H0, sendAttemptResult: "NO_RESPONSE" }, { attemptDate: H0 + HOUR, sendAttemptResult: "SUCCESS" }], H0 + 2 * HOUR)).toBe(false);
+  });
+
+  it("a key removed mid-run ends the run and settles what it replayed, quietly", async () => {
+    const mock = mockApple({ history: await history(), rateLimitOnce: 4 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    expect((await runs(h))[0]).toMatchObject({ status: "running", created: 3 });
+    const { key } = await createSecretKey(h.db, "proj1", "test");
+    const res = await h.request(`/v2/projects/proj1/apps/${APP_ID}`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ app_store: { subscription_key_id: null } }) });
+    expect(res.status).toBe(200);
+    h.setNow(NOW + 5 * 60_000);
+    await processAppleHistoryImports(deps, h.now());
+    const [r] = await runs(h);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r!.lastError).toMatch(/in-app purchase key/i);
+    // Chain D ended long ago: settled with an EXPIRATION nobody is sent, and the sweep has nothing left.
+    expect((await subs(h)).find((x) => x.storeKey === "5000000001")!.expiredEventAt).not.toBeNull();
+    expect(await recordDueExpirations(h.db, h.now())).toBe(0);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+  });
+
+  it("announces the app's expirations already due before the run opens", async () => {
+    const mock = mockApple({ history: [] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    const ended = transaction({ transactionId: "8400000001", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
+    expect((await h.postReceipt("user9", await signJws(ended, pki))).status).toBe(200);
+    const before = (await h.db.select().from(schema.webhookDeliveries)).length;
+    // The period ended a minute ago and the sweep has not run yet.
+    h.setNow(T0 + 30 * DAY + 60_000);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "dashboard");
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION");
+    expect(exp).toHaveLength(1);
+    expect((await h.db.select().from(schema.webhookDeliveries)).length).toBeGreaterThan(before);
+  });
+
+  it("writes replayed events at the real time, dated at Apple's", async () => {
+    const mock = mockApple({ history: (await history()).slice(0, 3) });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    const ev = await h.db.select().from(schema.events);
+    expect(ev.length).toBeGreaterThan(0);
+    expect(ev.every((e) => e.createdAt.getTime() >= NOW && e.eventTimestampMs < NOW)).toBe(true);
   });
 });
 

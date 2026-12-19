@@ -10,6 +10,7 @@ import { notMoving } from "./archive/moving.js";
 import { applyFromStore } from "./purchases.js";
 import { appleKeySet, withStoreSecrets } from "./store-secrets.js";
 import { recordExpiration } from "./expiration.js";
+import { recordDueExpirations } from "./tick.js";
 
 /**
  * The App Store's own record of an app's subscribers, with no other system in between (prd/apple-history/PRD.md):
@@ -63,6 +64,9 @@ export async function queueAppleHistoryImport(deps: Pick<Deps, "db" | "now">, ap
   const now = deps.now();
   const [open] = await deps.db.select().from(H).where(and(eq(H.appId, app.id), inArray(H.status, ACTIVE))).orderBy(desc(H.createdAt)).limit(1);
   if (open) return { run: open, queued: false };
+  // Expirations already due are announced as usual first: once the run is open the sweep skips the app, and the run
+  // settles quietly only what is still unmarked when it ends (periods it replayed).
+  await recordDueExpirations(deps.db, now, { appId: app.id });
   const [run] = await deps.db.insert(H).values({
     id: newId("ahi_", 16), projectId: app.projectId, appId: app.id, trigger,
     startDate: new Date(now.getTime() - HISTORY_DAYS * DAY + START_MARGIN_MS), endDate: now, nextAttemptAt: now, createdAt: now,
@@ -127,25 +131,21 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
   if (!run) return null;
   const work = { pages: 0, notifications: 0, settled: 0 };
   const save = (set: RunUpdate) => db.update(H).set(set).where(eq(H.id, run.id));
-  const [row] = await db.select().from(schema.apps).where(eq(schema.apps.id, run.appId));
-  if (!row) { await save({ status: "failed", lastError: "The app was deleted.", finishedAt: now }); return work; }
-  let app: AppRecord;
-  try {
-    app = await withStoreSecrets(deps, row) as AppRecord;
-  } catch (e) {
-    await save({ status: "failed", lastError: e instanceof Error ? e.message : String(e), finishedAt: now });
-    return work;
-  }
-  const api = appleApiFor(deps.stores, app, deps.fetch, deps.now);
-  if (!api) { await save({ status: "failed", lastError: "The app has no In-App Purchase key.", finishedAt: now }); return work; }
   const timeLeft = () => budgetMs - (Date.now() - started);
   let cursor = run.cursor;
   try {
+    // A key that cannot be used (removed, incomplete, unopenable) ends the run like any other failure: it settles what it replayed.
+    const [row] = await db.select().from(schema.apps).where(eq(schema.apps.id, run.appId));
+    if (!row) throw new RCError(500, Codes.INVALID_APPLE_SUBSCRIPTION_KEY, "The app was deleted.");
+    const app = await withStoreSecrets(deps, row) as AppRecord;
+    const api = appleApiFor(deps.stores, app, deps.fetch, deps.now);
+    if (!api) throw new RCError(500, Codes.INVALID_APPLE_SUBSCRIPTION_KEY, "The app has no In-App Purchase key.");
     const endMs = run.endDate.getTime();
     if (!cursor || cursor.getTime() < endMs) {
       // Carry on with the query Apple is paging through (its token), or start one from a little before the cursor.
       const floor = now.getTime() - HISTORY_DAYS * DAY + START_MARGIN_MS;
-      const resume = run.paginationToken && run.queryStart && run.queryStart.getTime() >= floor;
+      // Apple's own limit decides whether the stored query is still valid (the margin is only for starting new ones).
+      const resume = run.paginationToken && run.queryStart && run.queryStart.getTime() > now.getTime() - HISTORY_DAYS * DAY + 60_000;
       const startMs = resume ? run.queryStart!.getTime() : Math.max(run.startDate.getTime(), floor, cursor ? cursor.getTime() - OVERLAP_MS : 0);
       let token: string | null = resume ? run.paginationToken : null;
       let done = false;
@@ -224,15 +224,22 @@ async function failed(db: DB, started: HistoryImport, e: unknown, now: Date) {
   await save({ attempts: sql`${H.attempts} + 1`, lastError: message, nextAttemptAt: new Date(now.getTime() + Math.min(3_600_000, 60_000 * 2 ** run.attempts)) });
 }
 
-/** Apple retries a notification it could not deliver 1, 12, 24, 48 and 72 hours after the first try (production). */
-const RETRY_WINDOW_MS = 73 * 3_600_000;
+/**
+ * Apple retries a notification it could not deliver up to five times, 1, 12, 24, 48 and 72 hours after the previous try
+ * (production): https://developer.apple.com/documentation/appstoreservernotifications/responding-to-app-store-server-notifications
+ */
+const RETRY_AFTER_H = [1, 12, 24, 48, 72];
+/** Slack for Apple's retry landing a little after its schedule, and for the history lagging behind it. */
+const RETRY_SLACK_MS = 2 * 3_600_000;
 
-/** Whether Apple will try to deliver this notification again: none of its tries succeeded and its retries are not over. */
+/** Whether Apple will try to deliver this notification again: none of its tries succeeded and a retry is still due. */
 export function stillRetrying(attempts: { attemptDate?: number; sendAttemptResult?: string }[] | undefined, nowMs: number): boolean {
   if (!attempts?.length) return false;
   if (attempts.some((a) => a.sendAttemptResult === "SUCCESS")) return false;
-  const first = Math.min(...attempts.map((a) => a.attemptDate ?? Infinity));
-  return attempts.length < 6 && Number.isFinite(first) && nowMs - first < RETRY_WINDOW_MS;
+  const next = RETRY_AFTER_H[attempts.length - 1];
+  if (next === undefined) return false;
+  const last = Math.max(...attempts.map((a) => a.attemptDate ?? 0));
+  return last > 0 && nowMs < last + next * 3_600_000 + RETRY_SLACK_MS;
 }
 
 const signedDateOf = (jws: string): number => {
@@ -259,7 +266,7 @@ export async function settleReplayedChains(db: DB, appId: string, before: Date, 
       const at = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate!;
       await db.transaction(async (tx) => {
         const [claimed] = await tx.update(S).set({ expiredEventAt: at }).where(and(eq(S.id, s.id), isNull(S.expiredEventAt))).returning({ id: S.id });
-        if (claimed) { await recordExpiration(tx as unknown as DB, s, at, { deliver: false }); count++; }
+        if (claimed) { await recordExpiration(tx as unknown as DB, s, new Date(), { deliver: false, at }); count++; }
       });
     }
   }

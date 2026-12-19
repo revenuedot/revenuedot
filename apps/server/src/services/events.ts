@@ -70,7 +70,7 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
   const { id, type, environment, event } = await buildEvent(db, opts);
   const payload = { api_version: "1.0", event };
   const dedupKey = opts.dedupKey ?? saleEventKey(type, event);
-  const row = { id, projectId, customerId: customer.id, type, environment: environment.toLowerCase(), appId, payload, eventTimestampMs: now.getTime(), createdAt: await createdAtFor(db, customer.id, now), dedupKey };
+  const row = { id, projectId, customerId: customer.id, type, environment: environment.toLowerCase(), appId, payload, eventTimestampMs: (opts.at ?? now).getTime(), createdAt: await createdAtFor(db, customer.id, now), dedupKey };
   if (dedupKey) {
     // Two requests recording the same change at once (both read the state before it): the unique key keeps one event,
     // and only the request whose insert landed queues the webhooks. Decided by the write, never by a (cached) read.
@@ -166,6 +166,8 @@ type EventOptions = {
    * notification history (services/apple-history.ts) records months-old changes this way, so nothing is announced twice or late.
    */
   deliver?: boolean;
+  /** When the change happened, if not `now` (a replay: Apple's signedDate). The event is dated then; the row is written now. */
+  at?: Date;
 };
 
 /** The webhook body of a lifecycle event (not stored). */
@@ -181,7 +183,7 @@ async function buildEvent(db: DB, opts: EventOptions) {
   for (const a of attrs) subscriber_attributes[a.key] = { value: a.value, updated_at_ms: a.updatedAtMs };
   const id = crypto.randomUUID().toUpperCase();
   const environment = subject.isSandbox ? "SANDBOX" : "PRODUCTION";
-  const common: Record<string, unknown> = { id, type, event_timestamp_ms: now.getTime() };
+  const common: Record<string, unknown> = { id, type, event_timestamp_ms: (opts.at ?? now).getTime() };
   if (subject.store !== "promotional") common.app_id = appId;
   const identity = { app_user_id: appUserId, original_app_user_id: customer.originalAppUserId, aliases };
 

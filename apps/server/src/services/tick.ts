@@ -248,14 +248,16 @@ let lastFunnelPurgeHour = -1;
 let lastRejectedPruneHour = -1;
 
 /** EXPIRATION for every subscription whose access (including any grace period) has ended; optionally one chain only. */
-export async function recordDueExpirations(db: DB, now: Date, only?: { projectId: string; store: string; storeKey: string }) {
+export async function recordDueExpirations(db: DB, now: Date, only?: { projectId: string; store: string; storeKey: string } | { appId: string }) {
   const expired = await db.select().from(subscriptions).where(and(
     isNull(subscriptions.expiredEventAt), isNotNull(subscriptions.expiresDate), lte(subscriptions.expiresDate, now),
     or(isNull(subscriptions.gracePeriodExpiresDate), lte(subscriptions.gracePeriodExpiresDate, now)),
     // A moving project's expirations are recorded by the server that serves it when the move ends; an App Store app
     // replaying its notification history settles the periods it replayed itself (services/apple-history.ts).
     ...(only ? [] : [notMoving(subscriptions.projectId), notReplaying]),
-    ...(only ? [eq(subscriptions.projectId, only.projectId), eq(subscriptions.store, only.store), eq(subscriptions.storeKey, only.storeKey)] : []),
+    ...(only && "storeKey" in only ? [eq(subscriptions.projectId, only.projectId), eq(subscriptions.store, only.store), eq(subscriptions.storeKey, only.storeKey)] : []),
+    // One app's due expirations, announced before its history import opens (services/apple-history.ts).
+    ...(only && "appId" in only ? [eq(subscriptions.appId, only.appId), notMoving(subscriptions.projectId)] : []),
   )).limit(500);
   let recorded = 0;
   for (const s of expired) {

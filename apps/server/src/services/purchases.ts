@@ -167,7 +167,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     // A renewal starts when the period ends; only a gap of more than an hour is a lapse.
     if (end && p.purchaseDate.getTime() - end.getTime() > 3_600_000) {
       const [claimed] = await db.update(subscriptions).set({ expiredEventAt: end }).where(and(eq(subscriptions.id, existing.id), isNull(subscriptions.expiredEventAt))).returning({ id: subscriptions.id });
-      if (claimed) await recordExpiration(db, existing, end, { deliver: false });
+      if (claimed) await recordExpiration(db, existing, ctx.now, { deliver: false, at: end });
     }
   }
   const subId = existing?.id ?? newId("sub_", 16);
@@ -330,7 +330,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     }
     let recorded: Awaited<ReturnType<typeof recordEvent>>;
     try {
-      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: at, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true, deliver: !ctx.quiet });
+      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true, deliver: !ctx.quiet });
     } catch (e) {
       // An EXPIRATION that could not be recorded is left to the next request or the expiry sweep.
       if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: null }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), eq(subscriptions.expiredEventAt, ctx.now)));
@@ -372,7 +372,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
 async function recordTransfer(db: DB, ctx: ApplyContext, from: CustomerRow, to: CustomerRow, subject: EventSubject, dedupKey: string) {
   const fromAliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, from.id));
   const toAliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, to.id));
-  await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: to, appUserId: ctx.appUserId, derived: { type: "TRANSFER" }, subject, now: ctx.at ?? ctx.now, dedupKey, deliver: !ctx.quiet,
+  await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: to, appUserId: ctx.appUserId, derived: { type: "TRANSFER" }, subject, now: ctx.now, at: ctx.at, dedupKey, deliver: !ctx.quiet,
     extra: { transferred_from: fromAliases.map((r) => r.a), transferred_to: toAliases.map((r) => r.a) } });
 }
 
@@ -455,7 +455,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
         ?? await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occ);
       if (settled) eventSubject = { ...subject, ...settled };
     }
-    await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: at,
+    await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at,
       priceFinal: p.priceFinal === true, deliver: !ctx.quiet, dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
     if (kind === "refund" && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
@@ -699,7 +699,7 @@ async function applyReplacement(db: DB, ctx: ApplyContext, next: VerifiedSubscri
     projectId: ctx.projectId, appId: old.appId ?? ctx.appId, customer: oldOwner, appUserId: aliases.find((a) => !isAnonymous(a.a))?.a ?? oldOwner.originalAppUserId,
     // Google's immediate replacement: `product_id` is the old product and there is no `new_product_id` (RevenueCat sends it only for
     // the App Store, deferred Google Play changes and its own billing).
-    derived: { type: "PRODUCT_CHANGE" }, now: ctx.at ?? ctx.now, deliver: !ctx.quiet, dedupKey: `PRODUCT_CHANGE:${webhookStore(d.store)}:${old.storeKey}:replaced:${old.storeTransactionId ?? ""}`,
+    derived: { type: "PRODUCT_CHANGE" }, now: ctx.now, at: ctx.at, deliver: !ctx.quiet, dedupKey: `PRODUCT_CHANGE:${webhookStore(d.store)}:${old.storeKey}:replaced:${old.storeTransactionId ?? ""}`,
     subject: {
       store: d.store, productId: d.productIdentifier, productPlanId: d.productPlanIdentifier, periodType: d.periodType,
       purchasedAt: d.purchaseDate, expiresAt: expiresDate, transactionId: d.storeTransactionId ?? null, originalTransactionId: oldOriginal,

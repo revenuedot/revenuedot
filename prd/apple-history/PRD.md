@@ -24,23 +24,30 @@ Cloud:
    20 per page, oldest first, 150 requests a second). A run asks for the app's window and replays each notification
    through the notification handler, quietly:
    - unknown purchases are created (as with "Track new purchases"), on an anonymous customer or the `appAccountToken`'s;
-   - events are dated at Apple's `signedDate` and sent to no webhook or integration; rows are written at the real time,
-     so incremental exports see them;
+   - events are dated at Apple's `signedDate` (`event_timestamp_ms`) and sent to no webhook or integration; every row is
+     written at the real time (`created_at`), so incremental exports see them, and a customer with a sale recorded in an
+     export's window is in that export;
    - sales are marked `transactions.source = 'store_history'`, which keeps them out of Cloud billing and first-sale
      emails, like imported history;
    - a notification about a period older than the stored one adds that period's sale to the ledger once
      (`recordPastSale`) and changes nothing else;
-   - `CONSUMPTION_REQUEST` and `REFUND_DECLINED` are skipped (refund answers are not sent twice);
+   - `CONSUMPTION_REQUEST` and `REFUND_DECLINED` are skipped (refund answers are not sent twice), and so is a
+     notification Apple is still retrying (no successful try yet and a retry due: 1, 12, 24, 48 and 72 hours after the
+     previous try), which then arrives live and is announced as usual;
+   - no virtual currency is granted for history;
+   - a subscriber who lapsed and came back gets an EXPIRATION for each lapse;
    - customers it creates are first seen at the original purchase and last seen at Apple's date, so they never count as
      active in the app today;
    - a chain first seen at a later period records that sale as a renewal, not a new purchase.
 
    Replaying is idempotent: a notification older than the stored state changes nothing (`subscriptions.store_version`),
    so a run can stop anywhere and running it twice changes nothing. The cron works on a run for up to 20 seconds a
-   minute, records the signed date it reached (`cursor`) and asks Apple again from 10 minutes before it. A 429 waits for
-   Apple's Retry-After; other failures retry with backoff, 8 times. While a run is open the expiry sweep skips the app;
-   when the pages are done, the periods it replayed that ended before the run started get their EXPIRATION, dated at
-   their end and delivered nowhere. Periods ending later are announced as usual.
+   minute and stores Apple's pagination token and the signed date it reached (`cursor`); the next tick carries on with
+   the token, and a token Apple refuses starts a fresh query 10 minutes before the cursor. A 429 waits for Apple's
+   Retry-After; other failures retry with backoff, 8 times; a key that is gone or refused ends the run. Queueing a run
+   first announces the app's expirations already due; while a run is open the expiry sweep skips the app; when it ends
+   (done or failed), the periods it replayed that ended before it was queued get their EXPIRATION, dated at their end
+   and delivered nowhere. Periods ending later are announced as usual.
 
    Triggers: the first In-App Purchase key saved on an App Store app (`trigger: key_saved`); the dashboard's "Import last
    180 days" on the app page; `POST /v2/projects/{id}/apps/{app_id}/actions/import_apple_history`; and
@@ -49,7 +56,8 @@ Cloud:
 2. **Reconcile.** Each scheduled run reads at most 40 production App Store chains whose period (or grace period) ended
    30 minutes to 35 days ago and that nothing has written since, with Get All Subscription Statuses, and applies the
    answer like a notification (a renewal found this way is announced as usual). Each chain is read once per period
-   (`subscriptions.store_checked_at`). Apps replaying their history are skipped.
+   (`subscriptions.store_checked_at`); chains of an app without a usable key are marked too, so they never crowd out
+   other apps. Apps replaying their history are skipped.
 
 ## Not covered
 
