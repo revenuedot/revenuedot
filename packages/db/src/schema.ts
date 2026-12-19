@@ -680,10 +680,16 @@ export const appleHistoryImports = pgTable("apple_history_imports", {
   status: text("status").notNull().default("queued"),
   /** What started it: key_saved (the In-App Purchase key was first saved), dashboard or api. */
   trigger: text("trigger").notNull(),
-  /** The window asked of Apple. `cursor`: the signed date of the last notification applied; the next tick asks from just before it. */
+  /** The window asked of Apple. `cursor`: the signed date of the last notification applied. */
   startDate: ts("start_date").notNull(),
   endDate: ts("end_date").notNull(),
   cursor: ts("cursor"),
+  /**
+   * The query Apple is paging through: its start date and the token for its next page, kept across ticks so a run always
+   * moves forward. When Apple refuses the token, the next query starts a little before `cursor`.
+   */
+  queryStart: ts("query_start"),
+  paginationToken: text("pagination_token"),
   pages: integer("pages").notNull().default(0),
   /** Notifications read, and of those: changed or confirmed a known purchase, created one, skipped, failed. */
   notifications: integer("notifications").notNull().default(0),

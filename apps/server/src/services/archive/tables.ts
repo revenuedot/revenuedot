@@ -9,7 +9,7 @@ import { schema } from "@revenuedot/db";
  */
 
 /** The last migration of this build. Archives say which schema wrote them; a target refuses a newer one. */
-export const ARCHIVE_SCHEMA = "0054_nonsub_store_version";
+export const ARCHIVE_SCHEMA = "0055_apple_history";
 export const ARCHIVE_FORMAT = "revenuedot-export";
 export const ARCHIVE_VERSION = 1;
 
@@ -163,6 +163,7 @@ export const NOT_EXPORTED: Record<string, string> = {
   benchmark_aggregates: "Peer percentiles across projects, not one project's data.",
   benchmark_runs: "Runs of this server's nightly benchmark job.",
   ai_insights: "This week's growth insights are written again by the target (they are a cache of the project's numbers).",
+  apple_history_imports: "Runs of this server's import of Apple's notification history; the purchases they added are exported.",
 };
 
 export interface TableInfo extends ArchiveTable {

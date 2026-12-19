@@ -5,7 +5,7 @@ import type { Deps } from "../src/context.js";
 import { createSecretKey } from "../src/services/auth.js";
 import { processAppleHistoryImports, queueAppleHistoryImport, reconcileAppleSubscriptions } from "../src/services/apple-history.js";
 import { HISTORY_SOURCE } from "../src/services/purchases.js";
-import { tick } from "../src/services/tick.js";
+import { recordDueExpirations, tick } from "../src/services/tick.js";
 import { defaultStores } from "../src/stores/index.js";
 import { createAppleStore, setAppleRootsForTesting } from "../src/stores/apple/index.js";
 import type { FetchFn } from "../src/stores/apple/api.js";
@@ -24,15 +24,21 @@ const HOUR = 3_600_000;
 const creds = (over: Record<string, unknown> = {}) => ({ subscription_key_id: "KEY123", subscription_key_issuer: "issuer-1", subscription_private_key: p8, ...over });
 
 /** A mock App Store Server API: notification history (2 per page, filtered by signed date) and subscription statuses. */
-function mockApple(o: { history?: string[]; statuses?: Record<string, unknown>; rateLimitOnce?: number } = {}) {
+type Item = string | { jws: string; sendAttempts: { attemptDate: number; sendAttemptResult: string }[] };
+function mockApple(o: { history?: Item[]; statuses?: Record<string, unknown>; rateLimitOnce?: number; delayMs?: number; failCalls?: number[] } = {}) {
   const calls: { method: string; path: string; body?: any }[] = [];
   let limited = false;
-  const signedOf = (jws: string) => JSON.parse(Buffer.from(jws.split(".")[1]!, "base64url").toString()).signedDate as number;
+  let historyCalls = 0;
+  const jwsOf = (i: Item) => (typeof i === "string" ? i : i.jws);
+  const signedOf = (i: Item) => JSON.parse(Buffer.from(jwsOf(i).split(".")[1]!, "base64url").toString()).signedDate as number;
   const fetchFn: FetchFn = async (url, init) => {
     const u = new URL(url);
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method: init?.method ?? "GET", path: u.pathname + u.search, body });
     if (u.pathname === "/inApps/v1/notifications/history") {
+      historyCalls++;
+      if (o.delayMs) await new Promise((r) => setTimeout(r, o.delayMs));
+      if (o.failCalls?.includes(historyCalls)) return new Response("{}", { status: 503 });
       const all = (o.history ?? []).filter((j) => signedOf(j) >= body.startDate && signedOf(j) <= body.endDate);
       const from = Number(u.searchParams.get("paginationToken") ?? 0);
       if (o.rateLimitOnce !== undefined && from === o.rateLimitOnce && !limited) {
@@ -41,7 +47,7 @@ function mockApple(o: { history?: string[]; statuses?: Record<string, unknown>; 
       }
       const page = all.slice(from, from + 2);
       const more = from + 2 < all.length;
-      return Response.json({ notificationHistory: page.map((signedPayload) => ({ signedPayload, sendAttempts: [] })), hasMore: more, ...(more ? { paginationToken: String(from + 2) } : {}) });
+      return Response.json({ notificationHistory: page.map((i) => ({ signedPayload: jwsOf(i), sendAttempts: typeof i === "string" ? [{ attemptDate: signedOf(i), sendAttemptResult: "SUCCESS" }] : i.sendAttempts })), hasMore: more, ...(more ? { paginationToken: String(from + 2) } : {}) });
     }
     if (u.pathname.startsWith("/inApps/v1/subscriptions/")) {
       const s = o.statuses?.[decodeURIComponent(u.pathname.split("/").pop()!)];
@@ -260,6 +266,100 @@ describe("importing an App Store app's notification history", () => {
   });
 });
 
+describe("importing history: what review found", () => {
+  it("grants no virtual currency and sends nothing for sales it fills in", async () => {
+    const mock = mockApple({ history: (await history()).slice(0, 5) });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    await h.db.insert(schema.virtualCurrencies).values({ projectId: "proj1", code: "GEM", name: "Gems", productGrants: [{ product_ids: ["p1"], amount: 100, trial_amount: 0, expire_at_cycle_end: false }] });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    expect((await runs(h))[0]!.status).toBe("done");
+    expect(await h.db.select().from(schema.virtualCurrencyBalances)).toEqual([]);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+  });
+
+  it("keeps moving through a burst denser than one tick, by carrying Apple's pagination token over", async () => {
+    const txs = Array.from({ length: 10 }, (_, i) => transaction({ transactionId: `80000000${10 + i}`, purchaseDate: T0 + i * 20_000, expiresDate: T0 + 30 * DAY, signedDate: T0 + i * 20_000 }));
+    const mock = mockApple({ history: await Promise.all(txs.map((t) => note("SUBSCRIBED", "INITIAL_BUY", t, t.signedDate as number))), delayMs: 700 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(T0 + 10 * DAY);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    const notified: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      await processAppleHistoryImports(deps, h.now(), { budgetMs: 3200 });
+      const [r] = await runs(h);
+      notified.push(r!.notifications);
+      if (r!.status === "done") break;
+    }
+    // Every tick moves on (no page is read twice) until the run is done.
+    expect(notified.every((n, i) => i === 0 || n > notified[i - 1]!)).toBe(true);
+    expect(notified.length).toBeGreaterThan(2);
+    expect(notified.at(-1)).toBe(10);
+    expect((await runs(h))[0]).toMatchObject({ status: "done", created: 10 });
+  }, 60_000);
+
+  it("counts failed attempts from the stored row: a tick that applied a page starts the count again", async () => {
+    const txs = Array.from({ length: 4 }, (_, i) => transaction({ transactionId: `81000000${10 + i}`, purchaseDate: T0 + i * DAY, expiresDate: T0 + 30 * DAY, signedDate: T0 + i * DAY }));
+    const mock = mockApple({ history: await Promise.all(txs.map((t) => note("SUBSCRIBED", "INITIAL_BUY", t, t.signedDate as number))), failCalls: [1, 2, 3, 4, 5, 6, 7, 9] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    let t = T0 + 10 * DAY;
+    h.setNow(t);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    for (let i = 0; i < 8; i++) { await processAppleHistoryImports(deps, h.now()); t += 2 * HOUR; h.setNow(t); }
+    expect((await runs(h))[0]).toMatchObject({ status: "running", pages: 1, attempts: 1 });
+    for (let i = 0; i < 3; i++) { await processAppleHistoryImports(deps, h.now()); t += 2 * HOUR; h.setNow(t); }
+    expect((await runs(h))[0]).toMatchObject({ status: "done", created: 4 });
+  });
+
+  it("leaves a notification Apple is still retrying to Apple's retry, which is announced live", async () => {
+    const r1 = transaction({ transactionId: "8200000001", purchaseDate: NOW - 3 * HOUR, originalPurchaseDate: NOW - 3 * HOUR, expiresDate: NOW + 30 * DAY, signedDate: NOW - 3 * HOUR });
+    const failing = { jws: await note("SUBSCRIBED", "INITIAL_BUY", r1, NOW - 3 * HOUR), sendAttempts: [{ attemptDate: NOW - 3 * HOUR, sendAttemptResult: "NO_RESPONSE" }, { attemptDate: NOW - 2 * HOUR, sendAttemptResult: "NO_RESPONSE" }] };
+    const mock = mockApple({ history: [...(await history()), failing] });
+    h = await appleHarness({ credentials: creds({ track_new_purchases: true }), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    expect((await runs(h))[0]).toMatchObject({ status: "done", created: 3, skipped: 2 });
+    expect((await subs(h)).some((x) => x.storeKey === "8200000001")).toBe(false);
+    // Apple's retry lands: the purchase is created and announced.
+    expect((await h.notify(JSON.stringify({ signedPayload: failing.jws }))).status).toBe(200);
+    expect((await subs(h)).some((x) => x.storeKey === "8200000001")).toBe(true);
+    expect((await h.db.select().from(schema.webhookDeliveries)).length).toBeGreaterThan(0);
+  });
+
+  it("records an EXPIRATION for each lapse of a subscriber who came back", async () => {
+    const l1 = transaction({ transactionId: "8300000001", purchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
+    const l2 = transaction({ transactionId: "8300000002", originalTransactionId: "8300000001", purchaseDate: T0 + 40 * DAY, expiresDate: T0 + 70 * DAY, signedDate: T0 + 40 * DAY });
+    const off = (signedDate: number) => renewalInfo({ originalTransactionId: "8300000001", autoRenewStatus: 0, signedDate });
+    const mock = mockApple({ history: [
+      await note("SUBSCRIBED", "INITIAL_BUY", l1, T0),
+      await note("EXPIRED", "VOLUNTARY", l1, T0 + 30 * DAY, off(T0 + 30 * DAY)),
+      await note("SUBSCRIBED", "RESUBSCRIBE", l2, T0 + 40 * DAY),
+      await note("EXPIRED", "VOLUNTARY", l2, T0 + 70 * DAY, off(T0 + 70 * DAY)),
+    ] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(T0 + 80 * DAY);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION").map((e) => e.eventTimestampMs).sort((a, b) => a - b);
+    expect(exp).toEqual([T0 + 30 * DAY, T0 + 70 * DAY]);
+    // And again changes nothing.
+    h.setNow(T0 + 81 * DAY);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    expect((await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION")).toHaveLength(2);
+    expect(await recordDueExpirations(h.db, h.now())).toBe(0);
+  });
+});
+
 describe("App Store reconcile", () => {
   /** Chain R: renews monthly; the period ending at T0+30d was renewed at Apple but the DID_RENEW never reached us. */
   const r1 = transaction({ transactionId: "6000000001", purchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
@@ -293,6 +393,21 @@ describe("App Store reconcile", () => {
     h.setNow(T0 + 31 * DAY);
     expect(await reconcileAppleSubscriptions(deps, h.now())).toEqual({ checked: 0, changed: 0 });
     expect(mock.calls.filter((c) => c.path.startsWith("/inApps/v1/subscriptions/")).length).toBe(asked);
+  });
+
+  it("an app without a usable key never crowds out the others", async () => {
+    const mock = mockApple({ statuses: await statuses() });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    expect((await h.postReceipt("user1", await signJws(r1, pki))).status).toBe(200);
+    await h.db.insert(schema.apps).values({ id: "app_two", projectId: "proj1", name: "Two", type: "app_store", bundleId: "com.example.two", publicKey: "appl_two", credentials: { subscription_key_id: "K2" } });
+    const [good] = await subs(h);
+    await h.db.insert(schema.subscriptions).values({ ...good!, id: "sub_bad", appId: "app_two", storeKey: "9000000001", storeTransactionId: "9000000001", originalTransactionId: "9000000001", expiresDate: new Date(T0 + 30 * DAY + HOUR) });
+    const deps = depsOf(h, mock.fetch);
+    h.setNow(T0 + 30 * DAY + 3 * HOUR);
+    for (let i = 0; i < 2; i++) await reconcileAppleSubscriptions(deps, h.now(), { limit: 1 });
+    const after = await subs(h);
+    expect(after.find((x) => x.id === good!.id)).toMatchObject({ storeTransactionId: "6000000002" });
+    expect(after.find((x) => x.id === "sub_bad")!.storeCheckedAt).not.toBeNull();
   });
 
   it("leaves alone chains Apple already reported on, sandbox chains and apps replaying their history", async () => {

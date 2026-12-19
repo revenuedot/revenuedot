@@ -9,7 +9,7 @@ import { NotificationError, replayAppleNotification, type Outcome } from "../sto
 import { notMoving } from "./archive/moving.js";
 import { applyFromStore } from "./purchases.js";
 import { appleKeySet, withStoreSecrets } from "./store-secrets.js";
-import { recordExpiration } from "./tick.js";
+import { recordExpiration } from "./expiration.js";
 
 /**
  * The App Store's own record of an app's subscribers, with no other system in between (prd/apple-history/PRD.md):
@@ -20,7 +20,7 @@ import { recordExpiration } from "./tick.js";
  *   signedDate and sent to no webhook or integration, sales are marked `store_history`. Replaying is idempotent: a
  *   notification older than the stored state changes nothing (subscriptions.store_version), so a run can stop and start
  *   anywhere, and running it twice changes nothing. The cron works on a run within a time budget and records the signed
- *   date it reached (`cursor`); the next tick asks Apple again from a little before it.
+ *   date it reached (`cursor`) and Apple's pagination token, and the next tick carries on with it.
  * - Reconcile: a production App Store chain whose period ended with no word from Apple since (a notification lost on
  *   the way) is read once from Get All Subscription Statuses and applied like a notification, with deliveries.
  */
@@ -33,7 +33,7 @@ export const HISTORY_DAYS = 180;
 const START_MARGIN_MS = 15 * 60_000;
 /** A tick holds a run this long; one that dies leaves it for the next tick after this. */
 const LEASE_MS = 3 * 60_000;
-/** A tick asks Apple again from this long before the last applied notification: Apple orders by send time, not exactly by signed date. */
+/** A fresh query (Apple refused the token) starts this long before the last applied notification: Apple orders by send time, not exactly by signed date. */
 const OVERLAP_MS = 10 * 60_000;
 /** Failed attempts (Apple or the database unavailable) before a run is given up. */
 const MAX_ATTEMPTS = 8;
@@ -141,24 +141,28 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
   const timeLeft = () => budgetMs - (Date.now() - started);
   let cursor = run.cursor;
   try {
-    // Pages: one query per tick from a little before the cursor (pagination tokens are only used within the tick).
     const endMs = run.endDate.getTime();
     if (!cursor || cursor.getTime() < endMs) {
+      // Carry on with the query Apple is paging through (its token), or start one from a little before the cursor.
       const floor = now.getTime() - HISTORY_DAYS * DAY + START_MARGIN_MS;
-      const startMs = Math.max(run.startDate.getTime(), floor, cursor ? cursor.getTime() - OVERLAP_MS : 0);
-      let token: string | null = null;
+      const resume = run.paginationToken && run.queryStart && run.queryStart.getTime() >= floor;
+      const startMs = resume ? run.queryStart!.getTime() : Math.max(run.startDate.getTime(), floor, cursor ? cursor.getTime() - OVERLAP_MS : 0);
+      let token: string | null = resume ? run.paginationToken : null;
       let done = false;
       while (timeLeft() > 2000) {
         const body = await api.notificationHistory("production", { startDate: startMs, endDate: endMs }, token);
         const items = body?.notificationHistory ?? [];
+        const realNow = deps.now().getTime();
         const counts = { known: 0, created: 0, skipped: 0, failed: 0 };
         const count = (o: Outcome) => { counts[o === "unknown" ? "skipped" : o]++; };
         let lastError: string | null = null;
         let maxSigned = cursor?.getTime() ?? 0;
         // Oldest first within the page too: Apple sorts by send time, which a retried notification can put out of order.
-        const decoded = items.map((it) => ({ jws: it.signedPayload, signed: signedDateOf(it.signedPayload) })).sort((a, b) => a.signed - b.signed);
+        const decoded = items.map((it) => ({ jws: it.signedPayload, signed: signedDateOf(it.signedPayload), retrying: stillRetrying(it.sendAttempts, realNow) })).sort((a, b) => a.signed - b.signed);
         for (const it of decoded) {
           try {
+            // Apple is still retrying it: its retry arrives live and is announced then, so the replay leaves it alone.
+            if (it.retrying) { counts.skipped++; continue; }
             count(await replayAppleNotification(deps, app, it.jws));
           } catch (e) {
             if (!(e instanceof NotificationError)) throw e;
@@ -175,7 +179,7 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
         await save({
           pages: sql`${H.pages} + 1`, notifications: sql`${H.notifications} + ${items.length}`,
           known: sql`${H.known} + ${counts.known}`, created: sql`${H.created} + ${counts.created}`, skipped: sql`${H.skipped} + ${counts.skipped}`, failed: sql`${H.failed} + ${counts.failed}`,
-          cursor, attempts: 0, ...(lastError ? { lastError } : {}),
+          cursor, attempts: 0, queryStart: done ? null : new Date(startMs), paginationToken: done ? null : body!.paginationToken!, ...(lastError ? { lastError } : {}),
         });
         if (done) break;
         token = body!.paginationToken!;
@@ -194,13 +198,21 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
 }
 
 /** Decides what an error means for the run: wait for Apple's rate limit, retry later, or give up. */
-async function failed(db: DB, run: HistoryImport, e: unknown, now: Date) {
-  const save = (set: RunUpdate) => db.update(H).set(set).where(eq(H.id, run.id));
+async function failed(db: DB, started: HistoryImport, e: unknown, now: Date) {
+  const save = (set: RunUpdate) => db.update(H).set(set).where(eq(H.id, started.id));
+  // The row as this tick left it (pages it applied reset `attempts`; it may hold a newer pagination token).
+  const [run] = await db.select().from(H).where(eq(H.id, started.id));
+  if (!run) return;
   if (e instanceof AppleRateLimitError) {
     await save({ lastError: e.message, nextAttemptAt: new Date(now.getTime() + Math.max(60_000, e.retryAfterMs ?? 0)) });
     return;
   }
   const message = e instanceof Error ? e.message : String(e);
+  // Apple refused the pagination token (expired, or its query fell out of the 180 days): a fresh query from the cursor.
+  if (e instanceof AppleApiClientError && e.status === 400 && run.paginationToken) {
+    await save({ paginationToken: null, queryStart: null, lastError: message, nextAttemptAt: now });
+    return;
+  }
   const final = (e instanceof RCError && e.code === Codes.INVALID_APPLE_SUBSCRIPTION_KEY) || e instanceof AppleApiClientError || run.attempts + 1 >= MAX_ATTEMPTS;
   if (!(e instanceof RCError) && !(e instanceof AppleApiClientError)) console.error(`apple history import ${run.id}`, e);
   if (final) {
@@ -210,6 +222,17 @@ async function failed(db: DB, run: HistoryImport, e: unknown, now: Date) {
     return;
   }
   await save({ attempts: sql`${H.attempts} + 1`, lastError: message, nextAttemptAt: new Date(now.getTime() + Math.min(3_600_000, 60_000 * 2 ** run.attempts)) });
+}
+
+/** Apple retries a notification it could not deliver 1, 12, 24, 48 and 72 hours after the first try (production). */
+const RETRY_WINDOW_MS = 73 * 3_600_000;
+
+/** Whether Apple will try to deliver this notification again: none of its tries succeeded and its retries are not over. */
+export function stillRetrying(attempts: { attemptDate?: number; sendAttemptResult?: string }[] | undefined, nowMs: number): boolean {
+  if (!attempts?.length) return false;
+  if (attempts.some((a) => a.sendAttemptResult === "SUCCESS")) return false;
+  const first = Math.min(...attempts.map((a) => a.attemptDate ?? Infinity));
+  return attempts.length < 6 && Number.isFinite(first) && nowMs - first < RETRY_WINDOW_MS;
 }
 
 const signedDateOf = (jws: string): number => {
@@ -280,14 +303,19 @@ export async function reconcileAppleSubscriptions(deps: Deps, now: Date, opts: {
       apis.set(s.appId!, entry);
     }
     const entry = apis.get(s.appId!);
-    if (!entry) continue;
+    // No usable key: marked as read for this period, so these chains never crowd out other apps' (the next period is read again).
+    if (!entry) { await db.update(S).set({ storeCheckedAt: deps.now() }).where(eq(S.id, s.id)); continue; }
     try {
       const purchase = await readAppleSubscription(entry.api, entry.app, s.storeKey, "production", deps.now());
       if (purchase) await applyFromStore(db, { projectId: s.projectId, appId: s.appId!, purchase, now: deps.now(), fetch: deps.fetch });
     } catch (e) {
       // Apple's limit or an outage: stop and try the rest on the next run. A key Apple refuses: skip the app's chains this run.
       if (e instanceof AppleRateLimitError || (e instanceof RCError && e.status === 503)) break;
-      if (e instanceof RCError && e.code === Codes.INVALID_APPLE_SUBSCRIPTION_KEY) { apis.set(s.appId!, null); continue; }
+      if (e instanceof RCError && e.code === Codes.INVALID_APPLE_SUBSCRIPTION_KEY) {
+        apis.set(s.appId!, null);
+        await db.update(S).set({ storeCheckedAt: deps.now() }).where(eq(S.id, s.id));
+        continue;
+      }
       if (!(e instanceof AppleApiClientError) && !(e instanceof RCError)) throw e;
     }
     const [after] = await db.update(S).set({ storeCheckedAt: deps.now() }).where(eq(S.id, s.id)).returning({ updatedAt: S.updatedAt });

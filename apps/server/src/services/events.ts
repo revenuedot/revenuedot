@@ -248,6 +248,8 @@ export async function recordRawEvent(db: DB, opts: {
   projectId: string; appId: string | null; customer: CustomerRow; appUserId: string; type: string; sandbox: boolean; fields: Record<string, unknown>; now: Date;
   /** "experiment": EXPERIMENT_ENROLLMENT carries no app_id and no subscriber_attributes in RevenueCat's sample. */
   shape?: "default" | "experiment";
+  /** false: the customer's history only, no webhook or integration delivery (a replay of store history). */
+  deliver?: boolean;
 }) {
   const attrs = await db.select().from(customerAttributes).where(eq(customerAttributes.customerId, opts.customer.id));
   const subscriber_attributes: Record<string, { value: string | null; updated_at_ms: number }> = {};
@@ -259,7 +261,7 @@ export async function recordRawEvent(db: DB, opts: {
     : { ...opts.fields, aliases, app_id: opts.appId, app_user_id: opts.appUserId, event_timestamp_ms: opts.now.getTime(), subscriber_attributes, type: opts.type, id };
   const environment = opts.sandbox ? "sandbox" : "production";
   await db.insert(events).values({ id, projectId: opts.projectId, customerId: opts.customer.id, type: opts.type, environment, appId: opts.appId, payload: { api_version: "1.0", event }, eventTimestampMs: opts.now.getTime(), createdAt: await createdAtFor(db, opts.customer.id, opts.now) });
-  await queueDeliveries(db, opts.projectId, id, opts.type, environment, opts.appId, opts.now, event);
+  if (opts.deliver !== false) await queueDeliveries(db, opts.projectId, id, opts.type, environment, opts.appId, opts.now, event);
   return event;
 }
 
@@ -286,12 +288,12 @@ export async function queueDeliveries(db: DB, projectId: string, eventId: string
  * (company research raw/pages/integrations_webhooks_event-types-and-fields.md). `appUserId` is the id the app uses now.
  * Recorded in the customer's history; delivered only where the event filter asks for it (OPT_IN_EVENT_TYPES).
  */
-export async function recordSubscriberAlias(db: DB, o: { projectId: string; appId: string | null; customerId: string; appUserId: string; sandbox: boolean; now: Date }) {
+export async function recordSubscriberAlias(db: DB, o: { projectId: string; appId: string | null; customerId: string; appUserId: string; sandbox: boolean; now: Date; deliver?: boolean }) {
   const [customer] = await db.select().from(schema.customers).where(eq(schema.customers.id, o.customerId)).limit(1);
   if (!customer) return null;
   const enrolled = await enrollmentsOf(db, customer.id);
   return recordRawEvent(db, {
-    projectId: o.projectId, appId: o.appId, customer, appUserId: o.appUserId, type: "SUBSCRIBER_ALIAS", sandbox: o.sandbox, now: o.now,
+    projectId: o.projectId, appId: o.appId, customer, appUserId: o.appUserId, type: "SUBSCRIBER_ALIAS", sandbox: o.sandbox, now: o.now, deliver: o.deliver,
     fields: { original_app_user_id: customer.originalAppUserId, ...(enrolled.length ? { experiments: enrolled } : {}) },
   });
 }

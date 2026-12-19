@@ -10,6 +10,8 @@ CREATE TABLE "apple_history_imports" (
 	"start_date" timestamp with time zone NOT NULL,
 	"end_date" timestamp with time zone NOT NULL,
 	"cursor" timestamp with time zone,
+	"query_start" timestamp with time zone,
+	"pagination_token" text,
 	"pages" integer DEFAULT 0 NOT NULL,
 	"notifications" integer DEFAULT 0 NOT NULL,
 	"known" integer DEFAULT 0 NOT NULL,

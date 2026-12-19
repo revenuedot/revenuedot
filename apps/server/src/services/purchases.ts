@@ -12,6 +12,7 @@ import { adoptImportedChain } from "./imported-chains.js";
 import { usdValue, type FxFetch } from "./fx.js";
 import { noteRefund } from "./refunds.js";
 import { accessOf } from "../repo/access.js";
+import { recordExpiration } from "./expiration.js";
 
 const { subscriptions, nonSubscriptions, transactions, projects, customers } = schema;
 
@@ -68,7 +69,7 @@ async function resolveOwnership(db: DB, current: CustomerRow, existingOwnerId: s
   const [prevOwner] = await db.select().from(customers).where(eq(customers.id, existingOwnerId));
   if (!prevOwner) return { owner: current };
   // Every merge gives the surviving customer new app user ids: SUBSCRIBER_ALIAS (delivered only where asked for).
-  const aliased = (customerId: string) => recordSubscriberAlias(db, { projectId: ctx.projectId, appId: ctx.appId, customerId, appUserId: ctx.appUserId, sandbox, now: ctx.now });
+  const aliased = (customerId: string) => recordSubscriberAlias(db, { projectId: ctx.projectId, appId: ctx.appId, customerId, appUserId: ctx.appUserId, sandbox, now: ctx.now, deliver: !ctx.quiet });
   // An anonymous owner is always merged into the customer posting the receipt.
   if (await isOnlyAnonymous(db, prevOwner.id)) {
     await mergeCustomers(db, prevOwner.id, current.id);
@@ -122,6 +123,11 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   const prev: Subscription | null = existing ? subRowToDomain(existing) : null;
   // USD at the rate of this period's purchase date.
   let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
+  // Whether the chain is open for a future EXPIRATION: access runs past now. A replay also reopens it for a new period
+  // that had not ended when Apple reported it (a lapsed subscriber who came back gets an EXPIRATION per lapse), while a
+  // replayed copy of the stored period never clears the mark of a chain that has ended.
+  const runsPast = (t: Date) => p.expiresDate === null || p.expiresDate > t || (!!p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > t);
+  const reopened = runsPast(ctx.now) || (!!ctx.quiet && !!existing && p.purchaseDate > existing.purchaseDate && runsPast(at));
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, storeKey: p.storeKey,
     productIdentifier: p.productIdentifier,
@@ -141,8 +147,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     cancelSurveyReason: p.cancelSurveyReason === undefined ? existing?.cancelSurveyReason ?? null : p.cancelSurveyReason,
     // Access that runs past now reopens the chain for a future EXPIRATION; an EXPIRATION derived below sets it again.
     presentedOfferingId: existing?.presentedOfferingId ?? ctx.presentedOfferingId ?? null,
-    // Judged at the real time even in a replay: a replayed old period never clears the mark of a chain that has ended.
-    expiredEventAt: (p.expiresDate === null || p.expiresDate > ctx.now || (p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > ctx.now)) ? null : existing?.expiredEventAt ?? null,
+    expiredEventAt: reopened ? null : existing?.expiredEventAt ?? null,
     // Each store read states the current period's offer; a source that knows nothing of offers (Test Store, imports) keeps the stored one.
     offerType: p.offerType === undefined ? existing?.offerType ?? null : p.offerType,
     offerId: p.offerId === undefined ? existing?.offerId ?? null : p.offerId,
@@ -154,6 +159,16 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   const placeholder = p.price?.amount === 0 && p.periodType !== "trial" && !p.priceFinal;
   if (placeholder && existing && existing.storeTransactionId === p.storeTransactionId && (existing.priceAmount ?? 0) > 0 && existing.periodType !== "trial") {
     Object.assign(values, { priceAmount: existing.priceAmount, priceCurrency: existing.priceCurrency, priceUsd: existing.priceUsd, priceTax: existing.priceTax });
+  }
+  // A replay that finds the subscriber back after a lapse records the lapse first: the stored period's EXPIRATION, dated at
+  // its end and delivered nowhere (live, the expiry sweep announces it when the period ends).
+  if (ctx.quiet && existing && !existing.expiredEventAt && !existing.refundedAt && p.purchaseDate > existing.purchaseDate) {
+    const end = existing.gracePeriodExpiresDate && existing.expiresDate && existing.gracePeriodExpiresDate > existing.expiresDate ? existing.gracePeriodExpiresDate : existing.expiresDate;
+    // A renewal starts when the period ends; only a gap of more than an hour is a lapse.
+    if (end && p.purchaseDate.getTime() - end.getTime() > 3_600_000) {
+      const [claimed] = await db.update(subscriptions).set({ expiredEventAt: end }).where(and(eq(subscriptions.id, existing.id), isNull(subscriptions.expiredEventAt))).returning({ id: subscriptions.id });
+      if (claimed) await recordExpiration(db, existing, end, { deliver: false });
+    }
   }
   const subId = existing?.id ?? newId("sub_", 16);
   // The store's own time for this state (Stripe invoice, Apple signedDate, Google read time), compared with the stored one below.
@@ -176,7 +191,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       ...flipUpdates(values),
       storeVersion: sql`GREATEST(${subscriptions.storeVersion}, ${versionSql})`,
       // An ended chain keeps the stored EXPIRATION mark (a request that read the chain before it was set must not clear it).
-      ...(!(p.expiresDate === null || p.expiresDate > ctx.now || (p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > ctx.now)) ? { expiredEventAt: sql`${subscriptions.expiredEventAt}` } : {}),
+      ...(!reopened ? { expiredEventAt: sql`${subscriptions.expiredEventAt}` } : {}),
     };
     // Which stored state this request may replace: a newer period always; the same period (same transaction, or the
     // same start with a new transaction id, e.g. Stripe's next invoice for it) only when the store's version of it is
@@ -330,7 +345,8 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     if (refund && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
-    if (sale) {
+    // Virtual currency is granted for sales made now, never for history a replay fills in (the customer had it then).
+    if (sale && !ctx.quiet) {
       await grantForPurchase(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, store: p.store, sandbox: p.isSandbox, productIdentifier: p.productIdentifier, productPlanIdentifier: values.productPlanIdentifier, trial: kind === "trial", transactionId: p.storeTransactionId, now: ctx.now });
     }
   }
@@ -444,7 +460,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
     if (kind === "refund" && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
-    if (kind === "one_time") {
+    if (kind === "one_time" && !ctx.quiet) {
       await grantForPurchase(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, store: p.store, sandbox: p.isSandbox, productIdentifier: p.productIdentifier, trial: false, transactionId: p.storeTransactionId, now: ctx.now });
     }
   }
@@ -725,7 +741,7 @@ export async function applyFromStore(db: DB, opts: { projectId: string; appId: s
     const { customer: target } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint, now);
     if (target.id !== owner.id) {
       await mergeCustomers(db, owner.id, target.id);
-      await recordSubscriberAlias(db, { projectId, appId, customerId: target.id, appUserId: opts.appUserIdHint, sandbox: p.isSandbox, now });
+      await recordSubscriberAlias(db, { projectId, appId, customerId: target.id, appUserId: opts.appUserIdHint, sandbox: p.isSandbox, now, deliver: !opts.quiet });
       owner = target;
     }
   }

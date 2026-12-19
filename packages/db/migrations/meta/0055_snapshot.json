@@ -1,5 +1,5 @@
 {
-  "id": "1e2d1ad5-d5a0-4579-96b7-5f98b3519d78",
+  "id": "e6ce444d-7c14-4cea-a5e7-502210d28cad",
   "prevId": "11f6bd91-5785-4279-be19-da7b2452ed6d",
   "version": "7",
   "dialect": "postgresql",
@@ -1629,6 +1629,18 @@
         "cursor": {
           "name": "cursor",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "query_start": {
+          "name": "query_start",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pagination_token": {
+          "name": "pagination_token",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
