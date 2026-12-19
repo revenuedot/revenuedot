@@ -319,22 +319,69 @@ describe("importing history: what review found", () => {
     expect((await runs(h))[0]).toMatchObject({ status: "done", created: 4 });
   });
 
-  it("leaves a notification Apple is still retrying to Apple's retry, which is announced live", async () => {
+  it("applies a notification Apple is still retrying as news: created and announced, even with tracking off", async () => {
     const r1 = transaction({ transactionId: "8200000001", purchaseDate: NOW - 3 * HOUR, originalPurchaseDate: NOW - 3 * HOUR, expiresDate: NOW + 30 * DAY, signedDate: NOW - 3 * HOUR });
     const failing = { jws: await note("SUBSCRIBED", "INITIAL_BUY", r1, NOW - 3 * HOUR), sendAttempts: [{ attemptDate: NOW - 3 * HOUR, sendAttemptResult: "NO_RESPONSE" }, { attemptDate: NOW - 2 * HOUR, sendAttemptResult: "NO_RESPONSE" }] };
     const mock = mockApple({ history: [...(await history()), failing] });
-    h = await appleHarness({ credentials: creds({ track_new_purchases: true }), fetch: mock.fetch });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
     await withHook(h);
     h.setNow(NOW);
     const deps = depsOf(h, mock.fetch);
     await queueAppleHistoryImport(deps, await app(h), "api");
     await replayAll(h, deps);
-    expect((await runs(h))[0]).toMatchObject({ status: "done", created: 3, skipped: 2 });
-    expect((await subs(h)).some((x) => x.storeKey === "8200000001")).toBe(false);
-    // Apple's retry lands: the purchase is created and announced.
-    expect((await h.notify(JSON.stringify({ signedPayload: failing.jws }))).status).toBe(200);
+    expect((await runs(h))[0]).toMatchObject({ status: "done", created: 4, skipped: 1 });
     expect((await subs(h)).some((x) => x.storeKey === "8200000001")).toBe(true);
-    expect((await h.db.select().from(schema.webhookDeliveries)).length).toBeGreaterThan(0);
+    const delivered = (await h.db.select().from(schema.webhookDeliveries)).length;
+    expect(delivered).toBeGreaterThan(0);
+    const sale = (await txns(h)).find((x) => x.storeTransactionId === "8200000001")!;
+    expect(sale.source).toBeNull();
+    // Apple's retry lands later: nothing new, nothing announced twice.
+    h.setNow(NOW + HOUR);
+    expect((await h.notify(JSON.stringify({ signedPayload: failing.jws }))).status).toBe(200);
+    expect((await subs(h)).filter((x) => x.storeKey === "8200000001")).toHaveLength(1);
+    expect((await h.db.select().from(schema.webhookDeliveries)).length).toBe(delivered);
+  });
+
+  it("while an import is open, a live notification creates a purchase RevenueDot does not know yet, even with tracking off", async () => {
+    const mock = mockApple({ history: await history(), rateLimitOnce: 2 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    // Chain A renews now, before the run has reached it.
+    const a4 = transaction({ transactionId: "3000000004", originalTransactionId: "3000000001", purchaseDate: T0 + 90 * DAY, expiresDate: T0 + 120 * DAY, signedDate: NOW + 60_000 });
+    h.setNow(NOW + 60_000);
+    expect((await h.notify(await notificationBody(pki, "DID_RENEW", undefined, a4, renewalInfo({ originalTransactionId: "3000000001" }), { signedDate: h.now().getTime() }))).status).toBe(200);
+    expect((await subs(h)).find((x) => x.storeKey === "3000000001")).toMatchObject({ storeTransactionId: "3000000004" });
+    h.setNow(NOW + 5 * 60_000);
+    await replayAll(h, deps);
+    expect((await runs(h))[0]!.status).toBe("done");
+    // The replay never rolls it back to an ended period, and nobody is told it expired.
+    expect((await subs(h)).find((x) => x.storeKey === "3000000001")).toMatchObject({ storeTransactionId: "3000000004", expiredEventAt: null });
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    expect((await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "3000000001")).toEqual([]);
+  });
+
+  it("records a replayed refund decline Refund Control never saw, and never overwrites an outcome", async () => {
+    const r = transaction({ transactionId: "8600000001", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
+    const s2 = transaction({ transactionId: "8600000011", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
+    const mock = mockApple({ history: [
+      await note("SUBSCRIBED", "INITIAL_BUY", r, T0),
+      await note("SUBSCRIBED", "INITIAL_BUY", s2, T0),
+      await note("REFUND_DECLINED", undefined, r, T0 + 2 * DAY),
+      await note("REFUND_DECLINED", undefined, s2, T0 + 2 * DAY),
+    ] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    // Refund Control already knows s2 was refunded later.
+    await h.db.insert(schema.refundRequests).values({ id: "rfq_known", projectId: "proj1", appId: APP_ID, store: "app_store", isSandbox: false, transactionId: "8600000011", originalTransactionId: "8600000011", productId: "pro_monthly", requestedAt: new Date(T0 + 3 * DAY), consumptionStatus: "not_requested", outcome: "approved", outcomeAt: new Date(T0 + 4 * DAY), createdAt: new Date(T0 + 3 * DAY) });
+    h.setNow(T0 + 10 * DAY);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    const rr = await h.db.select().from(schema.refundRequests);
+    expect(rr.map((x) => [x.transactionId, x.outcome]).sort()).toEqual([["8600000001", "declined"], ["8600000011", "approved"]]);
   });
 
   it("records an EXPIRATION for each lapse of a subscriber who came back", async () => {

@@ -162,9 +162,9 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
         const decoded = items.map((it) => ({ jws: it.signedPayload, signed: signedDateOf(it.signedPayload), retrying: stillRetrying(it.sendAttempts, realNow) })).sort((a, b) => a.signed - b.signed);
         for (const it of decoded) {
           try {
-            // Apple is still retrying it: its retry arrives live and is announced then, so the replay leaves it alone.
-            if (it.retrying) { counts.skipped++; continue; }
-            count(await replayAppleNotification(deps, app, it.jws));
+            // One Apple has not delivered yet (still retrying) is news: applied as if it had just arrived, announced as usual.
+            // Apple's own retry then finds it applied and announces nothing twice.
+            count(await replayAppleNotification(deps, app, it.jws, it.retrying ? { live: true } : {}));
           } catch (e) {
             if (!(e instanceof NotificationError)) throw e;
             counts.failed++;

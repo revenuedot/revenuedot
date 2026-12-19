@@ -31,9 +31,11 @@ Cloud:
      emails, like imported history;
    - a notification about a period older than the stored one adds that period's sale to the ledger once
      (`recordPastSale`) and changes nothing else;
-   - `CONSUMPTION_REQUEST` and `REFUND_DECLINED` are skipped (refund answers are not sent twice), and so is a
-     notification Apple is still retrying (no successful try yet and a retry due: 1, 12, 24, 48 and 72 hours after the
-     previous try), which then arrives live and is announced as usual;
+   - `CONSUMPTION_REQUEST` is skipped (a refund answer is never sent twice); a `REFUND_DECLINED` is recorded only when
+     Refund Control has no outcome for that transaction yet;
+   - a notification Apple is still retrying (no successful try and a retry due: 1, 12, 24, 48 and 72 hours after the
+     previous try) is news, not history: it is applied as if it had just arrived, with deliveries, and Apple's retry then
+     finds it applied;
    - no virtual currency is granted for history;
    - a subscriber who lapsed and came back gets an EXPIRATION for each lapse;
    - customers it creates are first seen at the original purchase and last seen at Apple's date, so they never count as
@@ -48,6 +50,9 @@ Cloud:
    first announces the app's expirations already due; while a run is open the expiry sweep skips the app; when it ends
    (done or failed), the periods it replayed that ended before it was queued get their EXPIRATION, dated at their end
    and delivered nowhere. Periods ending later are announced as usual.
+
+   While a run is open, a live notification for a purchase RevenueDot does not know creates it even with "Track new
+   purchases" off, so a renewal arriving mid-run is never dropped and later rolled back by the replay.
 
    Triggers: the first In-App Purchase key saved on an App Store app (`trigger: key_saved`); the dashboard's "Import last
    180 days" on the app page; `POST /v2/projects/{id}/apps/{app_id}/actions/import_apple_history`; and
