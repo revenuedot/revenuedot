@@ -291,7 +291,12 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       : d.type === "INITIAL_PURCHASE" && laterApplePeriod(p) ? "renewal" : "purchase";
     // The sale is recorded and settled before it is announced, so the event carries the amount the sale ended with.
     let inserted: { id: string }[] = [];
-    if (sale || refund || d.type === "REFUND_REVERSED") {
+    // A period first seen here but billed earlier may already have its sale under another kind (imported as the purchase
+    // of a chain the source split after a lapse): it is not recorded twice.
+    const soldAlready = kind === "renewal" && d.type === "INITIAL_PURCHASE" && (await db.select({ id: transactions.id }).from(transactions).where(and(
+      eq(transactions.projectId, ctx.projectId), eq(transactions.store, p.store), eq(transactions.storeTransactionId, p.storeTransactionId),
+      inArray(transactions.kind, ["purchase", "renewal", "trial"]))).limit(1)).length > 0;
+    if ((sale && !soldAlready) || refund || d.type === "REFUND_REVERSED") {
       inserted = await db.insert(transactions).values({
         id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
         storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox,
@@ -346,7 +351,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
     // Virtual currency is granted for sales made now, never for history a replay fills in (the customer had it then).
-    if (sale && !ctx.quiet) {
+    if (sale && !ctx.quiet && !soldAlready) {
       await grantForPurchase(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, store: p.store, sandbox: p.isSandbox, productIdentifier: p.productIdentifier, productPlanIdentifier: values.productPlanIdentifier, trial: kind === "trial", transactionId: p.storeTransactionId, now: ctx.now });
     }
   }

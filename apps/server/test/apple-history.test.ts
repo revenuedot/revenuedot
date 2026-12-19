@@ -438,6 +438,42 @@ describe("importing history: round 2", () => {
     expect((await h.db.select().from(schema.webhookDeliveries)).length).toBeGreaterThan(before);
   });
 
+  it("keeps a chain the RevenueCat import split after a lapse with its customer when the replay reaches it from before the lapse", async () => {
+    // Apple's chain 5000000001 (bought 120 days ago), lapsed, resubscribed as 5000000007, renewed as 5000000009. The import
+    // has only the second half, keyed by 5000000007 (not Apple's original), for user1; Apple's lookups 404 here.
+    const t = (id: string, start: number, over: Record<string, unknown> = {}) => transaction({ transactionId: id, originalTransactionId: "5000000001", originalPurchaseDate: T0 - 120 * DAY, purchaseDate: start, expiresDate: start + 30 * DAY, signedDate: start, ...over });
+    const off = renewalInfo({ originalTransactionId: "5000000001", autoRenewStatus: 0 });
+    const mock = mockApple({ history: [
+      await note("SUBSCRIBED", "INITIAL_BUY", t("5000000001", T0 - 120 * DAY), T0 - 120 * DAY),
+      await note("EXPIRED", "VOLUNTARY", t("5000000001", T0 - 120 * DAY), T0 - 90 * DAY, off),
+      await note("SUBSCRIBED", "RESUBSCRIBE", t("5000000007", T0 - 30 * DAY), T0 - 30 * DAY),
+      await note("DID_RENEW", undefined, t("5000000009", T0), T0),
+    ] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    const { key } = await createSecretKey(h.db, "proj1", "import");
+    const res = await h.request("/v2/projects/proj1/import/customers", { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ customers: [{
+      id: "user1", first_seen_at: T0 - 30 * DAY, last_seen_at: T0 - DAY,
+      subscriptions: [{ source_id: "sub_rc_b", app_id: APP_ID, store: "app_store", product_identifier: "pro_monthly", environment: "production",
+        starts_at: T0 - 30 * DAY, current_period_starts_at: T0, current_period_ends_at: T0 + 30 * DAY, status: "active", auto_renewal_status: "will_renew",
+        store_subscription_identifier: "5000000009", original_transaction_id: null, price: { amount: 9.99, currency: "USD" },
+        transactions: [{ id: "5000000007", purchased_at: T0 - 30 * DAY, revenue_usd: 9.99 }, { id: "5000000009", purchased_at: T0, revenue_usd: 9.99 }] }],
+    }] }) });
+    expect(res.status).toBe(200);
+    expect((await subs(h)).map((x) => [x.storeKey, x.originalTransactionId])).toEqual([["5000000007", null]]);
+    h.setNow(T0 + DAY);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    const after = await subs(h);
+    expect(after.map((x) => [x.storeKey, x.storeTransactionId])).toEqual([["5000000001", "5000000009"]]);
+    const owner = (await h.db.select().from(schema.customers).where(eq(schema.customers.id, after[0]!.customerId)))[0]!;
+    expect(owner.originalAppUserId).toBe("user1");
+    expect((await h.customerInfo("user1")).subscriber.entitlements.pro?.expires_date).toBeTruthy();
+    // Each sale once: the replay's first purchase and the imported second half.
+    const sold = (await txns(h)).filter((x) => x.kind !== "refund").map((x) => x.storeTransactionId).sort();
+    expect(sold).toEqual(["5000000001", "5000000007", "5000000009"]);
+  });
+
   it("writes replayed events at the real time, dated at Apple's", async () => {
     const mock = mockApple({ history: (await history()).slice(0, 3) });
     h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
