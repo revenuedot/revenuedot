@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, lte, or, type SQLWrapper } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, lte, or, sql, type SQLWrapper } from "drizzle-orm";
 import { expirationReasonOf } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { recordEvent } from "./events.js";
@@ -252,8 +252,9 @@ export async function recordDueExpirations(db: DB, now: Date, only?: { projectId
   const expired = await db.select().from(subscriptions).where(and(
     isNull(subscriptions.expiredEventAt), isNotNull(subscriptions.expiresDate), lte(subscriptions.expiresDate, now),
     or(isNull(subscriptions.gracePeriodExpiresDate), lte(subscriptions.gracePeriodExpiresDate, now)),
-    // A moving project's expirations are recorded by the server that serves it when the move ends.
-    ...(only ? [] : [notMoving(subscriptions.projectId)]),
+    // A moving project's expirations are recorded by the server that serves it when the move ends; an App Store app
+    // replaying its notification history settles the periods it replayed itself (services/apple-history.ts).
+    ...(only ? [] : [notMoving(subscriptions.projectId), notReplaying]),
     ...(only ? [eq(subscriptions.projectId, only.projectId), eq(subscriptions.store, only.store), eq(subscriptions.storeKey, only.storeKey)] : []),
   )).limit(500);
   let recorded = 0;
@@ -270,7 +271,11 @@ export async function recordDueExpirations(db: DB, now: Date, only?: { projectId
   return recorded;
 }
 
-async function recordExpiration(db: DB, s: typeof subscriptions.$inferSelect, now: Date) {
+/** No open import of notification history for the subscription's app (apple_history_imports). */
+const notReplaying = sql`(${subscriptions.appId} IS NULL OR ${subscriptions.appId} NOT IN (SELECT "app_id" FROM "apple_history_imports" WHERE "status" IN ('queued', 'running')))`;
+
+/** Records EXPIRATION for an ended subscription. `deliver: false` (a replay of store history) keeps it out of webhooks and integrations. */
+export async function recordExpiration(db: DB, s: typeof subscriptions.$inferSelect, now: Date, opts: { deliver?: boolean } = {}) {
   const [customer] = await db.select().from(customers).where(eq(customers.id, s.customerId));
   if (!customer) return;
   const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, customer.id));
@@ -286,7 +291,7 @@ async function recordExpiration(db: DB, s: typeof subscriptions.$inferSelect, no
         originalTransactionId: d.originalTransactionId ?? s.storeKey, isSandbox: d.isSandbox, isFamilyShare: d.ownershipType === "FAMILY_SHARED",
         countryCode: s.countryCode, price: d.price, priceUsd: s.priceUsd, presentedOfferingId: s.presentedOfferingId,
       },
-      now,
+      now, deliver: opts.deliver,
     });
   }
 }

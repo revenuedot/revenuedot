@@ -416,7 +416,14 @@ export const subscriptions = pgTable("subscriptions", {
   priceIncreaseFlips: integer("price_increase_flips").notNull().default(0),
   ownerFlips: integer("owner_flips").notNull().default(0),
   updatedAt: ts("updated_at").notNull().defaultNow(),
-}, (t) => [uniqueIndex("subscriptions_store_key").on(t.projectId, t.store, t.storeKey), index("subscriptions_customer").on(t.customerId), index("subscriptions_project_updated").on(t.projectId, t.updatedAt, t.id)]);
+  /**
+   * When the App Store reconcile (services/apple-history.ts) last read this chain from Apple because its period ended with
+   * no word from Apple. A chain is read again only after a later period ends the same way.
+   */
+  storeCheckedAt: ts("store_checked_at"),
+}, (t) => [uniqueIndex("subscriptions_store_key").on(t.projectId, t.store, t.storeKey), index("subscriptions_customer").on(t.customerId), index("subscriptions_project_updated").on(t.projectId, t.updatedAt, t.id),
+  // The App Store reconcile's candidates: production App Store chains by the end of their period.
+  index("subscriptions_apple_expiry").on(t.expiresDate).where(sql`${t.store} IN ('app_store', 'mac_app_store') AND ${t.isSandbox} = false`)]);
 
 export const nonSubscriptions = pgTable("non_subscriptions", {
   id: text("id").primaryKey(),
@@ -659,6 +666,38 @@ export const storeNotifications = pgTable("store_notifications", {
   forwardStatus: integer("forward_status"),
   receivedAt: created(),
 }, (t) => [index("notifications_app_time").on(t.appId, t.receivedAt), index("notifications_rejected_time").on(t.receivedAt).where(sql`${t.rejected}`)]);
+
+/**
+ * Imports of an App Store app's notification history (services/apple-history.ts): Apple's last 180 days of Server
+ * Notifications V2, replayed through the notification handler so every subscriber who bought, renewed or changed in that
+ * time exists with Apple's state. One row per run; the cron works on it a page at a time and records where it stopped.
+ */
+export const appleHistoryImports = pgTable("apple_history_imports", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  appId: text("app_id").notNull().references(() => apps.id, { onDelete: "cascade" }),
+  /** queued, running (a tick holds it until `next_attempt_at`), done or failed. */
+  status: text("status").notNull().default("queued"),
+  /** What started it: key_saved (the In-App Purchase key was first saved), dashboard or api. */
+  trigger: text("trigger").notNull(),
+  /** The window asked of Apple. `cursor`: the signed date of the last notification applied; the next tick asks from just before it. */
+  startDate: ts("start_date").notNull(),
+  endDate: ts("end_date").notNull(),
+  cursor: ts("cursor"),
+  pages: integer("pages").notNull().default(0),
+  /** Notifications read, and of those: changed or confirmed a known purchase, created one, skipped, failed. */
+  notifications: integer("notifications").notNull().default(0),
+  known: integer("known").notNull().default(0),
+  created: integer("created").notNull().default(0),
+  skipped: integer("skipped").notNull().default(0),
+  failed: integer("failed").notNull().default(0),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  nextAttemptAt: ts("next_attempt_at").notNull(),
+  createdAt: created(),
+  startedAt: ts("started_at"),
+  finishedAt: ts("finished_at"),
+}, (t) => [index("apple_history_imports_due").on(t.status, t.nextAttemptAt), index("apple_history_imports_app").on(t.appId, t.createdAt)]);
 
 /**
  * OAuth 2.1 clients for MCP clients (Claude, ChatGPT, Cursor ...), registered with dynamic client registration (RFC 7591).

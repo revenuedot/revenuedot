@@ -6,8 +6,9 @@ import type { Deps } from "../../context.js";
 import { V2Error, body, listOf, notFound, paginate, paramError, scope, type V2Router } from "./common.js";
 import { appShape } from "./shapes.js";
 import { depsSecretKey } from "../../services/secrets.js";
-import { sealStoreSecrets, storeSecretFields, stripeConnected, takeStoreSecrets } from "../../services/store-secrets.js";
+import { appleKeySet, sealStoreSecrets, storeSecretFields, stripeConnected, takeStoreSecrets } from "../../services/store-secrets.js";
 import { PADDLE_KEY_RE } from "../../stores/paddle/api.js";
+import { hasHistoryImport, queueAppleHistoryImport } from "../../services/apple-history.js";
 
 /** RevenueCat's app types, plus `galaxy` (Samsung Galaxy Store; RevenueCat's v2 API has no Galaxy app object, a RevenueDot extension). */
 const APP_TYPES = ["amazon", "app_store", "mac_app_store", "play_store", "stripe", "rc_billing", "roku", "paddle", "test_store", "galaxy"] as const;
@@ -162,6 +163,13 @@ export function appRoutes(r: V2Router, deps: Deps) {
     return a;
   };
 
+  // The first In-App Purchase key saved on an App Store app imports Apple's last 180 days of notifications
+  // (services/apple-history.ts): subscribers from before RevenueDot appear without waiting for their next renewal.
+  const importHistoryOnFirstKey = async (row: typeof schema.apps.$inferSelect) => {
+    if ((row.type !== "app_store" && row.type !== "mac_app_store") || !appleKeySet(row) || (await hasHistoryImport(db, row.id))) return;
+    try { await queueAppleHistoryImport(deps, row, "key_saved"); } catch (e) { console.error(`queueing the history import of app ${row.id} failed`, e); }
+  };
+
   r.get(P, scope("project_configuration:apps:read"), async (c) => {
     const rows = await db.select().from(schema.apps).where(eq(schema.apps.projectId, c.get("projectId")));
     return c.json(paginate(c, rows, (a) => a.id, (a) => a.createdAt.getTime(), appShape));
@@ -185,6 +193,7 @@ export function appRoutes(r: V2Router, deps: Deps) {
       publicKey: `${KEY_PREFIX[b.type]}${randomKey()}`, credentials: sealed.credentials, secrets: sealed.secrets, secretHints: sealed.secretHints,
       notificationForwardUrl: fwd ?? null, createdAt: deps.now(),
     }).returning();
+    await importHistoryOnFirstKey(row!);
     return c.json(appShape(row!), 201);
   });
 
@@ -216,6 +225,7 @@ export function appRoutes(r: V2Router, deps: Deps) {
     const recheck = bundleId || Object.keys(rest).some((k) => !k.startsWith("small_business_")) || Object.keys(secretUpdate).length ? { credentialsCheckedAt: null } : {};
     const [row] = await db.update(schema.apps).set({ ...(b.name ? { name: b.name } : {}), ...(bundleId ? { bundleId } : {}), ...(fwd !== undefined ? { notificationForwardUrl: fwd } : {}), credentials, ...(sealed ?? {}), ...recheck })
       .where(and(eq(schema.apps.projectId, a.projectId), eq(schema.apps.id, a.id))).returning();
+    if (!appleKeySet(a)) await importHistoryOnFirstKey(row!);
     return c.json(appShape(row!));
   });
 

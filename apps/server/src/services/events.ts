@@ -85,6 +85,7 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
       return null;
     }
   } else await db.insert(events).values(row);
+  if (opts.deliver === false) return payload;
   // A sale announced at a placeholder price of 0 waits for the paid amount before its webhooks go out (see SETTLE_MS).
   const held = !opts.priceFinal && placeholderSale(type, event);
   await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event, held ? new Date(now.getTime() + SETTLE_MS) : now);
@@ -160,6 +161,11 @@ type EventOptions = {
   dedupKey?: string | null;
   /** The sale's price is final (a paid Stripe invoice, even one that totals 0): its webhooks never wait for a paid amount. */
   priceFinal?: boolean;
+  /**
+   * false: the event goes into the customer's history only, with no webhook or integration delivery. A replay of Apple's
+   * notification history (services/apple-history.ts) records months-old changes this way, so nothing is announced twice or late.
+   */
+  deliver?: boolean;
 };
 
 /** The webhook body of a lifecycle event (not stored). */

@@ -13,6 +13,7 @@ import { verifyImport, type VerifyReport } from "./verify.js";
 import { generatePassword, resetPassword, type Query } from "./admin.js";
 import { PromptCancelled, terminalPrompt, type Prompt } from "./prompt.js";
 import { exportCommand, moveCommand } from "./move/command.js";
+import { appleHistoryCommand } from "./apple-history.js";
 
 const HELP = `revenuedot: move a project from RevenueCat to RevenueDot, between RevenueDot servers, or export it.
 
@@ -24,6 +25,7 @@ Usage
   npx revenuedot import --from-revenuecat --rc-project proj... --to https://your-server
   npx revenuedot import verify --rc-project proj... --to https://your-server
   npx revenuedot import plan --to https://your-server [--rc-project proj...]
+  npx revenuedot import apple --to https://your-server [--app app...] [--wait]
   npx revenuedot admin reset-password <email> [--password <new password>]   (self-host; needs DATABASE_URL)
 
   The CLI asks for the secret keys it needs and hides what you type or paste.
@@ -43,6 +45,8 @@ Options
   --google-tokens <csv>   Google purchase tokens (columns purchase_token and order_id, or app_user_id and product_id)
   --no-public-keys        Keep RevenueDot's own SDK keys instead of RevenueCat's
   --emit-events           Record lifecycle events and send webhooks for imported purchases (default: none)
+  --app <id>              import apple: only this App Store app (default: every App Store app of the key's project)
+  --wait                  import apple: print progress until the import is done
   --json                  Print the report as JSON
   --password <password>   admin reset-password: the new password (default: a generated one, printed once)
   --database-url <url>    admin: the server's Postgres (or DATABASE_URL), e.g. postgres://revenuedot:...@localhost:5432/revenuedot
@@ -65,6 +69,11 @@ Keys
   REVENUECAT_API_KEY      RevenueCat secret API key, v2, read-only is enough (sk_...)
   REVENUEDOT_API_KEY      RevenueDot secret API key for the target project
   --rc-key and --to-key also work, but a key on the command line stays in your shell history.
+
+Import from Apple (no RevenueCat needed)
+  import apple replays the last 180 days of App Store Server Notifications Apple keeps for each App Store app, so every
+  subscriber who bought, renewed or changed in that time exists with Apple's state. It needs the app's In-App Purchase
+  key on the server and REVENUEDOT_API_KEY. Running it again changes nothing.
 
 Docs: https://revenuedot.app/docs/migrate`;
 
@@ -108,6 +117,7 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
         json: { type: "boolean" }, help: { type: "boolean", short: "h" }, password: { type: "string" }, "database-url": { type: "string" },
         from: { type: "string" }, "from-key": { type: "string" }, "from-archive": { type: "string" }, "to-token": { type: "string" },
         finish: { type: "boolean" }, replace: { type: "boolean" }, out: { type: "string" }, "include-secrets": { type: "boolean" },
+        app: { type: "string" }, wait: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -127,6 +137,7 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
       throw e;
     }
   }
+  if (cmd === "import" && sub === "apple") return appleImport(v, io);
   if (cmd !== "import" || (sub && sub !== "verify" && sub !== "plan")) { io.err(`Unknown command: ${positionals.join(" ")}\n\n${HELP}`); return 2; }
 
   let rcKey = v["rc-key"] ?? io.env.REVENUECAT_API_KEY;
@@ -305,3 +316,24 @@ function idOf(x: unknown): string {
 }
 
 const unique = (ids: string[]) => [...new Set(ids)];
+
+/** `import apple`: needs only the RevenueDot server and a secret key of the project (asked for on a terminal). */
+async function appleImport(v: { to?: string; "to-key"?: string; "to-project"?: string; app?: string; wait?: boolean; json?: boolean }, io: CliIO): Promise<number> {
+  const to = v.to ?? io.env.REVENUEDOT_URL;
+  let toKey = v["to-key"] ?? io.env.REVENUEDOT_API_KEY;
+  if (!to) { io.err(`Missing --to.\n\n${HELP}`); return 2; }
+  try {
+    if (!toKey && io.prompt) toKey = await askKey(io.prompt, "RevenueDot secret API key for the project: ", io);
+  } catch (e) {
+    if (e instanceof PromptCancelled) return 130;
+    throw e;
+  }
+  if (!toKey) { io.err(`Missing --to-key (or REVENUEDOT_API_KEY).\n\n${HELP}`); return 2; }
+  const rd = new RevenueDotClient({ url: to, apiKey: toKey, projectId: v["to-project"] ?? null, http: io.targetHttp ?? io.http });
+  try {
+    return await appleHistoryCommand(rd, { app: v.app, wait: v.wait, json: v.json, sleep: io.sleep }, io);
+  } catch (e) {
+    io.err(e instanceof HttpError ? e.message : e instanceof Error ? e.message : String(e));
+    return 1;
+  }
+}

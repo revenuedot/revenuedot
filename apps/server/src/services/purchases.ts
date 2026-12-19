@@ -15,6 +15,12 @@ import { accessOf } from "../repo/access.js";
 
 const { subscriptions, nonSubscriptions, transactions, projects, customers } = schema;
 
+/**
+ * `transactions.source` of sales a replay of store history recorded (services/apple-history.ts). Like imported history
+ * ("import"), they count in charts but not toward Cloud billing or first-sale emails, which only count `source IS NULL`.
+ */
+export const HISTORY_SOURCE = "store_history";
+
 export interface ApplyContext {
   projectId: string;
   appId: string | null;
@@ -27,6 +33,13 @@ export interface ApplyContext {
   customerCreated?: boolean;
   /** HTTP client for exchange rates (Deps.fetch); null uses cached and bundled rates only. */
   fetch?: FxFetch | null;
+  /**
+   * A replay of history (services/apple-history.ts): events go into the customers' history without webhook or integration
+   * deliveries, and no payment recovery case opens (those emails would be months late).
+   */
+  quiet?: boolean;
+  /** With `quiet`: when the store reported this state (Apple's signedDate). Events are dated then; rows are still written now. */
+  at?: Date;
 }
 
 /**
@@ -91,7 +104,14 @@ async function resolveOwnership(db: DB, current: CustomerRow, existingOwnerId: s
   return { owner: current, transferFrom: prevOwner };
 }
 
+/** An App Store period after the chain's first one: its transaction is not the original and it starts after the original purchase. */
+const laterApplePeriod = (p: Extract<VerifiedPurchase, { kind: "subscription" }>) =>
+  (p.store === "app_store" || p.store === "mac_app_store") && !!p.originalTransactionId && p.storeTransactionId !== p.originalTransactionId
+  && p.purchaseDate.getTime() > p.originalPurchaseDate.getTime();
+
 async function applySubscription(db: DB, customer: CustomerRow, p: Extract<VerifiedPurchase, { kind: "subscription" }>, ctx: ApplyContext, known?: typeof subscriptions.$inferSelect) {
+  // The time this state is from: now, or Apple's signed date when replaying history (the events derived and their dates).
+  const at = ctx.at ?? ctx.now;
   // A chain imported before its real store key was known takes that key now (instead of a second row and a false INITIAL_PURCHASE).
   if (!known) await adoptImportedChain(db, ctx.projectId, p, customer.id);
   const [existing] = known ? [known] : await db.select().from(subscriptions)
@@ -121,6 +141,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     cancelSurveyReason: p.cancelSurveyReason === undefined ? existing?.cancelSurveyReason ?? null : p.cancelSurveyReason,
     // Access that runs past now reopens the chain for a future EXPIRATION; an EXPIRATION derived below sets it again.
     presentedOfferingId: existing?.presentedOfferingId ?? ctx.presentedOfferingId ?? null,
+    // Judged at the real time even in a replay: a replayed old period never clears the mark of a chain that has ended.
     expiredEventAt: (p.expiresDate === null || p.expiresDate > ctx.now || (p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > ctx.now)) ? null : existing?.expiredEventAt ?? null,
     // Each store read states the current period's offer; a source that knows nothing of offers (Test Store, imports) keeps the stored one.
     offerType: p.offerType === undefined ? existing?.offerType ?? null : p.offerType,
@@ -237,7 +258,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
   const scope = `${webhookStore(p.store)}:${p.storeKey}`;
   if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject, `TRANSFER:${scope}:${flips.ownerFlips}`);
   // An older period changes nothing stored, so it announces nothing.
-  const derived = older ? [] : diffSubscription(prev, next, ctx.now);
+  const derived = older ? [] : diffSubscription(prev, next, at);
   for (const d of derived) {
     // EXPIRATION is announced by whoever marks the chain ended first: this request, another one, or the expiry sweep.
     if (d.type === "EXPIRATION") {
@@ -249,7 +270,10 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     const refund = d.type === "CANCELLATION" && d.isRefund;
     const sale = d.type === "INITIAL_PURCHASE" || d.type === "RENEWAL";
     let eventSubject = subject;
-    const kind = refund ? "refund" : d.type === "REFUND_REVERSED" ? "refund_reversal" : d.type === "RENEWAL" ? "renewal" : p.periodType === "trial" ? "trial" : "purchase";
+    // A chain first seen at a later period (an App Store notification or replay for a subscriber we never saw buy) is billed
+    // as a renewal in the ledger, so a backfill never counts years-old subscribers as new purchases.
+    const kind = refund ? "refund" : d.type === "REFUND_REVERSED" ? "refund_reversal" : d.type === "RENEWAL" ? "renewal" : p.periodType === "trial" ? "trial"
+      : d.type === "INITIAL_PURCHASE" && laterApplePeriod(p) ? "renewal" : "purchase";
     // The sale is recorded and settled before it is announced, so the event carries the amount the sale ended with.
     let inserted: { id: string }[] = [];
     if (sale || refund || d.type === "REFUND_REVERSED") {
@@ -258,9 +282,9 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
         storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox,
         // Each refund and reversal of the sale is its own row (refund → reversal → refund records two refunds).
         occurrence: refund || d.type === "REFUND_REVERSED" ? occurrenceOf(flips.refundFlips) : 0,
-        purchasedAt: refund ? p.refundedAt ?? ctx.now : d.type === "REFUND_REVERSED" ? ctx.now : p.purchaseDate, expiresAt: p.expiresDate,
+        purchasedAt: refund ? p.refundedAt ?? at : d.type === "REFUND_REVERSED" ? at : p.purchaseDate, expiresAt: p.expiresDate,
         revenueUsd: kind === "trial" ? 0 : (refund ? -1 : 1) * (priceUsd ?? 0),
-        priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now,
+        priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
         offerType: values.offerType, offerId: values.offerId, ...(kind === "trial" ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
       }).onConflictDoNothing().returning({ id: transactions.id });
       if ((kind === "purchase" || kind === "renewal") && placeholder && inserted[0]) {
@@ -291,7 +315,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     }
     let recorded: Awaited<ReturnType<typeof recordEvent>>;
     try {
-      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true });
+      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: at, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true, deliver: !ctx.quiet });
     } catch (e) {
       // An EXPIRATION that could not be recorded is left to the next request or the expiry sweep.
       if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: null }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), eq(subscriptions.expiredEventAt, ctx.now)));
@@ -301,7 +325,7 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
       // Announced at 0: the paid request may have settled the sale since this one read it, and announce nothing itself
       // (it found this period stored). Read the sale again, by a write, and give the event the paid amount.
       const settled = await settledSale(db, ctx.projectId, p.store, p.storeTransactionId, kind);
-      if (settled) await repriceZeroSaleEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: { ...subject, ...settled }, now: ctx.now });
+      if (settled) await repriceZeroSaleEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: { ...subject, ...settled }, now: ctx.now, deliver: !ctx.quiet });
     }
     if (refund && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
@@ -315,8 +339,8 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
     if (c.kind !== "purchase" && c.kind !== "renewal") continue;
     await repriceZeroSaleEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: { type: c.kind === "renewal" ? "RENEWAL" : "INITIAL_PURCHASE" }, subject, now: ctx.now });
   }
-  // Payment recovery: a billing issue opens a case, a renewal recovers it (prd/payment-recovery/PRD.md).
-  if (derived.length || (existing && existing.customerId !== owner.id)) {
+  // Payment recovery: a billing issue opens a case, a renewal recovers it (prd/payment-recovery/PRD.md). Not for a replay of history.
+  if (!ctx.quiet && (derived.length || (existing && existing.customerId !== owner.id))) {
     await trackRecovery(db, {
       projectId: ctx.projectId, customerId: owner.id, subscriptionId: subId, appId: ctx.appId, store: p.store, storeKey: p.storeKey, productId: p.productIdentifier,
       isSandbox: p.isSandbox, derived, billingIssuesDetectedAt: p.billingIssuesDetectedAt ?? null, gracePeriodExpiresAt: p.gracePeriodExpiresDate ?? null,
@@ -332,11 +356,12 @@ async function applySubscription(db: DB, customer: CustomerRow, p: Extract<Verif
 async function recordTransfer(db: DB, ctx: ApplyContext, from: CustomerRow, to: CustomerRow, subject: EventSubject, dedupKey: string) {
   const fromAliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, from.id));
   const toAliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, to.id));
-  await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: to, appUserId: ctx.appUserId, derived: { type: "TRANSFER" }, subject, now: ctx.now, dedupKey,
+  await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: to, appUserId: ctx.appUserId, derived: { type: "TRANSFER" }, subject, now: ctx.at ?? ctx.now, dedupKey, deliver: !ctx.quiet,
     extra: { transferred_from: fromAliases.map((r) => r.a), transferred_to: toAliases.map((r) => r.a) } });
 }
 
 async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPurchase, { kind: "non_subscription" }>, ctx: ApplyContext, known?: typeof nonSubscriptions.$inferSelect) {
+  const at = ctx.at ?? ctx.now;
   const [existing] = known ? [known] : await db.select().from(nonSubscriptions)
     .where(and(eq(nonSubscriptions.projectId, ctx.projectId), eq(nonSubscriptions.store, p.store), eq(nonSubscriptions.storeTransactionId, p.storeTransactionId))).limit(1);
   let owner = customer;
@@ -402,9 +427,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
     const inserted = await db.insert(transactions).values({
       id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
       storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, occurrence: kind === "one_time" ? 0 : occurrenceOf(oneFlips.refundFlips),
-      isSandbox: p.isSandbox, purchasedAt: kind === "refund" ? p.refundedAt ?? ctx.now : kind === "refund_reversal" ? ctx.now : p.purchaseDate,
+      isSandbox: p.isSandbox, purchasedAt: kind === "refund" ? p.refundedAt ?? at : kind === "refund_reversal" ? at : p.purchaseDate,
       revenueUsd: (d.isRefund ? -1 : 1) * (priceUsd ?? 0),
-      priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now,
+      priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
       ...(await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
     }).onConflictDoNothing().returning({ id: transactions.id });
     let eventSubject: EventSubject = subject;
@@ -414,8 +439,8 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
         ?? await storedRow(db, ctx.projectId, p.store, p.storeTransactionId, kind, occ);
       if (settled) eventSubject = { ...subject, ...settled };
     }
-    await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now,
-      priceFinal: p.priceFinal === true, dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
+    await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: at,
+      priceFinal: p.priceFinal === true, deliver: !ctx.quiet, dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
     if (kind === "refund" && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
@@ -497,6 +522,27 @@ export async function recordPastRefund(db: DB, o: { projectId: string; store: st
     RETURNING id`);
   const rows = Array.isArray(res) ? res : (res as { rows?: unknown[] }).rows ?? [];
   return rows.length > 0;
+}
+
+/**
+ * A replay of store history (services/apple-history.ts) read a period older than the chain's stored one: its sale goes
+ * into the ledger once, so revenue charts get it (a sale row of that transaction already there, such as an imported one,
+ * wins). Nothing else changes: the stored period, events and deliveries stay as they are. Returns whether a row was added.
+ */
+export async function recordPastSale(db: DB, o: { projectId: string; customerId: string; appId: string | null; purchase: VerifiedSubscription; now: Date; fetch?: FxFetch | null }): Promise<boolean> {
+  const p = o.purchase;
+  const kind = p.periodType === "trial" ? "trial" : laterApplePeriod(p) ? "renewal" : "purchase";
+  const [known] = await db.select({ id: transactions.id }).from(transactions).where(and(eq(transactions.projectId, o.projectId), eq(transactions.store, p.store),
+    eq(transactions.storeTransactionId, p.storeTransactionId), inArray(transactions.kind, ["purchase", "renewal", "trial"]))).limit(1);
+  if (known) return false;
+  const priceUsd = kind === "trial" ? 0 : await usdValue(db, p.price, p.purchaseDate, o.fetch);
+  const inserted = await db.insert(transactions).values({
+    id: newId("txn_", 16), projectId: o.projectId, customerId: o.customerId, appId: o.appId, store: p.store, storeTransactionId: p.storeTransactionId,
+    productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox, occurrence: 0, purchasedAt: p.purchaseDate, expiresAt: p.expiresDate,
+    revenueUsd: priceUsd ?? 0, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null,
+    createdAt: o.now, source: HISTORY_SOURCE, offerType: p.offerType ?? null, offerId: p.offerId ?? null, ...(kind === "trial" ? {} : taxColumns(p.price)),
+  }).onConflictDoNothing().returning({ id: transactions.id });
+  return inserted.length > 0;
 }
 
 /**
@@ -637,7 +683,7 @@ async function applyReplacement(db: DB, ctx: ApplyContext, next: VerifiedSubscri
     projectId: ctx.projectId, appId: old.appId ?? ctx.appId, customer: oldOwner, appUserId: aliases.find((a) => !isAnonymous(a.a))?.a ?? oldOwner.originalAppUserId,
     // Google's immediate replacement: `product_id` is the old product and there is no `new_product_id` (RevenueCat sends it only for
     // the App Store, deferred Google Play changes and its own billing).
-    derived: { type: "PRODUCT_CHANGE" }, now: ctx.now, dedupKey: `PRODUCT_CHANGE:${webhookStore(d.store)}:${old.storeKey}:replaced:${old.storeTransactionId ?? ""}`,
+    derived: { type: "PRODUCT_CHANGE" }, now: ctx.at ?? ctx.now, deliver: !ctx.quiet, dedupKey: `PRODUCT_CHANGE:${webhookStore(d.store)}:${old.storeKey}:replaced:${old.storeTransactionId ?? ""}`,
     subject: {
       store: d.store, productId: d.productIdentifier, productPlanId: d.productPlanIdentifier, periodType: d.periodType,
       purchasedAt: d.purchaseDate, expiresAt: expiresDate, transactionId: d.storeTransactionId ?? null, originalTransactionId: oldOriginal,
@@ -655,7 +701,7 @@ export { findCustomer };
  * (RevenueCat's "track new purchases from server-to-server notifications").
  * Returns false when the purchase is unknown and was not created.
  */
-export async function applyFromStore(db: DB, opts: { projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null }): Promise<boolean> {
+export async function applyFromStore(db: DB, opts: { projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null; quiet?: boolean; at?: Date }): Promise<boolean> {
   const { projectId, appId, purchase: p, now } = opts;
   let ownerId: string | null = null;
   if (p.kind === "subscription") {
@@ -686,10 +732,11 @@ export async function applyFromStore(db: DB, opts: { projectId: string; appId: s
   if (!owner) {
     if (!opts.createIfUnknown) return false;
     const { getOrCreateCustomer } = await import("../repo/customers.js");
-    ({ customer: owner, created } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint ?? `$RCAnonymousID:${crypto.randomUUID().replace(/-/g, "")}`, now));
+    // A replay creates the customer as of Apple's date, so it never counts as seen in the app today (Active Customers).
+    ({ customer: owner, created } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint ?? `$RCAnonymousID:${crypto.randomUUID().replace(/-/g, "")}`, opts.quiet && opts.at ? opts.at : now));
   }
   const aliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, owner.id));
   const appUserId = aliases.find((a) => !isAnonymous(a.a))?.a ?? owner.originalAppUserId;
-  await applyPurchases(db, owner, [p], { projectId, appId, appUserId, now, fromDevice: false, customerCreated: created, presentedOfferingId: opts.presentedOfferingId ?? null, fetch: opts.fetch });
+  await applyPurchases(db, owner, [p], { projectId, appId, appUserId, now, fromDevice: false, customerCreated: created, presentedOfferingId: opts.presentedOfferingId ?? null, fetch: opts.fetch, quiet: opts.quiet, at: opts.at });
   return true;
 }

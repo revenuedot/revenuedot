@@ -33,6 +33,7 @@ import { partnerIntegrationRoutes } from "./partner-integrations.js";
 import { dataExportRoutes } from "./data-exports.js";
 import { storeOpRoutes } from "./store-ops.js";
 import { storeImportRoutes } from "./store-import.js";
+import { appleHistoryRoutes } from "./apple-history.js";
 import { productEditorRoutes } from "./product-editor.js";
 import { subscriberAuthRoutes } from "./subscriber-auth.js";
 import { liveGateMiddleware } from "./live-gate.js";
@@ -156,6 +157,7 @@ export function v2Routes(deps: Deps) {
   dataExportRoutes(r, deps);
   storeOpRoutes(r, deps);
   storeImportRoutes(r, deps);
+  appleHistoryRoutes(r, deps);
   productEditorRoutes(r, deps);
   subscriberAuthRoutes(r, deps);
   discountRoutes(r, deps);

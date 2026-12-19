@@ -59,7 +59,7 @@ const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "
 /** Columns of a new subscription row the import does not set (database defaults). */
 const SUB_DEFAULTS = {
   priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null,
-  storeVersion: null, unsubscribeFlips: 0, billingFlips: 0, refundFlips: 0, pauseFlips: 0, productFlips: 0, priceIncreaseFlips: 0, ownerFlips: 0,
+  storeVersion: null, storeCheckedAt: null, unsubscribeFlips: 0, billingFlips: 0, refundFlips: 0, pauseFlips: 0, productFlips: 0, priceIncreaseFlips: 0, ownerFlips: 0,
 } satisfies Partial<SubRow>;
 
 const same = (x: unknown, v: unknown) => (v instanceof Date || x instanceof Date ? (x as Date | null)?.getTime?.() === (v as Date | null)?.getTime?.() : x === v);
