@@ -545,7 +545,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     kind: "non_subscription", store: p.store as Store, productIdentifier: p.product_identifier, storeTransactionId: p.store_purchase_identifier,
     isSandbox: p.environment === "sandbox", isConsumable: p.consumable ?? product?.type === "consumable", purchaseDate: new Date(p.purchased_at),
     refundedAt, price: p.price ?? null, countryCode: p.country ? p.country.toUpperCase() : null,
-    ...(p.ownership === "family_shared" ? { ownershipType: "FAMILY_SHARED" as const } : {}),
+    ...(p.ownership ? { ownershipType: p.ownership === "family_shared" ? "FAMILY_SHARED" as const : "PURCHASED" as const } : {}),
   };
   const existing = ws.nonSub(p.store, p.store_purchase_identifier);
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
@@ -555,7 +555,9 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     return;
   }
   // A family member's copy is a $0 sale (services/purchases.ts applyOneTime); the row keeps the price for reference.
-  const familyShare = p.ownership === "family_shared";
+  // Ownership as the import says, else as stored.
+  const ownershipType = v.ownershipType ?? existing?.ownershipType ?? "PURCHASED";
+  const familyShare = ownershipType === "FAMILY_SHARED";
   const priceUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);
   const revenueUsd = familyShare ? 0 : priceUsd;
   const values = {
@@ -563,7 +565,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     storeTransactionId: p.store_purchase_identifier, isSandbox: v.isSandbox, isConsumable: v.isConsumable, purchaseDate: v.purchaseDate,
     refundedAt: existing?.refundedAt && refundedAt ? existing.refundedAt : refundedAt, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
     priceUsd, countryCode: v.countryCode ?? null,
-    ownershipType: familyShare ? "FAMILY_SHARED" : existing?.ownershipType ?? "PURCHASED",
+    ownershipType,
   };
   if (!existing || !sameState(existing, values)) ws.putNonSub(existing ? { ...existing, ...values } : { id: newId("", 10), presentedOfferingId: null, refundFlips: 0, ownerFlips: 0, storeVersion: null, ...values });
   const row = (kind: string, sign: number, at: Date): TxnRow => ({

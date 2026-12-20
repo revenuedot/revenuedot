@@ -92,7 +92,8 @@ const Purchase = z.object({
   environment: Env.default("production"),
   purchased_at: Ms,
   store_purchase_identifier: z.string().min(1).max(255),
-  ownership: z.enum(["purchased", "family_shared"]).default("purchased"),
+  // Omitted: what is stored (purchased for a new purchase).
+  ownership: z.enum(["purchased", "family_shared"]).optional(),
   status: z.enum(["owned", "refunded"]).default("owned"),
   refunded_at: OptMs,
   consumable: z.boolean().optional(),

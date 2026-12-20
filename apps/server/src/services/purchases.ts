@@ -504,16 +504,17 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   const late = !ctx.quiet && !existing && firstSeenLate(p, at, ctx);
   const deliver = !ctx.quiet && !late;
   const priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
-  // A family member's copy of a non-consumable is a $0 sale, as for subscriptions (applySubscription).
-  const familyShare = p.ownershipType === "FAMILY_SHARED";
+  // A family member's copy of a non-consumable is a $0 sale, as for subscriptions (applySubscription). What the store said,
+  // else what is stored (a StoreKit 1 receipt, an import or another store says nothing about it).
+  const ownershipType = p.ownershipType ?? existing?.ownershipType ?? "PURCHASED";
+  const familyShare = ownershipType === "FAMILY_SHARED";
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, productIdentifier: p.productIdentifier,
     storeTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isConsumable: p.isConsumable, purchaseDate: p.purchaseDate,
     refundedAt: p.refundedAt ?? null, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
     priceUsd, countryCode: p.countryCode ?? null,
     presentedOfferingId: existing?.presentedOfferingId ?? ctx.presentedOfferingId ?? null,
-    // What the store said, else what is stored (a StoreKit 1 receipt or another store says nothing about it).
-    ownershipType: p.ownershipType ?? existing?.ownershipType ?? "PURCHASED",
+    ownershipType,
   };
   const prev = existing ? nonSubRowToDomain(existing) : null;
   let id = existing?.id;

@@ -69,6 +69,21 @@ describe("POST /v2/projects/{id}/import/customers", () => {
     expect(by).toEqual({ "2000000777": ["family_shared", 0], "2000000778": ["purchased", 49.99] });
     const ledger = await h.db.select().from(schema.transactions);
     expect(Object.fromEntries(ledger.map((t) => [t.storeTransactionId, t.revenueUsd]))).toEqual({ "2000000777": 0, "2000000778": 49.99 });
+
+    // Imported again without ownership (refunded now, once quietly and once with events): it stays a family copy, so its
+    // refund is $0 in the ledger and in the event, as its sale was.
+    const refunded = (id: string) => ({ app_id: "app_ios", store: "app_store", product_identifier: "lifetime", purchased_at: T - DAY, store_purchase_identifier: id, environment: "production", status: "refunded", refunded_at: T, price: { amount: 49.99, currency: "USD" }, revenue_usd: 49.99 });
+    expect((await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [refunded("2000000777")] })] } })).status).toBe(200);
+    await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [{ ...refunded("2000000779"), status: "owned", refunded_at: undefined, ownership: "family_shared" }] })] } });
+    expect((await call("POST", IMPORT, {}, { ext: true, json: { emit_events: true, customers: [testStoreCustomer({ subscriptions: [], purchases: [refunded("2000000779")] })] } })).status).toBe(200);
+    const after = await call("GET", "/v2/projects/{project_id}/customers/{customer_id}/purchases", { customer_id: "user_b" });
+    const shown = Object.fromEntries(after.body.items.map((p: any) => [p.store_purchase_identifier, [p.ownership, p.status, p.revenue_in_usd.gross]]));
+    expect(shown["2000000777"]).toEqual(["family_shared", "refunded", 0]);
+    expect(shown["2000000779"]).toEqual(["family_shared", "refunded", 0]);
+    const rows = await h.db.select().from(schema.transactions);
+    expect(rows.filter((t) => t.storeTransactionId !== "2000000778").map((t) => t.revenueUsd).every((x) => x === 0)).toBe(true);
+    const refundEvents = (await h.db.select().from(schema.events)).filter((e) => e.type === "CANCELLATION");
+    expect(refundEvents.map((e) => [(e.payload as any).event.price, (e.payload as any).event.is_family_share])).toEqual([[0, true]]);
   });
 
   it("a later receipt post for the imported subscription records no INITIAL_PURCHASE", async () => {
