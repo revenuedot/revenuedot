@@ -1,6 +1,6 @@
 /**
  * Integration failure alerts in the browser: the "Integration failures" switch in Account settings → Notifications saves
- * and survives a reload; an integration whose partner answers 400 to 10 test events emails the admin, and the email's
+ * and survives a reload; a new integration whose partner answers 400 to its first 3 test events emails the admin, and the email's
  * link opens the integration page with its failing status and delivery log. The partner is a local server.
  *   pnpm --filter @revenuedot/dashboard e2e -- integration-alerts
  */
@@ -52,14 +52,14 @@ test("integration failures: the notification switch saves, and a failing integra
 
   const partner = await refusingPartner();
   try {
-    await test.step("10 failed deliveries email the admin; the link opens the delivery log with the failing status", async () => {
+    await test.step("a new setup whose first 3 deliveries fail emails the admin; the link opens the delivery log with the failing status", async () => {
       const P = `/v2/projects/${pid}`;
       const integ = await json(req, "POST", `${P}/integrations/partners`, { type: "appstack", name: "Attribution feed", settings: { webhook_url: `${partner.origin}/hook`, authorization: "Bearer e2e-token-1234" } });
-      for (let i = 0; i < 10; i++) await json(req, "POST", `${P}/integrations/partners/${integ.id}/test`, {});
+      for (let i = 0; i < 3; i++) await json(req, "POST", `${P}/integrations/partners/${integ.id}/test`, {});
       const mail = async () => (await json<{ subject: string; text: string }[]>(req, "GET", `/__mail?to=${encodeURIComponent(email)}`)).filter((m) => m.subject.includes("Attribution feed"));
       await expect.poll(async () => (await mail()).map((m) => m.subject), { timeout: 60_000 }).toEqual(["Integration Attribution feed (Appstack) is failing"]);
       const m = (await mail())[0]!;
-      expect(m.text).toContain("The last 10 deliveries failed, one after the other.");
+      expect(m.text).toContain("The last 3 deliveries failed, one after the other, and none has gone through since the integration was set up or last saved.");
       const link = /Open the delivery log: (\S+)/.exec(m.text)![1]!;
       expect(link).toContain(`/projects/${pid}/integrations/appstack?id=${integ.id}#deliveries`);
       const u = new URL(link);
