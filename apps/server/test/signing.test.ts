@@ -307,12 +307,15 @@ describe("signed responses from the server", () => {
     const send = async (headers: Record<string, string> = {}) => {
       const n = nonce();
       const res = await app.fetch(new Request("http://localhost/v1/config/app", { method: "POST", body: JSON.stringify({ manifest: null }),
-        headers: { Authorization: "Bearer appl_testkey123", "X-Nonce": n, "content-type": "application/json", "X-Post-Params-Hash": "manifest:sha256:00ff", ...headers } }));
+        // iOS sends X-Headers-Hash on every request (X-Is-Sandbox is a default header) and checks it; Android sends neither.
+        headers: { Authorization: "Bearer appl_testkey123", "X-Nonce": n, "content-type": "application/json", "X-Post-Params-Hash": "manifest:sha256:00ff",
+          "X-Is-Sandbox": "true", "X-Headers-Hash": headersHashHeader([["X-Is-Sandbox", "true"]]), ...headers } }));
       return { res, n, body: new Uint8Array(await res.arrayBuffer()) };
     };
-    const verifyAs = (r: Awaited<ReturnType<typeof send>>, body: Uint8Array, postParamsHash?: string) => verifySignature({
+    const headersHash = headersHashHeader([["X-Is-Sandbox", "true"]]);
+    const verifyAs = (r: Awaited<ReturnType<typeof send>>, body: Uint8Array, postParamsHash?: string, hh: string | undefined = headersHash) => verifySignature({
       signature: r.res.headers.get("X-Signature"), rootPublicKey: keys.publicKey, now, apiKey: "appl_testkey123", nonce: r.n, path: "/v1/config/app",
-      postParamsHash, requestTime: r.res.headers.get("X-RevenueCat-Request-Time") ?? "", body,
+      postParamsHash, headersHash: hh, requestTime: r.res.headers.get("X-RevenueCat-Request-Time") ?? "", body,
     });
     const full = await send();
     expect(full.res.status).toBe(200);
@@ -321,6 +324,8 @@ describe("signed responses from the server", () => {
     expect(verifyAs(full, config)).toEqual({ ok: true });
     expect(verifyAs(full, full.body)).toEqual({ ok: false, reason: "payload_signature_mismatch" });
     expect(verifyAs(full, config, "manifest:sha256:00ff")).toEqual({ ok: false, reason: "payload_signature_mismatch" });
+    // The headers hash stays in the message (iOS checks it).
+    expect(verifyAs(full, config, undefined, "")).toEqual({ ok: false, reason: "payload_signature_mismatch" });
     // 204 (the SDK's manifest is current): an empty payload, still without the body hash.
     const current = await send({ "x-test-empty": "1" });
     expect(current.res.status).toBe(204);
