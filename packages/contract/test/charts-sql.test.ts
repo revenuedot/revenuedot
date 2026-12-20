@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
-import { fillReferenceSql, REFERENCE_SQL } from "@revenuedot/server/services/charts/reference-sql.js";
+import { schema } from "@revenuedot/db";
+import { getOrCreateCustomer } from "@revenuedot/server/repo/customers.js";
+import { applyPurchases } from "@revenuedot/server/services/purchases.js";
+import type { VerifiedPurchase } from "@revenuedot/server/stores/types.js";
+import { fillReferenceSql, REFERENCE_CUSTOMER_SQL, REFERENCE_SQL } from "@revenuedot/server/services/charts/reference-sql.js";
 import { harness, type Harness } from "../src/harness.js";
 import { v2 } from "./v2-helpers.js";
 import { NOW, seedChartsHistory } from "./charts-fixture.js";
@@ -50,4 +54,33 @@ describe("published chart SQL", () => {
       }
     });
   }
+});
+
+describe("published MRR SQL for a weekly plan written in days", () => {
+  let w: Harness;
+  beforeAll(async () => { w = await harness({ fetch: async () => new Response("", { status: 404 }) }); });
+  afterAll(async () => { await w.close(); });
+
+  it("counts P7D as one week (x4), the same as the API and the Overview", async () => {
+    await w.db.insert(schema.products).values({ id: "p_week", projectId: "proj1", appId: "app_ios", storeIdentifier: "pro_weekly", type: "subscription", duration: "P7D", displayName: "pro_weekly" });
+    const start = new Date("2026-08-29T00:00:00Z");
+    w.setNow(start);
+    const { customer } = await getOrCreateCustomer(w.db, "proj1", "u_w", start);
+    await applyPurchases(w.db, customer, [{ kind: "subscription", store: "app_store", storeKey: "u_w_key", productIdentifier: "pro_weekly", productPlanIdentifier: null, isSandbox: false,
+      purchaseDate: start, originalPurchaseDate: start, expiresDate: new Date(start.getTime() + 7 * 86_400_000), periodType: "normal", originalTransactionId: "u_w_key",
+      storeTransactionId: "u_w_1", price: { amount: 7, currency: "USD" }, countryCode: "US" } as unknown as VerifiedPurchase],
+      { projectId: "proj1", appId: "app_ios", appUserId: "u_w", now: start, fromDevice: false });
+    w.setNow(NOW);
+    const vars = { project_id: "proj1", resolution: "day", start_date: "2026-08-30T00:00:00Z", end_date: "2026-09-01T00:00:00Z", now: NOW.toISOString() };
+    const rowsOf = async (text: string) => {
+      const res = await w.db.execute(sql.raw(fillReferenceSql(text, vars))) as unknown as { rows: Record<string, unknown>[] } | Record<string, unknown>[];
+      return Array.isArray(res) ? res : res.rows;
+    };
+    const chart = await rowsOf(REFERENCE_SQL.find((q) => q.chart === "mrr")!.sql);
+    const api = await v2(w)("GET", "/v2/projects/{project_id}/charts/{chart_name}", { chart_name: "mrr" }, { query: "resolution=day&start_date=2026-08-30&end_date=2026-08-31" });
+    expect(chart.map((x) => Number(x.mrr))).toEqual([28, 28]);
+    expect(api.body.values.filter((v: any) => v.measure === 0).map((v: any) => v.value)).toEqual([28, 28]);
+    const customers = await rowsOf(REFERENCE_CUSTOMER_SQL.find((q) => q.chart === "mrr")!.sql);
+    expect(customers.map((x) => Number(x.mrr))).toEqual([28]);
+  });
 });
