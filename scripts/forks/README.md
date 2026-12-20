@@ -38,6 +38,10 @@ The block is bounded by `<!-- revenuedot:readme:start -->` and `<!-- revenuedot:
 
 Two variables come from the checkout, not from the JSON: `{{version}}` is the version to install (the checkout's own version when it is a plain release, otherwise the newest `<v>-revenuedot` tag, so a `-SNAPSHOT` patch branch still names the published release) and `{{forkVersion}}` is the version the checkout declares (shown in the upstream badge). `check.ts` fails when the block on disk differs from what the rule renders now, when the H1 is missing, or when RevenueCat sign-up copy (`app.revenuecat.com`, "get started for free") appears above the upstream heading.
 
+## Tests that depend on the signing key
+
+The forks ship RevenueDot's root key (`signingPublicKey` in `config.json`), so upstream tests that check RevenueCat's recorded signatures against the SDK's key fail in a fork. The fix is in the tests, never in the SDK: in purchases-ios, `SigningTests` checks RevenueCat's recorded signatures with RevenueCat's key (a test-only helper), and `testVerifyKnownRevenueDotSignature` checks a response recorded from RevenueDot Cloud (`/v1/health`, 2026-12-20) with the key the SDK ships, so a wrong shipped key fails the suite. Both come from `rules/purchases-ios.json`. Run them with `xcodebuild test -workspace RevenueCat.xcworkspace -scheme RevenueCat -testPlan CI-RevenueCat -destination platform=macOS -only-testing:UnitTests/SigningTests CODE_SIGNING_ALLOWED=NO`.
+
 ## GitHub Releases
 
 Every fork has a Release on its newest `<v>-revenuedot` tag, marked latest, whose notes say which upstream version it is plus the RevenueDot patches, the install snippet and the docs link. A release is created only for a version that is on its registry (`company/docs/registries.md` lists what is live). Create the next one after the tag is pushed and the registry shows the version:
