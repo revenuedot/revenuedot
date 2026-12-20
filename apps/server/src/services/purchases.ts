@@ -137,6 +137,10 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   const prev: Subscription | null = existing ? subRowToDomain(existing) : null;
   // USD at the rate of this period's purchase date.
   let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
+  // A family member's copy of the organizer's purchase carries the organizer's price, but nobody paid for it: its sales,
+  // events, refund bookkeeping and recovery figures are $0, as RevenueCat counts it, so revenue is never counted once per
+  // family member. The subscription row keeps the price Apple reported.
+  const familyShare = p.ownershipType === "FAMILY_SHARED";
   // The chain's EXPIRATION mark (`expired_event_at`). Access that runs past now opens it for a future EXPIRATION (null).
   // Every period a replay writes is marked REPLAY_PENDING, ended or not: the expiry sweep leaves it alone (its renewal may
   // be further on in the history), and the run settles it when it ends (services/apple-history.ts). A later period the
@@ -314,7 +318,9 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     store: p.store, productId: p.productIdentifier, productPlanId: values.productPlanIdentifier, periodType: p.periodType,
     purchasedAt: p.purchaseDate, expiresAt: p.expiresDate, gracePeriodExpiresAt: p.gracePeriodExpiresDate, autoResumeAt: p.autoResumeDate,
     transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, isSandbox: p.isSandbox,
-    isFamilyShare: p.ownershipType === "FAMILY_SHARED", countryCode: p.countryCode, price: p.price, priceUsd,
+    // A refund or reversal of a family sale recorded at a price (before family copies were $0) announces what the ledger
+    // reversed: settleRefund/storedRow below replace these zeros with the ledger row's amount.
+    isFamilyShare: familyShare, countryCode: p.countryCode, price: familyShare && p.price ? { amount: 0, currency: p.price.currency } : p.price, priceUsd: familyShare ? 0 : priceUsd,
     // Store notifications carry no offering: renewals and cancellations report the one saved with the purchase.
     presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
     offerId: values.offerId,
@@ -346,9 +352,6 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
       eq(transactions.projectId, ctx.projectId), eq(transactions.store, p.store), eq(transactions.storeTransactionId, p.storeTransactionId),
       inArray(transactions.kind, ["purchase", "renewal", "trial"]))).limit(1)).length > 0;
     if ((sale && !soldAlready) || refund || d.type === "REFUND_REVERSED") {
-      // A family member's copy of the organizer's purchase carries the organizer's price, but nobody paid for it: it is a
-      // $0 row, as RevenueCat counts it, so revenue is never counted once per family member.
-      const familyShare = p.ownershipType === "FAMILY_SHARED";
       inserted = await db.insert(transactions).values({
         id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
         storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox,
@@ -417,7 +420,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     await trackRecovery(db, {
       projectId: ctx.projectId, customerId: owner.id, subscriptionId: subId, appId: ctx.appId, store: p.store, storeKey: p.storeKey, productId: p.productIdentifier,
       isSandbox: p.isSandbox, derived, billingIssuesDetectedAt: p.billingIssuesDetectedAt ?? null, gracePeriodExpiresAt: p.gracePeriodExpiresDate ?? null,
-      priceUsd: priceUsd ?? null, transactionId: p.storeTransactionId, now: ctx.now,
+      priceUsd: familyShare ? 0 : priceUsd ?? null, transactionId: p.storeTransactionId, now: ctx.now,
     });
   }
   if (p.replacesStoreKey && p.replacesStoreKey !== p.storeKey) await applyReplacement(db, ctx, p);

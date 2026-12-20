@@ -47,6 +47,8 @@ export interface EventSubject {
 
 /** Events whose `price` is the money that moved: purchases, renewals, refunds (negative) and refund reversals. Every other event reports 0. */
 const REVENUE_EVENTS = new Set<string>(["INITIAL_PURCHASE", "RENEWAL", "NON_RENEWING_PURCHASE", "REFUND_REVERSED"]);
+/** Sales a family member never paid for. */
+const FAMILY_ZERO = new Set<string>(["INITIAL_PURCHASE", "RENEWAL", "NON_RENEWING_PURCHASE"]);
 const PRICE_CONSENT_EVENTS = new Set<string>(["PRICE_INCREASE_CONSENT_REQUIRED", "PRICE_INCREASE_CONSENT_APPROVED"]);
 
 /**
@@ -203,9 +205,9 @@ async function buildEvent(db: DB, opts: EventOptions) {
     // The store's commission for this transaction: program dates, Google Play's yearly tier (services/commission.ts).
     const oneTime = type === "NON_RENEWING_PURCHASE" || (subject.expiresAt === null && subject.periodType !== "prepaid");
     const comm = round4(await commissionRateFor(db, projectId, { store: subject.store, appId, at: subject.purchasedAt, kind: oneTime ? "one_time" : "renewal", isSandbox: subject.isSandbox, country: subject.countryCode ?? null, firstSeen: customer.firstSeen }));
-    // Family Sharing: the member did not pay (the organizer's own events carry the money), so every amount is 0, as RevenueCat
-    // sends it; is_family_share says why.
-    const moves = (REVENUE_EVENTS.has(type) || (type === "CANCELLATION" && derived.isRefund)) && !subject.isFamilyShare;
+    // Family Sharing: the member did not pay (the organizer's own events carry the money), so a member's sale says 0, as
+    // RevenueCat sends it; is_family_share says why. Refunds and reversals say what the ledger reversed.
+    const moves = (REVENUE_EVENTS.has(type) && !(subject.isFamilyShare && FAMILY_ZERO.has(type))) || (type === "CANCELLATION" && derived.isRefund);
     const sign = derived.isRefund ? -1 : 1;
     const usd = subject.priceUsd !== undefined && subject.priceUsd !== null ? subject.priceUsd : subject.price?.currency === "USD" ? subject.price.amount : null;
     const local = subject.price ? subject.price.amount : null;
