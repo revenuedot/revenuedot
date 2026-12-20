@@ -1,7 +1,7 @@
 import { and, eq, isNotNull, isNull, lte, or, sql, type SQLWrapper } from "drizzle-orm";
 import { expirationReasonOf } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
-import { recordExpiration } from "./expiration.js";
+import { recordExpiration, settleOrphanedPending } from "./expiration.js";
 import { deliverDue, pruneAttemptLogs } from "./webhooks.js";
 import { deliverDueIntegrations } from "./integrations/deliver.js";
 import { refreshDueAdMob } from "./ads/admob.js";
@@ -111,6 +111,8 @@ export interface TickOptions {
 
 export async function tick(db: DB, now: Date, fetchImpl: typeof fetch = fetch, opts: TickOptions = {}) {
   const expired = await recordDueExpirations(db, now);
+  // Pending marks of App Store history replays no run will settle (services/apple-history.ts).
+  try { await settleOrphanedPending(db); } catch (e) { console.error("tick: settling orphaned replay marks failed", e); }
   // One-time backfill (migration 0041): plain store secrets are sealed in place, and values of an older key re-sealed.
   // Only an error code is logged: a database error can quote the value it was given.
   let secretsSealed = 0;

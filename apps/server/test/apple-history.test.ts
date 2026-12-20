@@ -410,6 +410,66 @@ describe("importing history: what review found", () => {
     void deps;
   });
 
+  it("never announces an old period's end while the replay has yet to reach its renewal", async () => {
+    // Chain R renewed 6 hours before the run was queued; the replay writes its previous period first, which ends mid-run.
+    const r1 = transaction({ transactionId: "9100000001", purchaseDate: NOW - 30 * DAY + 2 * HOUR, originalPurchaseDate: NOW - 30 * DAY + 2 * HOUR, expiresDate: NOW + 2 * HOUR, signedDate: NOW - 30 * DAY + 2 * HOUR });
+    const r2 = transaction({ transactionId: "9100000002", originalTransactionId: "9100000001", originalPurchaseDate: NOW - 30 * DAY + 2 * HOUR, purchaseDate: NOW + 2 * HOUR, expiresDate: NOW + 30 * DAY, signedDate: NOW - 6 * HOUR });
+    const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", r1, NOW - 30 * DAY + 2 * HOUR), await note("SUBSCRIBED", "INITIAL_BUY", d1, T0 + 10 * DAY), await note("DID_RENEW", undefined, r2, NOW - 6 * HOUR)], rateLimitOnce: 2 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    // The old period ends while the run waits: the sweep leaves it to the run.
+    h.setNow(NOW + 3 * HOUR);
+    expect(await recordDueExpirations(h.db, h.now())).toBe(0);
+    await replayAll(h, deps);
+    expect((await runs(h))[0]!.status).toBe("done");
+    expect((await subs(h)).find((x) => x.storeKey === "9100000001")).toMatchObject({ storeTransactionId: "9100000002", expiredEventAt: null });
+    expect(await recordDueExpirations(h.db, h.now())).toBe(0);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+    expect((await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "9100000001")).toEqual([]);
+  });
+
+  it("settles pending marks no run will settle, quietly", async () => {
+    const mock = mockApple({ history: await history(), rateLimitOnce: 4 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    expect((await subs(h)).filter((x) => x.expiredEventAt?.getTime() === 0).length).toBeGreaterThan(0);
+    // The run is gone (as when a project moves mid-run): the tick settles what it left.
+    await h.db.delete(schema.appleHistoryImports);
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const after = await subs(h);
+    expect(after.filter((x) => x.expiredEventAt?.getTime() === 0)).toEqual([]);
+    expect(after.find((x) => x.storeKey === "5000000001")!.expiredEventAt).not.toBeNull();
+    // Chain A was only at its first period when the run went: settled at that period's end.
+    expect(after.find((x) => x.storeKey === "3000000001")!.expiredEventAt).toEqual(new Date(T0 + 30 * DAY));
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+  });
+
+  it("records the lapse of a live comeback once the replay is past the lapsed period", async () => {
+    const l1 = transaction({ transactionId: "9200000001", purchaseDate: NOW - 60 * DAY, originalPurchaseDate: NOW - 60 * DAY, expiresDate: NOW - 30 * DAY, signedDate: NOW - 60 * DAY });
+    const later = transaction({ transactionId: "9200000099", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 10 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const filler = await Promise.all([0, 1].map((i) => note("SUBSCRIBED", "INITIAL_BUY", transaction({ transactionId: `92000001${i}0`, purchaseDate: NOW - 9 * DAY + i, originalPurchaseDate: NOW - 9 * DAY + i, expiresDate: NOW + 21 * DAY, signedDate: NOW - 9 * DAY + i }), NOW - 9 * DAY + i)));
+    const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", l1, NOW - 60 * DAY), await note("SUBSCRIBED", "INITIAL_BUY", later, NOW - 10 * DAY), ...filler], rateLimitOnce: 2 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    // The run is past L's period (cursor NOW − 10 days); L comes back live.
+    const l2 = transaction({ transactionId: "9200000002", originalTransactionId: "9200000001", originalPurchaseDate: NOW - 60 * DAY, purchaseDate: NOW + 60_000, expiresDate: NOW + 30 * DAY, signedDate: NOW + 60_000 });
+    h.setNow(NOW + 60_000);
+    expect((await h.notify(await notificationBody(pki, "SUBSCRIBED", "RESUBSCRIBE", l2, renewalInfo({ originalTransactionId: "9200000001" }), { signedDate: h.now().getTime() }))).status).toBe(200);
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "9200000001");
+    expect(exp.map((e) => e.eventTimestampMs)).toEqual([NOW - 30 * DAY]);
+  });
+
   it("records a replayed refund decline Refund Control never saw, and never overwrites an outcome", async () => {
     const r = transaction({ transactionId: "8600000001", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
     const s2 = transaction({ transactionId: "8600000011", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });

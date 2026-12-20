@@ -1,10 +1,23 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { expirationReasonOf } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { subRowToDomain } from "../repo/customers.js";
 import { recordEvent } from "./events.js";
+import { notMoving } from "./archive/moving.js";
 
 const { subscriptions, customers, customerAliases } = schema;
+const S = subscriptions;
+
+/**
+ * `subscriptions.expired_event_at` of a period a replay of store history wrote: not null, so the expiry sweep leaves it
+ * alone while the replay may still reach its renewal; the run settles it when it ends (services/apple-history.ts).
+ */
+export const REPLAY_PENDING = new Date(0);
+export const isPending = (d: Date | null | undefined) => !!d && d.getTime() === REPLAY_PENDING.getTime();
+
+/** No open import of notification history for the app. */
+const notReplaying = (appId: AnyColumn | SQL): SQL =>
+  sql`(${appId} IS NULL OR ${appId} NOT IN (SELECT "app_id" FROM "apple_history_imports" WHERE "status" IN ('queued', 'running')))`;
 
 /**
  * Records EXPIRATION for an ended subscription. `deliver: false` (a replay of store history) keeps it out of webhooks and
@@ -29,4 +42,52 @@ export async function recordExpiration(db: DB, s: typeof subscriptions.$inferSel
       now, deliver: opts.deliver, at: opts.at,
     });
   }
+}
+
+/**
+ * Every period the replay writes is marked pending (services/purchases.ts REPLAY_PENDING), so the expiry sweep never
+ * announces an old period's end while the replay has yet to reach its renewal. When the run ends (done or failed), each
+ * chain still pending is settled: a period that ended before the run was queued (`before`) gets its EXPIRATION, dated at
+ * its end and delivered nowhere; any other goes back to the sweep, which announces its end as usual. Without a run
+ * (`before` null: the app or its run is gone), an ended period is settled quietly.
+ */
+export async function settleReplayedChains(db: DB, appId: string | null, before: Date | null, more: () => boolean): Promise<{ count: number; complete: boolean }> {
+  let count = 0;
+  const now = new Date();
+  while (more()) {
+    const batch = await db.select().from(S).where(and(appId ? eq(S.appId, appId) : sql`true`, eq(S.expiredEventAt, REPLAY_PENDING))).limit(200);
+    if (!batch.length) return { count, complete: true };
+    for (const s of batch) {
+      const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
+      const history = !!end && !s.refundedAt && end <= (before ?? now);
+      await db.transaction(async (tx) => {
+        const [claimed] = await tx.update(S).set({ expiredEventAt: history ? end : null }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, REPLAY_PENDING))).returning({ id: S.id });
+        if (claimed && history) { await recordExpiration(tx as unknown as DB, s, now, { deliver: false, at: end! }); count++; }
+      });
+    }
+  }
+  return { count, complete: false };
+}
+
+/**
+ * Pending marks no run will settle (the app was deleted or the project moved mid-run, or a failed run's settle threw):
+ * settled by the tick, quietly, once no import of that app is open.
+ */
+export async function settleOrphanedPending(db: DB, limit = 100): Promise<number> {
+  const orphans = await db.select({ id: S.id }).from(S).where(and(eq(S.expiredEventAt, REPLAY_PENDING), notReplaying(S.appId), notMoving(S.projectId))).limit(limit);
+  if (!orphans.length) return 0;
+  let n = 0;
+  for (const o of orphans) {
+    const [s] = await db.select().from(S).where(and(eq(S.id, o.id), eq(S.expiredEventAt, REPLAY_PENDING)));
+    if (!s) continue;
+    const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
+    const now = new Date();
+    const history = !!end && !s.refundedAt && end <= now;
+    await db.transaction(async (tx) => {
+      const [claimed] = await tx.update(S).set({ expiredEventAt: history ? end : null }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, REPLAY_PENDING))).returning({ id: S.id });
+      if (claimed && history) await recordExpiration(tx as unknown as DB, s, now, { deliver: false, at: end! });
+    });
+    n++;
+  }
+  return n;
 }

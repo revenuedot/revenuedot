@@ -12,7 +12,7 @@ import { adoptImportedChain } from "./imported-chains.js";
 import { usdValue, type FxFetch } from "./fx.js";
 import { noteRefund } from "./refunds.js";
 import { accessOf } from "../repo/access.js";
-import { recordExpiration } from "./expiration.js";
+import { REPLAY_PENDING, isPending, recordExpiration } from "./expiration.js";
 
 const { subscriptions, nonSubscriptions, transactions, projects, customers } = schema;
 
@@ -22,12 +22,6 @@ const { subscriptions, nonSubscriptions, transactions, projects, customers } = s
  */
 export const HISTORY_SOURCE = "store_history";
 
-/**
- * `subscriptions.expired_event_at` of a period a replay of store history wrote that has ended: not null, so the expiry
- * sweep leaves it alone; the run records its EXPIRATION quietly when it ends (services/apple-history.ts).
- */
-export const REPLAY_PENDING = new Date(0);
-export const isPending = (d: Date | null | undefined) => !!d && d.getTime() === REPLAY_PENDING.getTime();
 /** No EXPIRATION recorded for the chain's current period yet (none, or one a replay left pending). */
 const unmarked = or(isNull(subscriptions.expiredEventAt), eq(subscriptions.expiredEventAt, REPLAY_PENDING));
 
@@ -144,16 +138,15 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   // USD at the rate of this period's purchase date.
   let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
   // The chain's EXPIRATION mark (`expired_event_at`). Access that runs past now opens it for a future EXPIRATION (null).
-  // A replay that writes a period which has ended marks it REPLAY_PENDING: the expiry sweep leaves it alone and the run
-  // records its EXPIRATION quietly when it ends, unless a later period the replay writes reopens it first (a renewal, or
-  // a comeback after a lapse, which records the lapse below). A live write that finds a pending mark hands the chain
-  // back to the sweep (null), as for any ended chain it writes.
+  // Every period a replay writes is marked REPLAY_PENDING, ended or not: the expiry sweep leaves it alone (its renewal may
+  // be further on in the history), and the run settles it when it ends (services/apple-history.ts). A later period the
+  // replay writes takes the mark over (a comeback after a lapse records the lapse below first). A live write that finds a
+  // pending mark hands the chain back to the sweep (null), as for any chain it writes.
   const runsPast = (t: Date) => p.expiresDate === null || p.expiresDate > t || (!!p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > t);
   const active = runsPast(ctx.now);
   const newPeriod = !!existing && p.purchaseDate > existing.purchaseDate;
-  const mark = active ? null
-    : ctx.quiet ? (newPeriod || !existing?.expiredEventAt ? REPLAY_PENDING : existing.expiredEventAt)
-    : isPending(existing?.expiredEventAt) ? null : existing?.expiredEventAt ?? null;
+  const mark = ctx.quiet ? (newPeriod || !existing?.expiredEventAt ? REPLAY_PENDING : existing.expiredEventAt)
+    : active || isPending(existing?.expiredEventAt) ? null : existing?.expiredEventAt ?? null;
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, storeKey: p.storeKey,
     productIdentifier: p.productIdentifier,
@@ -220,9 +213,8 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
       storeVersion: sql`GREATEST(${subscriptions.storeVersion}, ${versionSql})`,
       // An ended chain keeps the stored EXPIRATION mark (a request that read the chain before it was set must not clear it);
       // a replay marks it pending when it has none, and a live write hands a pending one back to the sweep.
-      ...(active || (ctx.quiet && newPeriod) ? {} : ctx.quiet
-        ? { expiredEventAt: sql`coalesce(${subscriptions.expiredEventAt}, ${REPLAY_PENDING.toISOString()}::timestamptz)` }
-        : { expiredEventAt: sql`CASE WHEN ${subscriptions.expiredEventAt} = ${REPLAY_PENDING.toISOString()}::timestamptz THEN NULL ELSE ${subscriptions.expiredEventAt} END` }),
+      ...(ctx.quiet ? (newPeriod ? {} : { expiredEventAt: sql`coalesce(${subscriptions.expiredEventAt}, ${REPLAY_PENDING.toISOString()}::timestamptz)` })
+        : active ? {} : { expiredEventAt: sql`CASE WHEN ${subscriptions.expiredEventAt} = ${REPLAY_PENDING.toISOString()}::timestamptz THEN NULL ELSE ${subscriptions.expiredEventAt} END` }),
     };
     // Which stored state this request may replace: a newer period always; the same period (same transaction, or the
     // same start with a new transaction id, e.g. Stripe's next invoice for it) only when the store's version of it is

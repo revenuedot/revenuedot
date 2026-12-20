@@ -423,7 +423,9 @@ export const subscriptions = pgTable("subscriptions", {
   storeCheckedAt: ts("store_checked_at"),
 }, (t) => [uniqueIndex("subscriptions_store_key").on(t.projectId, t.store, t.storeKey), index("subscriptions_customer").on(t.customerId), index("subscriptions_project_updated").on(t.projectId, t.updatedAt, t.id),
   // The App Store reconcile's candidates: production App Store chains by the end of their period.
-  index("subscriptions_apple_expiry").on(t.expiresDate).where(sql`${t.store} IN ('app_store', 'mac_app_store') AND ${t.isSandbox} = false`)]);
+  index("subscriptions_apple_expiry").on(t.expiresDate).where(sql`${t.store} IN ('app_store', 'mac_app_store') AND ${t.isSandbox} = false`),
+  // Periods an App Store history replay wrote and has not settled yet (expired_event_at = the epoch: services/expiration.ts).
+  index("subscriptions_replay_pending").on(t.appId).where(sql`${t.expiredEventAt} = '1970-01-01T00:00:00Z'::timestamptz`)]);
 
 export const nonSubscriptions = pgTable("non_subscriptions", {
   id: text("id").primaryKey(),

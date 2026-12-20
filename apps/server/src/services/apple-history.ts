@@ -7,9 +7,9 @@ import { AppleApiClientError, AppleRateLimitError } from "../stores/apple/api.js
 import { appleApiFor, readAppleSubscription } from "../stores/apple/index.js";
 import { NotificationError, replayAppleNotification, type Outcome } from "../stores/apple/notifications.js";
 import { notMoving } from "./archive/moving.js";
-import { REPLAY_PENDING, applyFromStore } from "./purchases.js";
+import { applyFromStore } from "./purchases.js";
 import { appleKeySet, withStoreSecrets } from "./store-secrets.js";
-import { recordExpiration } from "./expiration.js";
+import { settleReplayedChains } from "./expiration.js";
 import { recordDueExpirations } from "./tick.js";
 
 /**
@@ -187,7 +187,7 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
       if (!done) { await save({ nextAttemptAt: deps.now() }); return work; }
     }
     // Every page is applied: settle what the replay left ended, then the run is done.
-    const settled = await settleReplayedChains(db, run.appId, () => timeLeft() > 1000);
+    const settled = await settleReplayedChains(db, run.appId, run.endDate, () => timeLeft() > 1000);
     work.settled = settled.count;
     await save(settled.complete ? { status: "done", finishedAt: deps.now(), nextAttemptAt: deps.now() } : { nextAttemptAt: deps.now() });
     return work;
@@ -217,7 +217,7 @@ async function failed(db: DB, started: HistoryImport, e: unknown, now: Date) {
   if (!(e instanceof RCError) && !(e instanceof AppleApiClientError)) console.error(`apple history import ${run.id}`, e);
   if (final) {
     // A failed run still settles what it replayed, so the expiry sweep never announces those periods late.
-    await settleReplayedChains(db, run.appId, () => true).catch((x) => console.error(`apple history import ${run.id}: settling failed`, x));
+    await settleReplayedChains(db, run.appId, run.endDate, () => true).catch((x) => console.error(`apple history import ${run.id}: settling failed`, x));
     await save({ status: "failed", lastError: message, finishedAt: now });
     return;
   }
@@ -249,27 +249,6 @@ const signedDateOf = (jws: string): number => {
     return typeof n.signedDate === "number" ? n.signedDate : 0;
   } catch { return 0; }
 };
-
-/**
- * Periods the replay wrote that had ended are marked pending (services/purchases.ts REPLAY_PENDING), so the expiry
- * sweep never announces them months late. When the run ends (done or failed), each still pending gets its EXPIRATION,
- * dated at its end and delivered nowhere. Everything else is the sweep's, which announces it as usual.
- */
-export async function settleReplayedChains(db: DB, appId: string, more: () => boolean): Promise<{ count: number; complete: boolean }> {
-  let count = 0;
-  while (more()) {
-    const batch = await db.select().from(S).where(and(eq(S.appId, appId), eq(S.expiredEventAt, REPLAY_PENDING))).limit(200);
-    if (!batch.length) return { count, complete: true };
-    for (const s of batch) {
-      const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
-      await db.transaction(async (tx) => {
-        const [claimed] = await tx.update(S).set({ expiredEventAt: end ?? new Date() }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, REPLAY_PENDING))).returning({ id: S.id });
-        if (claimed && end) { await recordExpiration(tx as unknown as DB, s, new Date(), { deliver: false, at: end }); count++; }
-      });
-    }
-  }
-  return { count, complete: false };
-}
 
 export interface ReconcileResult { checked: number; changed: number }
 
@@ -329,3 +308,5 @@ export async function reconcileAppleSubscriptions(deps: Deps, now: Date, opts: {
   }
   return out;
 }
+
+export { settleReplayedChains, settleOrphanedPending } from "./expiration.js";

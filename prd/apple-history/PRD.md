@@ -47,11 +47,13 @@ Cloud:
    minute and stores Apple's pagination token and the signed date it reached (`cursor`); the next tick carries on with
    the token, and a token Apple refuses starts a fresh query 10 minutes before the cursor. A 429 waits for Apple's
    Retry-After; other failures retry with backoff, 8 times; a key that is gone or refused ends the run. Queueing a run
-   first announces the app's expirations already due. A period the replay writes that has ended is marked pending
-   (`expired_event_at` = the epoch), so the expiry sweep leaves that chain alone (it keeps running for everything
-   else); a later period the replay writes reopens it, recording a lapse's EXPIRATION first when there was a gap; when
-   the run ends (done or failed), each chain still pending gets its EXPIRATION, dated at its end and delivered nowhere.
-   A live write that finds a pending mark hands the chain back to the sweep.
+   first announces the app's expirations already due. Every period the replay writes is marked pending
+   (`expired_event_at` = the epoch), so the expiry sweep leaves that chain alone while the replay may still reach its
+   renewal (it keeps running for everything else); a later period the replay writes takes the mark over, recording a
+   lapse's EXPIRATION first when there was a gap; when the run ends (done or failed), a pending period that ended before
+   the run was queued gets its EXPIRATION, dated at its end and delivered nowhere, and any other goes back to the sweep.
+   A live write hands a pending chain back to the sweep (and records a lapse only once the replay is past the pending
+   period); pending marks no run will settle (app deleted, project moved) are settled quietly by the tick.
 
    While a run is open, a live notification for a purchase RevenueDot does not know creates it even with "Track new
    purchases" off, so a renewal arriving mid-run is never dropped and later rolled back by the replay.

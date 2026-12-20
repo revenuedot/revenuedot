@@ -196,12 +196,15 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
   // A refund of an older period does not change the chain, but it still answers a refund request for that transaction.
   if (n.notificationType === "REFUND") await noteAppleRefund(deps.db, app.projectId, store, tx.transactionId, tx.revocationDate ? new Date(tx.revocationDate) : now);
   // A live notification for a period the replay left pending knows a gap is a real lapse only once the replay has
-  // applied everything signed before this period began.
+  // applied everything signed before that period ended.
   let historyApplied = o.historyApplied;
   if (!replay && historyApplied === undefined && existing?.kind === "subscription" && existing.row.expiredEventAt?.getTime() === 0) {
     const [run] = await deps.db.select({ cursor: appleHistoryImports.cursor }).from(appleHistoryImports)
       .where(and(eq(appleHistoryImports.appId, app.id), inArray(appleHistoryImports.status, ["queued", "running"]))).limit(1);
-    historyApplied = !!run?.cursor && run.cursor.getTime() >= tx.purchaseDate;
+    // The replay has applied everything signed up to the end of the pending period: no renewal of it is still to come.
+    const r = existing.row;
+    const end = r.gracePeriodExpiresDate && r.expiresDate && r.gracePeriodExpiresDate > r.expiresDate ? r.gracePeriodExpiresDate : r.expiresDate;
+    historyApplied = !!run?.cursor && !!end && run.cursor.getTime() >= end.getTime();
   }
   const applied = await applyFromStore(deps.db, {
     projectId: app.projectId, appId: app.id, purchase, now, historyApplied,

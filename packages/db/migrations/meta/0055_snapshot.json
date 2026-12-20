@@ -1,5 +1,5 @@
 {
-  "id": "e6ce444d-7c14-4cea-a5e7-502210d28cad",
+  "id": "72f35842-9cac-4aa0-a217-7cd5e82fd424",
   "prevId": "11f6bd91-5785-4279-be19-da7b2452ed6d",
   "version": "7",
   "dialect": "postgresql",
@@ -12425,6 +12425,22 @@
           ],
           "isUnique": false,
           "where": "\"subscriptions\".\"store\" IN ('app_store', 'mac_app_store') AND \"subscriptions\".\"is_sandbox\" = false",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "subscriptions_replay_pending": {
+          "name": "subscriptions_replay_pending",
+          "columns": [
+            {
+              "expression": "app_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"subscriptions\".\"expired_event_at\" = '1970-01-01T00:00:00Z'::timestamptz",
           "concurrently": false,
           "method": "btree",
           "with": {}
