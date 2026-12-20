@@ -3,11 +3,12 @@ import { decodeJwt, decodeProtectedHeader } from "jose";
 import { schema } from "@revenuedot/db";
 import { setAppleRootsForTesting } from "../src/stores/apple/index.js";
 import { billingPlanOf, fromTransaction, periodTypeOf } from "../src/stores/apple/map.js";
-import { parseAppReceipt } from "../src/stores/apple/receipt.js";
-import { base64ToBytes } from "../src/stores/apple/asn1.js";
+import { parseAppReceipt, receiptSignedBy } from "../src/stores/apple/receipt.js";
+import { parseCert, pemToDer } from "../src/stores/apple/jws.js";
+import { base64ToBytes, child, parseAsn1 } from "../src/stores/apple/asn1.js";
 import { XCODE_SK1_BUNDLE, XCODE_SK1_CERT, XCODE_SK1_RECEIPT } from "./xcode-receipt-fixture.js";
 import {
-  BUNDLE, DAY, T0, appleHarness, makeP8, makePki, makeReceipt, makeRsaSigner, makeSignedReceipt, makeXcodePki, mockAppleApi, renewalInfo, signJws, transaction,
+  BUNDLE, DAY, T0, appleHarness, makeP8, makePki, makeReceipt, makeReceiptWithSigners, makeRsaSigner, makeSignedReceipt, makeXcodePki, signerInfo, mockAppleApi, renewalInfo, signJws, transaction,
   type AppleHarness, type Pki,
 } from "./apple-fixtures.js";
 
@@ -377,24 +378,36 @@ describe("Xcode StoreKit testing receipts", () => {
     h = await appleHarness({ credentials: { xcode_certificate: xcode.rootPem } });
     const body = await (await h.postReceipt("user1", receipt)).json();
     expect(body.subscriber.subscriptions.pro_monthly).toMatchObject({ is_sandbox: true, store_transaction_id: "0" });
+    await h.close();
+    // One unreadable certificate next to the right one does not drop the right one.
+    h = await appleHarness({ credentials: { xcode_certificate: `-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n${xcode.rootPem}` } });
+    expect((await (await h.postReceipt("user1", receipt)).json()).subscriber.subscriptions.pro_monthly.is_sandbox).toBe(true);
   });
 
   const sk1 = { environment: "Xcode", inApp: [{ productId: "pro_monthly", transactionId: "0", purchaseDate: iso(T0 - DAY), expiresDate: iso(T0 + 6 * DAY), isTrial: true }] };
 
+  const OPT_IN = { allow_xcode_storekit1_receipts: true };
+
+  it("StoreKit 1 receipts need the development opt-in, since every copy of Xcode can sign them", async () => {
+    const signer = await makeRsaSigner();
+    h = await appleHarness({ credentials: { xcode_certificate: signer.certPem } });
+    await expectInvalid(await h.postReceipt("user1", await makeSignedReceipt(sk1, signer)), /allow_xcode_storekit1_receipts/);
+  });
+
   it("StoreKit 1 receipts are trusted only when their PKCS#7 signature verifies against a saved certificate, and are sandbox", async () => {
     const signer = await makeRsaSigner();
     const receipt = await makeSignedReceipt(sk1, signer);
-    h = await appleHarness();
+    h = await appleHarness({ credentials: OPT_IN });
     await expectInvalid(await h.postReceipt("user1", receipt), /StoreKit test certificate/);
     await h.close();
     // The certificate the receipt carries is not trusted by itself; a saved one with another key is not enough either.
     const other = await makeRsaSigner();
-    h = await appleHarness({ credentials: { xcode_certificate: other.certPem } });
+    h = await appleHarness({ credentials: { ...OPT_IN, xcode_certificate: other.certPem } });
     await expectInvalid(await h.postReceipt("user1", receipt), /StoreKit test certificate/);
     await h.close();
     // Both Xcode certificates in one field: the StoreKit 2 one and the StoreKit 1 one.
     const xcode = await makeXcodePki();
-    h = await appleHarness({ credentials: { xcode_certificate: `${xcode.rootPem}\n${signer.certPem}` } });
+    h = await appleHarness({ credentials: { ...OPT_IN, xcode_certificate: `${xcode.rootPem}\n${signer.certPem}` } });
     const body = await (await h.postReceipt("user1", receipt)).json();
     expect(body.subscriber.subscriptions.pro_monthly).toMatchObject({ is_sandbox: true, store_transaction_id: "0", period_type: "trial" });
     expect(body.subscriber.entitlements.pro.product_identifier).toBe("pro_monthly");
@@ -402,7 +415,7 @@ describe("Xcode StoreKit testing receipts", () => {
 
   it("StoreKit 1 receipts signed over signed attributes verify, and a changed payload or digest does not", async () => {
     const signer = await makeRsaSigner();
-    h = await appleHarness({ credentials: { xcode_certificate: signer.certPem } });
+    h = await appleHarness({ credentials: { ...OPT_IN, xcode_certificate: signer.certPem } });
     const ok = await makeSignedReceipt(sk1, signer, { signedAttrs: true });
     expect((await (await h.postReceipt("user1", ok)).json()).subscriber.subscriptions.pro_monthly.is_sandbox).toBe(true);
     // Signature made over other bytes than the payload the receipt carries.
@@ -413,15 +426,33 @@ describe("Xcode StoreKit testing receipts", () => {
     await expectInvalid(await h.postReceipt("user3", await makeSignedReceipt(sk1, impostor)), /StoreKit test certificate/);
   });
 
+  it("receipt signatures fail closed: too many signers, or an EC signature too long for the curve", async () => {
+    const now = new Date(T0);
+    const signer = await makeRsaSigner();
+    const good = base64ToBytes(await makeSignedReceipt(sk1, signer));
+    expect(await receiptSignedBy(good, [signer.certDer], now)).toBe(true);
+    // Five copies of the valid SignerInfo: refused before any signature check.
+    const sd = child(child(parseAsn1(good), 1), 0);
+    const si = sd.children[sd.children.length - 1]!.children[0]!.raw;
+    const five = base64ToBytes(makeReceiptWithSigners(sk1, [si, si, si, si, si], [signer.certDer]));
+    expect(await receiptSignedBy(five, [signer.certDer], now)).toBe(false);
+    // An EC certificate (P-256) and a DER signature whose r is 40 bytes long.
+    const ec = parseCert(pemToDer((await makeXcodePki()).rootPem));
+    const r40 = Uint8Array.from([0x30, 0x2c, 0x02, 0x28, ...new Array(40).fill(0x11), 0x02, 0x00]);
+    const serial = Uint8Array.of(0x02, ec.serial.length, ...ec.serial);
+    const ecSigned = base64ToBytes(makeReceiptWithSigners(sk1, [signerInfo(ec.issuer, serial, "1.2.840.10045.4.3.2", r40)]));
+    expect(await receiptSignedBy(ecSigned, [ec.raw], now)).toBe(false);
+  });
+
   it("accepts a real StoreKit 1 receipt from Xcode with Xcode's StoreKit certificate saved", async () => {
     const parsed = parseAppReceipt(base64ToBytes(XCODE_SK1_RECEIPT));
     expect(parsed.environment).toBe("Xcode");
     const bought = parsed.inApp[0]!;
-    h = await appleHarness({ bundleId: XCODE_SK1_BUNDLE });
+    h = await appleHarness({ bundleId: XCODE_SK1_BUNDLE, credentials: OPT_IN });
     h.setNow(bought.purchaseDate.getTime() + 60_000);
     await expectInvalid(await h.postReceipt("user1", XCODE_SK1_RECEIPT), /StoreKit test certificate/);
     await h.close();
-    h = await appleHarness({ bundleId: XCODE_SK1_BUNDLE, credentials: { xcode_certificate: XCODE_SK1_CERT } });
+    h = await appleHarness({ bundleId: XCODE_SK1_BUNDLE, credentials: { ...OPT_IN, xcode_certificate: XCODE_SK1_CERT } });
     h.setNow(bought.purchaseDate.getTime() + 60_000);
     const body = await (await h.postReceipt("user1", XCODE_SK1_RECEIPT)).json();
     expect(body.subscriber.subscriptions[bought.productId]).toMatchObject({ is_sandbox: true, store_transaction_id: bought.transactionId, expires_date: iso(bought.expiresDate!.getTime()) });

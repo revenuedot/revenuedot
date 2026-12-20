@@ -39,10 +39,10 @@ export function pemToDer(pem: string): Uint8Array {
   return base64ToBytes(pem.replace(/-----(BEGIN|END) CERTIFICATE-----/g, ""));
 }
 
-/** Every certificate in a PEM text holding one or more, or one base64 DER certificate. */
+/** Every readable certificate in a PEM text holding one or more, or one base64 DER certificate; unreadable ones are skipped. */
 export function pemsToDer(text: string): Uint8Array[] {
-  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
-  return blocks ? blocks.map(pemToDer) : [pemToDer(text)];
+  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [text];
+  return blocks.flatMap((b) => { try { const d = pemToDer(b); parseCert(d); return [d]; } catch { return []; } });
 }
 
 let appleRoots: Uint8Array[] = [pemToDer(APPLE_ROOT_CA_G3)];

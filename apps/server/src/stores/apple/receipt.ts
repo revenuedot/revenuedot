@@ -1,5 +1,5 @@
 import { Asn1Error, TAG, bytesEqual, child, int, octets, oid, parseAsn1, text, type Asn1 } from "./asn1.js";
-import { parseCert, rawSignature, type Cert } from "./jws.js";
+import { JwsError, parseCert, rawSignature, type Cert } from "./jws.js";
 
 /** One in-app purchase record of a StoreKit 1 app receipt. */
 export interface ReceiptInApp {
@@ -96,6 +96,8 @@ const DIGESTS: Record<string, string> = {
   "1.3.14.3.2.26": "SHA-1", "2.16.840.1.101.3.4.2.1": "SHA-256", "2.16.840.1.101.3.4.2.2": "SHA-384", "2.16.840.1.101.3.4.2.3": "SHA-512",
 };
 const CURVE_SIZES: Record<string, number> = { "P-256": 32, "P-384": 48, "P-521": 66 };
+/** Xcode signs with one signer; a few more are tolerated, never an unbounded number of signature checks. */
+const MAX_SIGNERS = 4;
 const copy = (b: Uint8Array) => new Uint8Array(b);
 
 async function verifyWith(cert: Cert, hash: string, signature: Uint8Array, data: Uint8Array): Promise<boolean> {
@@ -117,9 +119,8 @@ async function verifyWith(cert: Cert, hash: string, signature: Uint8Array, data:
  * receipt carries are never trusted by themselves. Signed attributes, when present, must hold the content's digest.
  */
 export async function receiptSignedBy(der: Uint8Array, trusted: Uint8Array[], now: Date): Promise<boolean> {
-  if (!trusted.length) return false;
-  let certs: Cert[];
-  try { certs = trusted.map(parseCert); } catch { return false; }
+  const certs: Cert[] = trusted.flatMap((d) => { try { return [parseCert(d)]; } catch { return []; } });
+  if (!certs.length) return false;
   try {
     const ci = parseAsn1(der);
     if (ci.tag !== TAG.SEQUENCE || oid(child(ci, 0)) !== OID_SIGNED_DATA) return false;
@@ -129,7 +130,13 @@ export async function receiptSignedBy(der: Uint8Array, trusted: Uint8Array[], no
     if (!contentNode) return false;
     const content = octets(child(contentNode, 0));
     const signerInfos = sd.children[sd.children.length - 1];
-    if (!signerInfos || signerInfos.tag !== TAG.SET || signerInfos.cls !== 0) return false;
+    if (!signerInfos || signerInfos.tag !== TAG.SET || signerInfos.cls !== 0 || signerInfos.children.length > MAX_SIGNERS) return false;
+    const digests = new Map<string, Uint8Array>();
+    const digestOf = async (hash: string) => {
+      let d = digests.get(hash);
+      if (!d) { d = new Uint8Array(await crypto.subtle.digest(hash, copy(content))); digests.set(hash, d); }
+      return d;
+    };
     for (const si of signerInfos.children) {
       // SignerInfo: version, sid, digestAlgorithm, [0] signedAttrs?, signatureAlgorithm, signature, [1] unsignedAttrs?
       const sid = child(si, 1);
@@ -142,8 +149,7 @@ export async function receiptSignedBy(der: Uint8Array, trusted: Uint8Array[], no
       if (attrs) {
         const md = attrs.children.find((a) => oid(child(a, 0)) === OID_MESSAGE_DIGEST);
         const want = md ? octets(child(child(md, 1), 0)) : null;
-        const got = new Uint8Array(await crypto.subtle.digest(hash, copy(content)));
-        if (!want || !bytesEqual(want, got)) continue;
+        if (!want || !bytesEqual(want, await digestOf(hash))) continue;
         // The signature covers the attributes DER-encoded as a SET, not with their [0] IMPLICIT tag.
         data = copy(attrs.raw);
         data[0] = 0x31;
@@ -158,7 +164,7 @@ export async function receiptSignedBy(der: Uint8Array, trusted: Uint8Array[], no
       }
     }
   } catch (e) {
-    if (e instanceof Asn1Error || e instanceof DOMException || e instanceof TypeError) return false;
+    if (e instanceof Asn1Error || e instanceof JwsError || e instanceof DOMException || e instanceof TypeError) return false;
     throw e;
   }
   return false;

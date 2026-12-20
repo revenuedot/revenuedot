@@ -197,6 +197,18 @@ export async function makeRsaSigner(o: { serial?: number; key?: CryptoKeyPair } 
  * A base64 PKCS#7 app receipt signed the way Xcode signs StoreKit 1 test receipts: SHA-256 with RSA over the payload,
  * the signer's certificate included. `signedAttrs` signs content-type and message-digest attributes instead.
  */
+/** A PKCS#7 receipt with the given SignerInfo entries and certificates, for malformed-signature tests. */
+export function makeReceiptWithSigners(o: ReceiptOpts, signerInfos: Uint8Array[], certs: Uint8Array[] = []): string {
+  const sha256 = der.seq(der.oid("2.16.840.1.101.3.4.2.1"), der.null());
+  const signedData = der.seq(der.int(1), der.set(sha256), der.seq(der.oid("1.2.840.113549.1.7.1"), der.ctx(0, der.octet(receiptPayload(o)))),
+    ...(certs.length ? [der.ctx(0, concat(certs))] : []), der.set(...signerInfos));
+  return b64(der.seq(der.oid("1.2.840.113549.1.7.2"), der.ctx(0, signedData)));
+}
+
+/** One SignerInfo (no signed attributes): IssuerAndSerialNumber, SHA-256, the given signature algorithm and bytes. */
+export const signerInfo = (issuer: Uint8Array, serialDer: Uint8Array, sigAlgOid: string, signature: Uint8Array) =>
+  der.seq(der.int(1), der.seq(issuer, serialDer), der.seq(der.oid("2.16.840.1.101.3.4.2.1"), der.null()), der.seq(der.oid(sigAlgOid)), der.octet(signature));
+
 export async function makeSignedReceipt(o: ReceiptOpts, signer: RsaSigner, opts: { signedAttrs?: boolean; signPayload?: Uint8Array } = {}): Promise<string> {
   const payload = receiptPayload(o);
   const sha256 = der.seq(der.oid("2.16.840.1.101.3.4.2.1"), der.null());

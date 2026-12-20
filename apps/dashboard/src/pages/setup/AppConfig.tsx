@@ -44,7 +44,7 @@ type Draft = {
   ascP8: { name: string; text: string } | null; ascKeyId: string; ascIssuerId: string; vendor: string;
   sharedSecret: string; xcodeCert: string;
   sa: { name: string; text: string } | null;
-  forwardUrl: string; trackNew: boolean; allowUnsigned: boolean;
+  forwardUrl: string; trackNew: boolean; allowUnsigned: boolean; allowXcodeSk1: boolean;
   amazonSecret: string; snsTopic: string;
   stripeKey: string; stripeWhsec: string; stripeAccount: string; userSource: "metadata" | "customer_id" | "anonymous"; metadataKey: string; registerOn: "invoice_paid" | "invoice_created";
   paddleKey: string; paddleSecret: string; paddleSandbox: boolean; paddleUserSource: "custom_data" | "anonymous"; paddleUserKey: string;
@@ -59,7 +59,7 @@ const initial = (a: App, s: StoreSettings): Draft => ({
   ascP8: null, ascKeyId: s.credentials.app_store_connect_api_key.key_id ?? "", ascIssuerId: s.credentials.app_store_connect_api_key.issuer_id ?? "",
   vendor: s.credentials.app_store_connect_api_key.vendor_number ?? "",
   sharedSecret: "", xcodeCert: "", sa: null,
-  forwardUrl: s.notification_forward_url ?? "", trackNew: s.track_new_purchases, allowUnsigned: s.allow_unsigned_receipts,
+  forwardUrl: s.notification_forward_url ?? "", trackNew: s.track_new_purchases, allowUnsigned: s.allow_unsigned_receipts, allowXcodeSk1: s.allow_xcode_storekit1_receipts === true,
   amazonSecret: "", snsTopic: s.sns_topic_arn ?? "",
   stripeKey: "", stripeWhsec: "", stripeAccount: s.stripe?.stripe_account_id ?? "", userSource: s.stripe?.app_user_id_source ?? "metadata",
   metadataKey: s.stripe?.app_user_id_metadata_key ?? "app_user_id", registerOn: s.stripe?.register_on ?? "invoice_paid",
@@ -590,6 +590,7 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
       if (d.sharedSecret.trim()) details.shared_secret = d.sharedSecret.trim();
       if (d.xcodeCert.trim()) details.xcode_certificate = d.xcodeCert.trim();
       put("allow_unsigned_receipts", d.allowUnsigned, start.allowUnsigned);
+      put("allow_xcode_storekit1_receipts", d.allowXcodeSk1, start.allowXcodeSk1);
     }
     if (google) {
       put("package_name", d.storeId.trim(), start.storeId);
@@ -1233,11 +1234,13 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
               <p>Promotional offers are signed on the server with the In-App Purchase key above, so the SDK's promotional offers work without your own backend.</p>
             </Disclosure>
             <Disclosure title="StoreKit testing in Xcode" sub={cr.xcode_certificate.configured ? "Certificate saved" : "For purchases made in the simulator"}>
-              <p>Purchases made with a StoreKit Configuration file in Xcode are signed by Xcode, not Apple. To accept them, export the certificate in Xcode (Debug → StoreKit → Manage Transactions → Editor → Save Public Certificate) and paste it here as PEM text. An app that buys with StoreKit 1 sends receipts signed by Xcode's "StoreKit" certificate instead (the one inside a test receipt); paste both certificates one after the other.</p>
+              <p>Purchases made with a StoreKit Configuration file in Xcode are signed by Xcode, not Apple. StoreKit 2 transactions are signed by the simulator's "StoreKit Testing in Xcode" certificate: paste the root certificate of a test transaction's JWS (its x5c header) as PEM text. StoreKit 1 receipts are signed by Xcode's "StoreKit" certificate (Editor → Save Public Certificate in the .storekit editor); paste it as well, one certificate after the other, and turn on the switch below.</p>
               <Field label="StoreKit test certificate" htmlFor="f-xcodeCert" error={errors.xcodeCert} hint={cr.xcode_certificate.configured ? "A certificate is saved. Paste a new one to replace it." : undefined}>
                 <textarea id="f-xcodeCert" className="textarea" rows={4} placeholder="-----BEGIN CERTIFICATE-----" value={d.xcodeCert} onChange={(e) => set({ xcodeCert: e.target.value })} />
               </Field>
               <div className="stack tight">
+                <Switch checked={d.allowXcodeSk1} onChange={(v) => set({ allowXcodeSk1: v })} label="Accept StoreKit 1 test receipts from Xcode (development only)" />
+                {d.allowXcodeSk1 && <div className="banner warn" role="alert">Every copy of Xcode can sign these receipts for any app, so anyone can unlock sandbox access with one. Turn it on only while you test, never on an app that sells.</div>}
                 <Switch checked={d.allowUnsigned} onChange={(v) => set({ allowUnsigned: v })} label="Allow unsigned receipts (development only)" />
                 {d.allowUnsigned && <div className="banner warn" role="alert">Anyone can then send a made-up receipt and unlock paid features. Only turn this on for a development server, never in production.</div>}
               </div>
