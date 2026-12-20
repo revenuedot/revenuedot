@@ -14,7 +14,7 @@ import type { ServerExtension } from "./extensions.js";
 import { archiveStoreFor, baseDeps, googleOAuthFor, stripeConnectFor, mailerFor, publicUrlFor, stores, type Env, type ExecutionContext, type ScheduledController } from "./worker-deps.js";
 import { billingConfigFromEnv } from "./services/billing/stripe.js";
 import { journeyConfig } from "./services/journeys.js";
-import { CRON_URL, cronRequest, isCronRequest } from "./cron-relay.js";
+import { CRON_URL, isCronRequest, relayCron, serveCron } from "./cron-relay.js";
 export { AssistantAgent } from "./assistant-agent.worker.js";
 export type { Env } from "./worker-deps.js";
 
@@ -80,8 +80,7 @@ export default {
     // The cron, relayed here by scheduled() so it runs where this Worker is placed (cron-relay.ts).
     if (req.url === CRON_URL) {
       if (!(await isCronRequest(req, env.REVENUEDOT_SIGNING_KEY, Date.now()))) return new Response("Not found", { status: 404 });
-      await runCron(env);
-      return new Response(null, { status: 204 });
+      return serveCron(() => runCron(env), (p) => ctx.waitUntil(p));
     }
     const url = new URL(req.url);
     // api.revenuedot.app is all API; on the dashboard host (app.revenuedot.app, localhost) only the API paths are, the rest is
@@ -113,20 +112,8 @@ export default {
    * app's own dependencies and so run in a request scope on this connection.
    */
   async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil((async () => {
-      // The work runs in the Worker's placed fetch handler, next to Postgres (cron-relay.ts); here only if that fails.
-      if (env.SELF && env.REVENUEDOT_SIGNING_KEY) {
-        try {
-          const res = await env.SELF.fetch(await cronRequest(env.REVENUEDOT_SIGNING_KEY, Date.now()));
-          await res.body?.cancel().catch(() => {});
-          if (res.ok) return;
-          console.error(`cron relay answered ${res.status}; running here`);
-        } catch (e) {
-          console.error("cron relay failed; running here", e);
-        }
-      }
-      await runCron(env);
-    })());
+    // The work runs in the Worker's placed fetch handler, next to Postgres (cron-relay.ts); here only if it never started there.
+    ctx.waitUntil(relayCron(env.SELF, env.REVENUEDOT_SIGNING_KEY, Date.now(), () => runCron(env)));
   },
 };
 

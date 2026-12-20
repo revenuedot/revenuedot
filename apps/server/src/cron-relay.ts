@@ -40,3 +40,38 @@ const equal = (a: string, b: string) => {
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 };
+
+/**
+ * The Worker's side: accepts at once (202) and runs the cron while the response streams, so the caller never mistakes a
+ * run that started and then failed for one that never arrived (and runs the work a second time).
+ */
+export function serveCron(run: () => Promise<unknown>, waitUntil: (p: Promise<unknown>) => void): Response {
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const work = (async () => {
+    const out = writable.getWriter();
+    const say = (s: string) => out.write(new TextEncoder().encode(s)).catch(() => {});
+    try { await run(); await say("done\n"); } catch (e) { console.error("cron failed", e); await say("failed\n"); } finally { await out.close().catch(() => {}); }
+  })();
+  waitUntil(work);
+  return new Response(readable, { status: 202, headers: { "content-type": "text/plain" } });
+}
+
+/**
+ * The cron's side: relays the work to the Worker itself and waits for it. Runs it here only when the relay never
+ * started it (no binding or key, a throw before an answer, or any answer but 202, such as an older version's 404).
+ * Returns where the work ran.
+ */
+export async function relayCron(self: { fetch: (req: Request) => Promise<Response> } | undefined, secret: string | undefined, nowMs: number, runHere: () => Promise<unknown>): Promise<"relayed" | "here"> {
+  if (self && secret) {
+    let res: Response | null = null;
+    try { res = await self.fetch(await cronRequest(secret, nowMs)); } catch (e) { console.error("cron relay failed; running here", e); }
+    if (res?.status === 202) {
+      // Accepted: the Worker runs it. Waiting for the end keeps this invocation (and its logs) open; a cut stream is not a rerun.
+      await res.text().catch(() => {});
+      return "relayed";
+    }
+    if (res) { console.error(`cron relay answered ${res.status}; running here`); await res.body?.cancel().catch(() => {}); }
+  }
+  await runHere();
+  return "here";
+}

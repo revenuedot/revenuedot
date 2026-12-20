@@ -326,8 +326,9 @@ as `EXPORTS`.
 - Cloudflare does not place `scheduled()` handlers ([Placement](https://developers.cloudflare.com/workers/configuration/placement/)):
   the every-minute cron ran on any machine, where each query took 100 to 180 ms (seen 2026-12-20 during App Store history
   imports). So `scheduled()` sends a signed request to the Worker itself through the `SELF` service binding, and the
-  placed `fetch()` handler runs the tick and the scheduled jobs (`src/cron-relay.ts`). If that request fails, the cron runs
-  the work where it is.
+  placed `fetch()` handler accepts it at once (202) and runs the tick and the scheduled jobs while the response streams
+  (`src/cron-relay.ts`). Only a relay that never started (a throw before an answer, or any answer but 202, such as an older
+  version's 404 during a deploy) makes the cron run the work where it is. Cron logs appear under that `fetch` request.
 - Hyperdrive query caching is off on the config `revenuedot` (`caching.disabled`, set 2026-12-14). Hyperdrive never
   invalidates a cached read after a write, so a cached read could show entitlements from before a purchase.
 - Each request opens its own Postgres connection (Hyperdrive pools). Webhook deliveries kicked by a request run after
