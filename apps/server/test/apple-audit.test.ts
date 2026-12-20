@@ -561,4 +561,24 @@ describe("the daily App Store audit: round 2", () => {
     expect(types.filter((t) => t === "PRODUCT_CHANGE")).toHaveLength(1);
     expect(types.filter((t) => t === "RENEWAL")).toHaveLength(1);
   });
+
+  it("announces an upgrade RevenueDot never heard of with the renewal, and books no refund for the upgraded period", async () => {
+    const m1 = transaction({ transactionId: "4300000001", purchaseDate: NOW - 20 * DAY, originalPurchaseDate: NOW - 20 * DAY, expiresDate: NOW + 10 * DAY, signedDate: NOW - 20 * DAY });
+    const up = { ...m1, isUpgraded: true, revocationDate: NOW - 2 * DAY, revocationReason: 0, signedDate: NOW - 2 * DAY } as AppleTransaction;
+    const a2 = transaction({ transactionId: "4300000002", originalTransactionId: "4300000001", productId: "pro_annual", purchaseDate: NOW - 2 * DAY, originalPurchaseDate: NOW - 20 * DAY, expiresDate: NOW + 363 * DAY, price: 39990, signedDate: NOW - 2 * DAY });
+    const mock = mockApple({ "4300000001": { txs: [up, a2], status: 1, renewal: renewalInfo({ originalTransactionId: "4300000001", productId: "pro_annual", autoRenewProductId: "pro_annual" }) } });
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW - 20 * DAY + 60_000);
+    expect((await h.notify(await notificationBody(pki, "SUBSCRIBED", "INITIAL_BUY", m1, renewalInfo({ originalTransactionId: "4300000001" }), { signedDate: h.now().getTime() }))).status).toBe(200);
+    // The UPGRADE notification never arrived.
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    expect(await pass(h, deps)).toMatchObject({ status: "done", healed: 1, remaining: 0 });
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const types = (await deliveredOf(h, (e) => e.original_transaction_id === "4300000001")).map((e) => e.type);
+    expect(types.filter((t) => t === "PRODUCT_CHANGE")).toHaveLength(1);
+    const refunds = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.storeTransactionId, "4300000001"), eq(schema.transactions.kind, "refund")));
+    expect(refunds).toEqual([]);
+  });
 });

@@ -208,10 +208,10 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
       const prev = found.earlier.filter((t) => t.purchaseDate <= before.purchaseDate.getTime() + 60_000).sort((a, b) => b.purchaseDate - a.purchaseDate)[0];
       if (prev) {
         const v = fromTransaction(prev, { store, detectedAt: now }) as VerifiedSubscription;
-        // Unversioned: Apple signed this copy before the import wrote the row, and it only corrects that same period. It
-        // renewed into Apple's latest product (a scheduled change, already announced, stays), and an upgrade's prorated
-        // end is no refund.
-        storedPeriod = { ...v, storeVersion: undefined, chainTransactionIds: p.chainTransactionIds, autoRenewProductId: p.productIdentifier,
+        // Unversioned: Apple signed this copy before the import wrote the row, and it only corrects that same period. The
+        // product change RevenueDot knew of stays as it is (one it announced is not announced again; one it never knew is
+        // announced with the renewal), and an upgrade's prorated end is no refund.
+        storedPeriod = { ...v, storeVersion: undefined, chainTransactionIds: p.chainTransactionIds, autoRenewProductId: before.autoRenewProductId,
           ...(prev.isUpgraded ? { refundedAt: null } : {}) };
       }
     }
@@ -303,9 +303,9 @@ async function stored(db: Deps["db"], projectId: string, p: VerifiedPurchase) {
     const state = JSON.stringify([row.customerId, row.storeKey, row.storeTransactionId, row.productIdentifier, row.periodType, row.ownershipType, row.autoRenewProductId,
       t(row.expiresDate), t(row.gracePeriodExpiresDate), t(row.refundedAt), t(row.unsubscribeDetectedAt), t(row.billingIssuesDetectedAt), t(row.expiredEventAt),
       t(row.billingRetryEndedAt), row.periodType, row.offerType, row.priceAmount, row.priceCurrency, row.originalTransactionId]);
-    return { id: row.id, customerId: row.customerId, transactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, end, refunded: !!row.refundedAt, state };
+    return { id: row.id, customerId: row.customerId, transactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, autoRenewProductId: row.autoRenewProductId, end, refunded: !!row.refundedAt, state };
   }
   const [row] = await db.select().from(N).where(and(eq(N.projectId, projectId), eq(N.store, p.store), eq(N.storeTransactionId, p.storeTransactionId))).limit(1);
   if (!row) return null;
-  return { id: row.id, customerId: row.customerId, transactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, end: null as Date | null, refunded: !!row.refundedAt, state: JSON.stringify([row.customerId, row.productIdentifier, t(row.refundedAt)]) };
+  return { id: row.id, customerId: row.customerId, transactionId: row.storeTransactionId, purchaseDate: row.purchaseDate, autoRenewProductId: null as string | null, end: null as Date | null, refunded: !!row.refundedAt, state: JSON.stringify([row.customerId, row.productIdentifier, t(row.refundedAt)]) };
 }
