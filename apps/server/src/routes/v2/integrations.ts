@@ -3,7 +3,7 @@ import { z } from "zod";
 import { newId } from "@revenuedot/core";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
-import { outboundUrlProblem } from "../../services/outbound.js";
+import { webhookUrlProblem } from "../../services/webhooks.js";
 import { body, notFound, paginate, paramError, scope, type V2Router } from "./common.js";
 
 /** RevenueCat's v2 event type names (lower case). We store the webhook payload names (upper case). */
@@ -66,7 +66,7 @@ export function integrationRoutes(r: V2Router, deps: Deps) {
   // network: metadata addresses never, private and loopback ones only on a self-hosted server (services/outbound.ts).
   const checkUrl = (u: string | undefined) => {
     if (u === undefined) return;
-    const problem = outboundUrlProblem(u, deps.edition === "cloud");
+    const problem = webhookUrlProblem(u, deps.edition === "cloud");
     if (problem) throw paramError(`url ${problem}.`, "url");
   };
   const types = (t: readonly string[] | undefined) => (t === undefined ? undefined : t.length ? t.map((x) => x.toUpperCase()) : null);

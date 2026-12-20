@@ -51,15 +51,22 @@ describe("webhook URLs that point at the server's own network", () => {
     expect((await call("POST", `${P}/integrations/webhooks`, { name: "Local", url: "http://127.0.0.1:8080/hook" })).status).toBe(201);
   });
 
-  it("refuses loopback, private and plain http URLs on Cloud", async () => {
+  it("refuses loopback and private URLs on Cloud, and keeps plain http to a public host", async () => {
     h = await harness();
     const call = server({ edition: "cloud" });
-    for (const url of ["https://127.0.0.1/hook", "https://localhost/hook", "https://10.0.0.5/hook", "https://192.168.1.10/hook", "https://172.16.0.1/hook", "https://[::1]/hook", "http://hooks.example.com/a"]) {
+    for (const url of ["https://127.0.0.1/hook", "https://localhost/hook", "https://10.0.0.5/hook", "https://192.168.1.10/hook", "https://172.16.0.1/hook", "https://[::1]/hook", "http://10.0.0.5/hook", "http://localhost:8080/hook"]) {
       const r = await call("POST", `${P}/integrations/webhooks`, { name: "Internal", url });
       expect(r.status, url).toBe(400);
       expect(r.body.param).toBe("url");
     }
     expect((await call("POST", `${P}/integrations/webhooks`, { name: "Public", url: "https://hooks.example.com/a" })).status).toBe(201);
+    const plain = await call("POST", `${P}/integrations/webhooks`, { name: "Testing", url: "http://hooks.example.com/a" });
+    expect(plain.status).toBe(201);
+    // ...and it is delivered on Cloud's job runs.
+    const ep = recorder();
+    await server()("POST", `${P}/integrations/webhooks/${plain.body.id}/test`);
+    await tick(h.db, h.now(), ep.f, { strictUrls: true });
+    expect(ep.seen.map((x) => x.url)).toEqual(["http://hooks.example.com/a"]);
   });
 
   it("checks the URL again before every attempt: a saved metadata URL is never fetched, nor a private one on Cloud", async () => {

@@ -91,6 +91,15 @@ export async function readCapped(res: Response, max = RESPONSE_LOG_CHARS): Promi
 }
 
 /**
+ * Why a webhook may not be sent to this URL, or null. Plain http to a public host stays allowed, also on Cloud (the
+ * dashboard offers it for testing, and saved webhooks use it): only the host decides, as in outboundUrlProblem().
+ */
+export function webhookUrlProblem(raw: string, strictUrls: boolean): string | null {
+  const problem = outboundUrlProblem(raw, strictUrls);
+  return problem && strictUrls && /^http:/i.test(raw) ? outboundUrlProblem(raw.replace(/^http:/i, "https:"), strictUrls) : problem;
+}
+
+/**
  * Sends one delivery attempt. Only HTTP 200 counts as delivered. The URL is checked before every attempt (rows saved
  * before the check existed, `strictUrls` on Cloud) and redirects are not followed: a 3xx is a failed attempt whose body is
  * not kept, so an endpoint cannot bounce the request to the server's own network and have the answer shown.
@@ -110,7 +119,7 @@ export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetc
   let status: number | null = null;
   let error: string | null = null;
   let responseBody: string | null = null;
-  const refused = outboundUrlProblem(row.h.url, strictUrls);
+  const refused = webhookUrlProblem(row.h.url, strictUrls);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
