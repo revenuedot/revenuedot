@@ -52,9 +52,10 @@ describe("webhook delivery details", () => {
     expect(d.body.request.body).toBe(ep.seen[0]!.body);
     expect(JSON.parse(d.body.request.body)).toMatchObject({ api_version: "1.0", event: { type: "TEST", id: t.event_id } });
     expect(d.body.request.headers).toContainEqual({ name: "Authorization", value: "Bearer ••••••••" });
-    expect(d.body.request.headers).toContainEqual({ name: "X-RevenueCat-Webhook-Signature", value: ep.seen[1]!.headers.get("X-RevenueCat-Webhook-Signature") });
+    expect(d.body.request.headers).toContainEqual({ name: "X-RevenueDot-Webhook-Signature", value: ep.seen[1]!.headers.get("X-RevenueDot-Webhook-Signature") });
+    expect(d.body.request.headers).toContainEqual({ name: "X-RevenueCat-Webhook-Signature", value: ep.seen[1]!.headers.get("X-RevenueDot-Webhook-Signature") });
     const [first, second] = d.body.attempt_log;
-    expect(first).toMatchObject({ response_status: 500, error: "HTTP 500", signature: ep.seen[0]!.headers.get("X-RevenueCat-Webhook-Signature") });
+    expect(first).toMatchObject({ response_status: 500, error: "HTTP 500", signature: ep.seen[0]!.headers.get("X-RevenueDot-Webhook-Signature") });
     expect(first.response_ms).toBeGreaterThanOrEqual(0);
     expect(first.response_body.length).toBeLessThanOrEqual(4096);
     // The webhook's whole Authorization value is a secret; other bearer tokens and secret keys are masked too.

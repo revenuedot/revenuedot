@@ -71,22 +71,5 @@ export function clusterSettingsFromEnv(env: Record<string, string | undefined>):
   };
 }
 
-/**
- * `/healthz` (liveness: the process answers; never touches the database, so a database blip restarts no pod) and
- * `/readyz` (readiness: the database answers within 2 seconds and the replica is not draining). Null for other paths.
- */
-export async function healthResponse(path: string, state: { draining: () => boolean; ping: () => Promise<unknown> }): Promise<Response | null> {
-  const headers = { "content-type": "application/json", "cache-control": "no-store" };
-  if (path === "/healthz") return new Response(JSON.stringify({ status: "ok" }), { headers });
-  if (path !== "/readyz") return null;
-  if (state.draining()) return new Response(JSON.stringify({ status: "draining" }), { status: 503, headers });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([state.ping(), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout")), 2_000); })]);
-    return new Response(JSON.stringify({ status: "ok" }), { headers });
-  } catch {
-    return new Response(JSON.stringify({ status: "database_unavailable" }), { status: 503, headers });
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// Health endpoints moved to health.ts so the Worker can use them too.
+export { healthResponse } from "./health.js";

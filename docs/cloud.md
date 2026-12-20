@@ -163,6 +163,80 @@ The site's build reads the docs repo at `../docs` (override with `DOCS_DIR`). `c
 `astro build` without the Pagefind step, so the site's deploy script runs its own build and packages `dist/` with the
 Cloudflare Vite plugin.
 
+## Monitoring and alerts
+
+Better Stack watches RevenueDot Cloud (monitor group **RevenueDot**). Every alert goes to the on-call owner through the
+team's escalation policy; SSL certificates are checked 14 days and the domain 30 days before they expire.
+
+| Check | What must hold | Every |
+| --- | --- | --- |
+| RevenueDot API and database | `GET https://api.revenuedot.app/readyz` answers `{"status":"ok"}`: the Worker runs `select 1` on Postgres through Hyperdrive (query caching is off, so it reaches the database) and answers 503 `database_unavailable` after 2 seconds | 60 s from 4 regions, 60 s confirmation |
+| RevenueDot SDK offerings | `GET https://api.revenuedot.app/v1/offerings` with a live app's public SDK key answers its offerings (`"current_offering_id"`): the SDK's own offerings handler (key lookup, catalog, targeting). Without an app user id it writes no customer | 60 s, 60 s confirmation |
+| RevenueDot dashboard | `https://app.revenuedot.app/login` serves the single-page app (`<title>RevenueDot</title>`) | 180 s |
+| RevenueDot cron (heartbeat) | The every-minute cron (App Store notification imports and reconcile, expirations, webhook and integration deliveries, notification forward retries) pings the heartbeat after each run that finished, or `<url>/fail` after one whose tick or scheduled jobs threw | alerts after 6 minutes without a ping, or at once on `/fail` |
+
+- **`/healthz` and `/readyz`** are answered on every host by both the Worker (`entry.worker.ts`) and the Node server
+  (`health.ts`). `/healthz` never touches the database. The read-only smoke test after each deploy checks `/readyz`.
+- **Heartbeat URL:** the Worker secret `REVENUEDOT_HEARTBEAT_URL` (not declared in `cloudflare.config.ts`, so deploys keep
+  it). Only an https URL is used; a ping waits at most 5 seconds and never fails the cron. Self-hosted servers take the same
+  variable: the replica holding the job lock pings after each run. To rotate it, copy the heartbeat's URL in Better Stack
+  and `printf %s "$URL" | cf workers secrets put REVENUEDOT_HEARTBEAT_URL --worker revenuedot`.
+- **Proving an alert:** pause the heartbeat's pings (or point a monitor at a path that answers 404) and check that Better
+  Stack opens an incident and notifies the owner, then resolve it. Done on 2026-12-20 for each check above.
+
+## Backups and restore
+
+Production Postgres is the Railway service `Postgres` in the `production` environment (volume `postgres-volume`).
+
+**Backups (Railway volume backups, on since 2026-12-20):**
+
+| Schedule | When (UTC) | Kept |
+| --- | --- | --- |
+| Daily | 21:13 | 6 days |
+| Weekly | Saturday 05:14 | 27 days |
+| Monthly | 1st, 22:56 | 89 days |
+
+They are billed by the gigabyte stored, with no commitment. Before 2026-12-20 production had no schedule, only a manual
+backup from 2026-12-13. See them in Railway → RevenueDot → production → Postgres → Backups, or with the GraphQL query
+`volumeInstanceBackupList(volumeInstanceId)`. A backup is a volume snapshot: it takes about a second and does not pause
+the database.
+
+**What a restore loses, and how to win it back.** A backup is up to 24 hours old. After restoring one:
+- App Store subscriptions: run the App Store history import for each app (`npx revenuedot import apple --to
+  https://api.revenuedot.app --wait`, or Import → App Store in the dashboard). Apple keeps 180 days of notifications, so
+  every notification since the backup is replayed; existing ones are skipped.
+- Every app posts its receipts again on its next launch or purchase (the SDK syncs), which repairs anything else on a
+  customer's next app open.
+- Webhooks and integrations sent after the backup point may be sent again when their events are replayed; receivers
+  deduplicate on `event.id`.
+
+**Path A: restore a Railway backup (the whole database, fastest).** Measured on 2026-12-20 in the `development`
+environment with a fresh backup of its volume: the restore staged a new service in 40 seconds, it was running 13 seconds
+after the change was committed, and a table written just before the backup came back intact (12,345 rows, same md5).
+1. Railway → production → Postgres → Backups → pick the backup → **Restore**. Choose the same service (in place: same
+   host and password, so Hyperdrive and `CLOUD_DATABASE_URL` need no change) when the database is damaged, or a new service
+   to read an old copy next to the live one. The API equivalent is `volumeInstanceBackupRestore(volumeInstanceId,
+   volumeInstanceBackupId, destination: IN_PLACE | NEW_SERVICE)`.
+2. Review the staged change (it should touch only that service) and **Deploy** it (`environmentPatchCommitStaged`).
+3. Check `https://api.revenuedot.app/readyz`, then win back the gap as above.
+4. A new service has no public TCP proxy. To use it as production, add one in its Networking settings, update the
+   Hyperdrive config `revenuedot` to its host and port, the GitHub `production` secret `CLOUD_DATABASE_URL`, the password
+   manager copy and `~/.config/revenuedot/prod.env`.
+
+**Path B: a logical copy (any Postgres, any environment).** `pg_dump` at one exported snapshot, then `pg_restore`. Drill
+on 2026-12-20: production dumped in 23 seconds (38 MB, custom format), restored in 28 seconds into a new database on the
+development server, and every one of the 135 tables had the same row count as the snapshot (386,317 rows, 54 migrations);
+the copy was then dropped. About one minute in all. The client tools must be the server's major version or newer
+(Postgres 18: `/opt/homebrew/opt/libpq/bin`).
+1. Open a read-only repeatable-read session on production and keep it open:
+   `begin isolation level repeatable read read only; select pg_export_snapshot();`
+2. Count every table in that session (`select count(*) from <table>` for each row of `pg_tables`).
+3. `pg_dump "$CLOUD_DATABASE_URL" --snapshot=<id> -Fc --no-owner --no-privileges -f prod.dump`, then `commit` the session.
+4. `create database rd_restore_drill` on the target server and
+   `pg_restore -d <its URL> -j 4 --no-owner --no-privileges prod.dump`.
+5. Count every table again and compare; for a real restore, point Hyperdrive and `CLOUD_DATABASE_URL` at it as in path A,
+   step 4. For a drill, drop the database and delete the dump.
+
 ## Voice agent
 
 The sales voice agent runs on ElevenLabs (agent `agent_0801m3xdj6pqffnshp716p97jccc`, Twilio number

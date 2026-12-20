@@ -122,7 +122,7 @@ export function DeliveryDrawer({ path, title, onClose, onRetry, canRetry }: { pa
                         </div>
                         {a.error && a.error !== `HTTP ${a.response_status}` && <p className="drawer-err">{a.error}</p>}
                         {a.request && a.request !== (typeof d.request === "string" ? d.request : null) && <p className="mono subtle drawer-url">{a.request}</p>}
-                        {a.signature && <p className="mono subtle drawer-url">X-RevenueCat-Webhook-Signature: {a.signature}</p>}
+                        {a.signature && <p className="mono subtle drawer-url">X-RevenueDot-Webhook-Signature: {a.signature}</p>}
                         <CodeBlock label="Response body (first 4 KB)" code={a.response_body ? pretty(a.response_body) : "(empty)"} />
                       </li>
                     ))}
