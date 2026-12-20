@@ -1,10 +1,9 @@
 import { Hono } from "hono";
-import { eq } from "drizzle-orm";
 import { MAX_REWARD_AMOUNT, parseAdMobCallback, parseRewardCustomData } from "@revenuedot/core/ads";
-import { schema } from "@revenuedot/db";
 import type { Deps } from "../context.js";
 import { KeysUnavailable, verifyAdMobCallback } from "../services/ads/admob-ssv.js";
 import { recordReward } from "../services/ads/rewards.js";
+import { appByPublicKey } from "../services/auth.js";
 import { publicOrigin } from "./oauth.js";
 
 /**
@@ -35,7 +34,7 @@ export function adsPublicRoutes(deps: Deps) {
     const custom = parseRewardCustomData(p.custom_data);
     // Nothing to record without the SDK's token: answer 200 so Google stops retrying a callback that can never succeed.
     if (!custom) { console.warn("AdMob SSV: custom_data is not a RevenueDot reward verification token; ignored."); return c.json({ ok: true, recorded: false, reason: "invalid_custom_data" }); }
-    const [app] = await db.select().from(schema.apps).where(eq(schema.apps.publicKey, custom.apiKey)).limit(1);
+    const app = await appByPublicKey(db, custom.apiKey);
     if (!app) return c.json({ ok: true, recorded: false, reason: "unknown_api_key" });
     const ts = Number(p.timestamp);
     const now = deps.now();

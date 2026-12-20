@@ -372,6 +372,13 @@
       "when": 1797728381182,
       "tag": "0055_apple_history",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797752873798,
+      "tag": "0056_app_legacy_public_keys",
+      "breakpoints": true
     }
   ]
 }

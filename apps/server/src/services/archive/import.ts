@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { newId } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { fromBase64, toBase64 } from "../signing.js";
@@ -82,8 +82,9 @@ export async function planImport(db: DB, m: Manifest, o: { importId?: string; us
   if (existing && !mine && existing.moveState !== "forwarded") conflicts.push(`A project with id ${pid} already exists on this server and is not a moved-away copy. Delete it first, or move into another server.`);
   const keys = (m.summary?.apps ?? []).map((a) => a.public_key).filter(Boolean);
   if (keys.length) {
-    const taken = await db.select({ key: schema.apps.publicKey }).from(schema.apps).where(and(inArray(schema.apps.publicKey, keys), ne(schema.apps.projectId, pid)));
-    for (const k of taken) conflicts.push(`The SDK key ${k.key.slice(0, 12)}… is used by another project on this server.`);
+    const taken = await db.select({ key: schema.apps.publicKey, legacy: schema.apps.legacyPublicKeys }).from(schema.apps)
+      .where(and(or(inArray(schema.apps.publicKey, keys), sql`${schema.apps.legacyPublicKeys} && ARRAY[${sql.join(keys.map((k) => sql`${k}`), sql`, `)}]::text[]`), ne(schema.apps.projectId, pid)));
+    for (const k of new Set(taken.flatMap((t) => [t.key, ...t.legacy]).filter((k) => keys.includes(k)))) conflicts.push(`The SDK key ${k.slice(0, 12)}… is used by another project on this server.`);
   }
   if (m.summary?.web_slug) {
     const [s] = await db.select({ p: schema.webDomains.projectId }).from(schema.webDomains).where(and(eq(schema.webDomains.slug, m.summary.web_slug), ne(schema.webDomains.projectId, pid)));
