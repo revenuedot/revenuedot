@@ -337,8 +337,9 @@ describe("signed responses from the server", () => {
     const keys = await generateSigningKeyPair();
     const call = serverWith(keys.privateKey);
     const now = h.now();
-    // iOS sends X-Headers-Hash (X-Is-Sandbox is a default header) and no nonce on this path; Android sends neither.
-    const ios = await call({ path: "/v1/config/app", headers: { "X-Is-Sandbox": "true", "X-Headers-Hash": headersHashHeader([["X-Is-Sandbox", "true"]]) } });
+    // A static signature on this path (needsNonceForSigning false): no nonce and no headers hash
+    // (purchases-ios HTTPRequest+Signing.swift), the default X-Is-Sandbox header and an empty ETag. Android sends neither header.
+    const ios = await call({ path: "/v1/config/app", headers: { "X-Is-Sandbox": "true", "X-RevenueCat-ETag": "" } });
     expect(ios.res.status).toBe(200);
     expect(ios.res.headers.get("content-type")).toMatch(/^application\/json/);
     expect(JSON.parse(new TextDecoder().decode(ios.body))).toMatchObject({ domain: "app", active_topics: ["sources", "ui_config", "workflows"] });
