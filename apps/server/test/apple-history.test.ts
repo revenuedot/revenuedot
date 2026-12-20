@@ -216,6 +216,19 @@ describe("importing an App Store app's notification history", () => {
     expect(await h.db.select().from(schema.customers)).toHaveLength(3);
   });
 
+  it("never claims a run while a tick holds another run of the same app", async () => {
+    const mock = mockApple({ history: await history() });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const { run } = await queueAppleHistoryImport(deps, await app(h), "api");
+    // An overlapping cron run holds the first run; the next one only finds its twin due.
+    await h.db.update(schema.appleHistoryImports).set({ status: "running", nextAttemptAt: new Date(NOW + 2 * 60_000) }).where(eq(schema.appleHistoryImports.id, run.id));
+    await h.db.insert(schema.appleHistoryImports).values({ id: "ahi_twin2", projectId: "proj1", appId: APP_ID, trigger: "api", startDate: new Date(NOW - 179 * DAY), endDate: new Date(NOW), nextAttemptAt: new Date(NOW), createdAt: new Date(NOW) });
+    expect((await processAppleHistoryImports(deps, h.now())).runs).toBe(0);
+    expect((await h.db.select().from(schema.appleHistoryImports).where(eq(schema.appleHistoryImports.id, "ahi_twin2")))[0]!.status).toBe("queued");
+  });
+
   it("running it again changes nothing", async () => {
     const mock = mockApple({ history: await history() });
     h = await appleHarness({ credentials: creds(), fetch: mock.fetch });

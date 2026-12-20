@@ -134,8 +134,10 @@ export async function processAppleHistoryImports(deps: Deps, now: Date, opts: { 
 export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: number) {
   const started = Date.now();
   const { db } = deps;
+  // Never beside another run of the same app that a tick holds (overlapping cron runs, two queued at once).
+  const sibling = sql`NOT EXISTS (SELECT 1 FROM "apple_history_imports" o WHERE o."app_id" = ${H.appId} AND o."id" <> ${H.id} AND o."status" = 'running' AND o."next_attempt_at" > ${now.toISOString()}::timestamptz)`;
   const [run] = await db.update(H).set({ status: "running", nextAttemptAt: new Date(now.getTime() + LEASE_MS), startedAt: sql`coalesce(${H.startedAt}, ${now.toISOString()}::timestamptz)` })
-    .where(and(eq(H.id, runId), inArray(H.status, ACTIVE), lte(H.nextAttemptAt, now))).returning();
+    .where(and(eq(H.id, runId), inArray(H.status, ACTIVE), lte(H.nextAttemptAt, now), sibling)).returning();
   if (!run) return null;
   const work = { pages: 0, notifications: 0, settled: 0 };
   const save = (set: RunUpdate) => db.update(H).set(set).where(eq(H.id, run.id));
