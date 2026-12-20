@@ -685,6 +685,46 @@ describe("importing history: round 2", () => {
     expect((await h.db.select().from(schema.webhookDeliveries)).length).toBeGreaterThan(before);
   });
 
+  it("never walks a RevenueCat-imported chain back to an older state of the same period", async () => {
+    // user1's period started on day 0, auto-renew went off on day 2 and Apple refunded it on day 5; the import (day 10)
+    // has all of that but no store version. Apple's history replays the period's notifications from day 0.
+    const t1 = transaction({ transactionId: "9700000001", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
+    const refunded = { ...t1, revocationDate: T0 + 5 * DAY, revocationReason: 0, signedDate: T0 + 5 * DAY };
+    const mock = mockApple({ history: [
+      await note("SUBSCRIBED", "INITIAL_BUY", t1, T0 + 1000),
+      await note("DID_CHANGE_RENEWAL_STATUS", "AUTO_RENEW_DISABLED", t1, T0 + 2 * DAY, renewalInfo({ originalTransactionId: "9700000001", autoRenewStatus: 0 })),
+      await note("REFUND", undefined, refunded as AppleTransaction, T0 + 5 * DAY, renewalInfo({ originalTransactionId: "9700000001", autoRenewStatus: 0 })),
+    ] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(T0 + 10 * DAY);
+    const { key } = await createSecretKey(h.db, "proj1", "import");
+    const res = await h.request("/v2/projects/proj1/import/customers", { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ customers: [{
+      id: "user1", first_seen_at: T0, last_seen_at: T0 + DAY,
+      subscriptions: [{ source_id: "sub_rc_r", app_id: APP_ID, store: "app_store", product_identifier: "pro_monthly", environment: "production",
+        starts_at: T0, current_period_starts_at: T0, current_period_ends_at: T0 + 30 * DAY, status: "expired", auto_renewal_status: "will_not_renew",
+        refunded_at: T0 + 5 * DAY, store_subscription_identifier: "9700000001", original_transaction_id: "9700000001", price: { amount: 9.99, currency: "USD" },
+        transactions: [{ id: "9700000001", purchased_at: T0, revenue_usd: 9.99 }] }],
+    }] }) });
+    expect(res.status).toBe(200);
+    const before = { s: (await subs(h))[0]!, t: await txns(h), e: (await h.db.select().from(schema.events)).length };
+    expect(before.s.refundedAt).not.toBeNull();
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    // One page at a time, checking the chain never loses its refund on the way.
+    for (let i = 0; i < 5; i++) {
+      const r = await processAppleHistoryImports(deps, h.now(), { budgetMs: 2500 });
+      expect((await subs(h))[0]!.refundedAt).not.toBeNull();
+      const ent = (await h.customerInfo("user1")).subscriber.entitlements.pro;
+      expect(!ent || Date.parse(ent.expires_date) <= h.now().getTime()).toBe(true);
+      if (!r.runs) break;
+    }
+    expect((await runs(h))[0]!.status).toBe("done");
+    expect((await txns(h)).filter((x) => x.kind === "refund_reversal")).toEqual([]);
+    expect((await h.db.select().from(schema.events)).filter((e) => e.type === "UNCANCELLATION" || e.type === "REFUND_REVERSED")).toEqual([]);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+  });
+
   it("keeps a chain the RevenueCat import split after a lapse with its customer when the replay reaches it from before the lapse", async () => {
     // Apple's chain 5000000001 (bought 120 days ago), lapsed, resubscribed as 5000000007, renewed as 5000000009. The import
     // has only the second half, keyed by 5000000007 (not Apple's original), for user1; Apple's lookups 404 here.

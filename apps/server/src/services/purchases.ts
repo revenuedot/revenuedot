@@ -237,8 +237,14 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     // same start with a new transaction id, e.g. Stripe's next invoice for it) only when the store's version of it is
     // not older than the stored one. Without a version on either side the same transaction applies, as before.
     const sameTx = eq(subscriptions.storeTransactionId, p.storeTransactionId);
-    const notOlder = sql`(${subscriptions.storeVersion} IS NULL OR ${versionSql} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
-    const newTxNotOlder = sql`(${subscriptions.storeVersion} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
+    // A replay of store history also takes an unversioned row's last write as its version: a migration import (which has
+    // no store version) holds state as of its run, so a notification for the same period signed before it is older.
+    const notOlder = ctx.quiet && version
+      ? sql`(coalesce(${subscriptions.storeVersion}, ${subscriptions.updatedAt}) <= ${versionSql})`
+      : sql`(${subscriptions.storeVersion} IS NULL OR ${versionSql} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
+    const newTxNotOlder = ctx.quiet && version
+      ? sql`(coalesce(${subscriptions.storeVersion}, ${subscriptions.updatedAt}) <= ${versionSql})`
+      : sql`(${subscriptions.storeVersion} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
     // A request without a version (a StoreKit 1 receipt) for a stored period that has one: a different transaction for the
     // same start applies only when it carries strictly newer data: a later end, or the same end with a later App Store
     // transaction id (Apple numbers them in increasing order). A stale duplicate of an older read stays refused.

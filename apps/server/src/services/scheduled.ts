@@ -22,7 +22,7 @@ export async function runScheduledJobs(deps: Deps, now: Date) {
     try { out.insights = await runInsightsDigest(deps, now); } catch (e) { console.error("scheduled: insights digest failed", e); }
   }
   if (deps.appleHistory !== false) {
-    try { out.appleHistory = await processAppleHistoryImports(deps, now, { budgetMs: deps.appleHistoryBudgetMs }); } catch (e) { console.error("scheduled: apple history imports failed", e); }
+    try { out.appleHistory = await processAppleHistoryImports(deps, now, { budgetMs: deps.appleHistoryBudgetMs ?? 40_000 }); } catch (e) { console.error("scheduled: apple history imports failed", e); }
     try { out.appleReconcile = await reconcileAppleSubscriptions(deps, now); } catch (e) { console.error("scheduled: apple reconcile failed", e); }
   }
   // Daily chart rollups (services/charts/rollups.ts) last, within their budget: a long history continues on the next run.
