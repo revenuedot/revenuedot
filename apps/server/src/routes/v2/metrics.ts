@@ -42,12 +42,16 @@ export async function withoutFamily<T extends LedgerRow>(db: DB, projectId: stri
   const isRefund = (x: LedgerRow) => x.kind === "refund" || x.kind === "refund_reversal";
   const sales = new Map<string, Pick<LedgerRow, "customerId" | "store" | "productIdentifier" | "purchasedAt">>();
   for (const x of rows) if (!isRefund(x)) sales.set(`${x.store}:${x.storeTransactionId}`, x);
-  const missing = [...new Set(rows.filter((x) => isRefund(x) && !sales.has(`${x.store}:${x.storeTransactionId}`)).map((x) => x.storeTransactionId))];
-  if (missing.length) {
-    const T = schema.transactions;
-    for (let i = 0; i < missing.length; i += 500) {
+  // Sales outside the loaded rows, read per store so the lookup uses the ledger's unique index
+  // (project_id, store, store_transaction_id, kind, occurrence) instead of scanning the project's rows.
+  const missing = new Map<string, Set<string>>();
+  for (const x of rows) if (isRefund(x) && !sales.has(`${x.store}:${x.storeTransactionId}`)) missing.set(x.store, (missing.get(x.store) ?? new Set()).add(x.storeTransactionId));
+  const T = schema.transactions;
+  for (const [store, idSet] of missing) {
+    const ids = [...idSet];
+    for (let i = 0; i < ids.length; i += 500) {
       const found = await db.select({ customerId: T.customerId, store: T.store, productIdentifier: T.productIdentifier, purchasedAt: T.purchasedAt, storeTransactionId: T.storeTransactionId }).from(T)
-        .where(and(eq(T.projectId, projectId), eq(T.isSandbox, sandbox), inArray(T.storeTransactionId, missing.slice(i, i + 500)), inArray(T.kind, SALE_KINDS)));
+        .where(and(eq(T.projectId, projectId), eq(T.store, store), inArray(T.storeTransactionId, ids.slice(i, i + 500)), inArray(T.kind, SALE_KINDS), eq(T.isSandbox, sandbox)));
       for (const f of found) sales.set(`${f.store}:${f.storeTransactionId}`, f);
     }
   }

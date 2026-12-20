@@ -170,6 +170,30 @@ describe("metrics history", () => {
     expect(subs["2026-08-25"]).toBe(0);
   });
 
+  it("finds a refund's sale outside the loaded rows: a revoked copy bought long ago leaves revenue at 0, an own refund inside a later copy counts", async () => {
+    const at = (d: string) => new Date(`${d}T00:00:00Z`);
+    const { customer: m } = await getOrCreateCustomer(h.db, "proj1", "old_member", h.now());
+    const { customer: o } = await getOrCreateCustomer(h.db, "proj1", "old_own", h.now());
+    await h.db.insert(schema.subscriptions).values([
+      // An annual family copy since Jan (sale booked at $60), revoked Aug 20.
+      { id: "ov", projectId: "proj1", customerId: m.id, appId: "app_ios", store: "app_store", storeKey: "k_ov", productIdentifier: "pro_annual", isSandbox: false,
+        purchaseDate: at("2026-01-10"), originalPurchaseDate: at("2026-01-10"), expiresDate: at("2027-01-10"), refundedAt: at("2026-08-20"), periodType: "normal", ownershipType: "FAMILY_SHARED", storeTransactionId: "t_ov" },
+      // A family copy since Aug 15 for a customer whose own January purchase was refunded Aug 20.
+      { id: "of", projectId: "proj1", customerId: o.id, appId: "app_ios", store: "app_store", storeKey: "k_of", productIdentifier: "pro_annual", isSandbox: false,
+        purchaseDate: at("2026-08-15"), originalPurchaseDate: at("2026-08-15"), expiresDate: at("2027-08-15"), periodType: "normal", ownershipType: "FAMILY_SHARED", storeTransactionId: "t_of" },
+    ]);
+    const row = (id: string, customerId: string, kind: string, d: string, usd: number, tx: string) => ({ id, projectId: "proj1", customerId, appId: "app_ios", store: "app_store",
+      storeTransactionId: tx, productIdentifier: "pro_annual", kind, purchasedAt: at(d), expiresAt: kind === "refund" ? null : at("2027-01-10"), revenueUsd: usd });
+    await h.db.insert(schema.transactions).values([
+      row("ov", m.id, "purchase", "2026-01-10", 60, "t_ov"), row("ovr", m.id, "refund", "2026-08-20", -60, "t_ov"),
+      row("oo", o.id, "purchase", "2026-01-10", 60, "t_oo"), row("oor", o.id, "refund", "2026-08-20", -60, "t_oo"),
+    ]);
+    const m3 = Object.fromEntries((await call("GET", `${P}/metrics/overview`)).body.metrics.map((x: any) => [x.id, x.value]));
+    expect(m3.revenue).toBe(-60);
+    expect((await history("metric=revenue&days=28")).body.value).toBe(-60);
+    expect((await call("GET", `${P}/metrics/revenue`, {}, { query: "start_date=2026-08-15&end_date=2026-08-25" })).body.value).toBe(-60);
+  });
+
   it("validates metric, days and environment", async () => {
     expect((await history("metric=churn")).body).toMatchObject({ object: "error", type: "parameter_error", param: "metric" });
     expect((await history("metric=mrr&days=0")).body.param).toBe("days");
