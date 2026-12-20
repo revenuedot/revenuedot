@@ -144,6 +144,32 @@ describe("metrics history", () => {
     expect(subs["2026-08-20"]).toBe(1);
   });
 
+  it("keeps a refund with its sale: a revoked family copy's refund leaves no negative revenue, and a customer's own refund inside a family window counts", async () => {
+    const at = (d: string) => new Date(`${d}T00:00:00Z`);
+    const { customer: m } = await getOrCreateCustomer(h.db, "proj1", "revoked_member", h.now());
+    const { customer: o } = await getOrCreateCustomer(h.db, "proj1", "own_then_family", h.now());
+    await h.db.insert(schema.subscriptions).values([
+      // A family copy booked at the organizer's $10, revoked Aug 20 (its refund row is dated then).
+      { id: "rv", projectId: "proj1", customerId: m.id, appId: "app_ios", store: "app_store", storeKey: "k_rv", productIdentifier: "pro_monthly", isSandbox: false,
+        purchaseDate: at("2026-08-10"), originalPurchaseDate: at("2026-08-10"), expiresDate: at("2026-09-10"), refundedAt: at("2026-08-20"), periodType: "normal", ownershipType: "FAMILY_SHARED", storeTransactionId: "t_rv" },
+      // A family copy from Aug 15 for a customer whose own Aug 10 purchase was refunded Aug 20.
+      { id: "fw", projectId: "proj1", customerId: o.id, appId: "app_ios", store: "app_store", storeKey: "k_fw", productIdentifier: "pro_annual", isSandbox: false,
+        purchaseDate: at("2026-08-15"), originalPurchaseDate: at("2026-08-15"), expiresDate: at("2027-08-15"), periodType: "normal", ownershipType: "FAMILY_SHARED", storeTransactionId: "t_fw" },
+    ]);
+    const row = (id: string, customerId: string, product: string, kind: string, d: string, usd: number, expires: string | null) => ({ id, projectId: "proj1", customerId, appId: "app_ios", store: "app_store",
+      storeTransactionId: `t_${id.replace(/r$/, "")}`, productIdentifier: product, kind, purchasedAt: at(d), expiresAt: expires ? at(expires) : null, revenueUsd: usd });
+    await h.db.insert(schema.transactions).values([
+      row("rv", m.id, "pro_monthly", "purchase", "2026-08-10", 10, "2026-09-10"), row("rvr", m.id, "pro_monthly", "refund", "2026-08-20", -10, null),
+      row("ow", o.id, "pro_annual", "purchase", "2026-08-10", 10, "2027-08-10"), row("owr", o.id, "pro_annual", "refund", "2026-08-20", -10, null),
+    ]);
+    const m2 = Object.fromEntries((await call("GET", `${P}/metrics/overview`)).body.metrics.map((x: any) => [x.id, x.value]));
+    expect(m2.revenue).toBe(0);
+    expect((await history("metric=revenue&days=28")).body.value).toBe(0);
+    expect((await call("GET", `${P}/metrics/revenue`, {}, { query: "start_date=2026-08-05&end_date=2026-09-01" })).body.value).toBe(0);
+    const subs = Object.fromEntries((await history("metric=active_subscriptions&days=14")).body.values.map((v: any) => [v.date, v.value]));
+    expect(subs["2026-08-25"]).toBe(0);
+  });
+
   it("validates metric, days and environment", async () => {
     expect((await history("metric=churn")).body).toMatchObject({ object: "error", type: "parameter_error", param: "metric" });
     expect((await history("metric=mrr&days=0")).body.param).toBe("days");

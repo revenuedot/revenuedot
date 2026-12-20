@@ -1,5 +1,5 @@
 import { commissionModel } from "../../services/commission.js";
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { accessEndsAt, commission, mrrFactor, productKeysFor, revenueFactor, taxShare, type Store } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
@@ -15,25 +15,43 @@ const DAY = 86400_000;
 export const monthlyFactor = mrrFactor;
 
 /**
- * Family Sharing copies of a project's purchases in one environment, as a test of ledger rows: a row of a customer's
- * family-shared product bought while that copy ran ([original purchase, end)). The member made no payment, so these rows
+ * Family Sharing copies of a project's purchases in one environment: ledger rows of a customer's family-shared product
+ * bought while that copy ran ([original purchase, end or Apple's revocation)). The member made no payment, so these rows
  * count in no subscription, trial, MRR or revenue figure, as RevenueCat counts them. Rows booked before family copies were
  * written at $0 still carry the organizer's price; this leaves them out too. A purchase of the same product the customer
- * makes once the copy ended (or Apple revoked it) is theirs and counts.
+ * makes once the copy ended (or Apple revoked it) is theirs and counts. A refund or its reversal goes with its sale (same
+ * store and transaction id): it is dated when it happened, which can lie on the other side of the window.
  */
-export async function familyRows(db: DB, projectId: string, sandbox: boolean): Promise<(x: { customerId: string; store: string; productIdentifier: string; purchasedAt: Date }) => boolean> {
+type LedgerRow = { customerId: string; store: string; productIdentifier: string; purchasedAt: Date; kind: string; storeTransactionId: string };
+const SALE_KINDS = ["purchase", "renewal", "trial", "one_time"];
+
+export async function withoutFamily<T extends LedgerRow>(db: DB, projectId: string, sandbox: boolean, rows: T[]): Promise<T[]> {
   const S = schema.subscriptions;
-  const rows = await db.select({ c: S.customerId, store: S.store, product: S.productIdentifier, from: S.originalPurchaseDate, to: S.expiresDate, revoked: S.refundedAt }).from(S)
+  const copies = await db.select({ c: S.customerId, store: S.store, product: S.productIdentifier, from: S.originalPurchaseDate, to: S.expiresDate, revoked: S.refundedAt }).from(S)
     .where(and(eq(S.projectId, projectId), eq(S.isSandbox, sandbox), eq(S.ownershipType, "FAMILY_SHARED")));
-  if (!rows.length) return () => false;
+  if (!copies.length || !rows.length) return rows;
   const byKey = new Map<string, { from: number; to: number }[]>();
-  for (const r of rows) {
+  for (const r of copies) {
     const k = `${r.c}:${r.store}:${r.product}`;
     // A copy Apple revoked (the member left the family) ends then, not at its period's end.
     const to = Math.min(r.to?.getTime() ?? Infinity, r.revoked?.getTime() ?? Infinity);
     byKey.set(k, [...(byKey.get(k) ?? []), { from: r.from.getTime(), to }]);
   }
-  return (x) => (byKey.get(`${x.customerId}:${x.store}:${x.productIdentifier}`) ?? []).some((w) => x.purchasedAt.getTime() >= w.from && x.purchasedAt.getTime() < w.to);
+  const inCopy = (x: Pick<LedgerRow, "customerId" | "store" | "productIdentifier" | "purchasedAt">) =>
+    (byKey.get(`${x.customerId}:${x.store}:${x.productIdentifier}`) ?? []).some((w) => x.purchasedAt.getTime() >= w.from && x.purchasedAt.getTime() < w.to);
+  const isRefund = (x: LedgerRow) => x.kind === "refund" || x.kind === "refund_reversal";
+  const sales = new Map<string, Pick<LedgerRow, "customerId" | "store" | "productIdentifier" | "purchasedAt">>();
+  for (const x of rows) if (!isRefund(x)) sales.set(`${x.store}:${x.storeTransactionId}`, x);
+  const missing = [...new Set(rows.filter((x) => isRefund(x) && !sales.has(`${x.store}:${x.storeTransactionId}`)).map((x) => x.storeTransactionId))];
+  if (missing.length) {
+    const T = schema.transactions;
+    for (let i = 0; i < missing.length; i += 500) {
+      const found = await db.select({ customerId: T.customerId, store: T.store, productIdentifier: T.productIdentifier, purchasedAt: T.purchasedAt, storeTransactionId: T.storeTransactionId }).from(T)
+        .where(and(eq(T.projectId, projectId), eq(T.isSandbox, sandbox), inArray(T.storeTransactionId, missing.slice(i, i + 500)), inArray(T.kind, SALE_KINDS)));
+      for (const f of found) sales.set(`${f.store}:${f.storeTransactionId}`, f);
+    }
+  }
+  return rows.filter((x) => !inCopy(isRefund(x) ? sales.get(`${x.store}:${x.storeTransactionId}`) ?? x : x));
 }
 
 export interface OverviewValues {
@@ -56,7 +74,8 @@ export async function overviewValues(db: DB, projectId: string, now: Date, envir
   const [subs, products, txns, custs] = await Promise.all([
     db.select().from(schema.subscriptions).where(and(eq(schema.subscriptions.projectId, projectId), eq(schema.subscriptions.isSandbox, sandbox))),
     db.select().from(schema.products).where(eq(schema.products.projectId, projectId)),
-    db.select({ usd: schema.transactions.revenueUsd, customerId: schema.transactions.customerId, store: schema.transactions.store, productIdentifier: schema.transactions.productIdentifier, purchasedAt: schema.transactions.purchasedAt }).from(schema.transactions)
+    db.select({ usd: schema.transactions.revenueUsd, customerId: schema.transactions.customerId, store: schema.transactions.store, productIdentifier: schema.transactions.productIdentifier,
+      purchasedAt: schema.transactions.purchasedAt, kind: schema.transactions.kind, storeTransactionId: schema.transactions.storeTransactionId }).from(schema.transactions)
       .where(and(eq(schema.transactions.projectId, projectId), eq(schema.transactions.isSandbox, sandbox), gte(schema.transactions.purchasedAt, since), lte(schema.transactions.purchasedAt, now))),
     db.select({ firstSeen: schema.customers.firstSeen, lastSeen: schema.customers.lastSeen }).from(schema.customers).where(eq(schema.customers.projectId, projectId)),
   ]);
@@ -67,7 +86,7 @@ export async function overviewValues(db: DB, projectId: string, now: Date, envir
     }
     return null;
   };
-  const family = await familyRows(db, projectId, sandbox);
+  const paid = await withoutFamily(db, projectId, sandbox, txns);
   let trials = 0, active = 0, mrr = 0;
   for (const s of subs) {
     if (s.refundedAt || s.store === "promotional" || s.ownershipType === "FAMILY_SHARED") continue;
@@ -82,7 +101,7 @@ export async function overviewValues(db: DB, projectId: string, now: Date, envir
   }
   return {
     active_trials: trials, active_subscriptions: active, mrr: round2(mrr),
-    revenue: round2(txns.reduce((a, t) => a + (family(t) ? 0 : t.usd), 0)),
+    revenue: round2(paid.reduce((a, t) => a + t.usd, 0)),
     new_customers: custs.filter((c) => c.firstSeen >= since && c.firstSeen <= now).length,
     active_users: custs.filter((c) => c.lastSeen >= since && c.lastSeen <= now).length,
   };
@@ -130,17 +149,15 @@ export function metricsRoutes(r: V2Router, deps: Deps) {
     const type = c.req.query("revenue_type") ?? "revenue";
     if (!["revenue", "revenue_net_of_taxes", "proceeds"].includes(type)) throw paramError("revenue_type must be revenue, revenue_net_of_taxes or proceeds.", "revenue_type");
     const T = schema.transactions;
-    const family = await familyRows(deps.db, c.get("projectId"), false);
-    const rows = await deps.db.select({ id: T.id, store: T.store, usd: T.revenueUsd, appId: T.appId, at: T.purchasedAt, kind: T.kind, country: T.countryCode, taxAmount: T.taxAmount, priceAmount: T.priceAmount,
-      customerId: T.customerId, productIdentifier: T.productIdentifier, purchasedAt: T.purchasedAt }).from(T).where(and(
+    const rows = await withoutFamily(deps.db, c.get("projectId"), false, await deps.db.select({ id: T.id, store: T.store, usd: T.revenueUsd, appId: T.appId, at: T.purchasedAt, kind: T.kind, country: T.countryCode, taxAmount: T.taxAmount, priceAmount: T.priceAmount,
+      customerId: T.customerId, productIdentifier: T.productIdentifier, purchasedAt: T.purchasedAt, storeTransactionId: T.storeTransactionId }).from(T).where(and(
       eq(T.projectId, c.get("projectId")), eq(T.isSandbox, false),
-      gte(T.purchasedAt, new Date(`${start}T00:00:00Z`)), lte(T.purchasedAt, new Date(`${end}T23:59:59.999Z`))));
+      gte(T.purchasedAt, new Date(`${start}T00:00:00Z`)), lte(T.purchasedAt, new Date(`${end}T23:59:59.999Z`)))));
     // Net of taxes takes out the tax inside each price (the store's figure, else the country estimate, core tax.ts);
     // proceeds then take the store commission from what is left, as the Revenue chart does.
     let total = 0;
     const cm = type === "proceeds" ? await commissionModel(deps.db, c.get("projectId")) : null;
     for (const x of rows) {
-      if (family(x)) continue;
       const tax = type === "revenue" ? 0 : taxShare({ store: x.store, country: x.country, taxAmount: x.taxAmount, priceAmount: x.priceAmount });
       total += x.usd * revenueFactor(type, tax, cm ? cm.rate({ ...x, isSandbox: false }) : 0);
     }

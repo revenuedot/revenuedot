@@ -1,6 +1,6 @@
 import { and, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { schema, type DB } from "@revenuedot/db";
-import { familyRows, monthlyFactor, overviewValues, type OverviewValues } from "../routes/v2/metrics.js";
+import { monthlyFactor, overviewValues, withoutFamily, type OverviewValues } from "../routes/v2/metrics.js";
 
 const DAY = 86400_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -73,10 +73,9 @@ const pick = (s: Snapshot, metric: "active_trials" | "active_subscriptions" | "m
  */
 async function ledger(db: DB, projectId: string, now: Date, sandbox: boolean, from: Date) {
   const T = schema.transactions;
-  // Family Sharing copies are left out of every figure, as the live cards leave them out (routes/v2/metrics.ts familyRows).
-  const family = await familyRows(db, projectId, sandbox);
-  const txns = (await db.select().from(T).where(and(eq(T.projectId, projectId), eq(T.isSandbox, sandbox), lte(T.purchasedAt, now),
-    or(gte(T.purchasedAt, from), gte(T.expiresAt, from), isNull(T.expiresAt))))).filter((x) => !family(x));
+  // Family Sharing copies are left out of every figure, as the live cards leave them out (routes/v2/metrics.ts withoutFamily).
+  const txns = await withoutFamily(db, projectId, sandbox, await db.select().from(T).where(and(eq(T.projectId, projectId), eq(T.isSandbox, sandbox), lte(T.purchasedAt, now),
+    or(gte(T.purchasedAt, from), gte(T.expiresAt, from), isNull(T.expiresAt)))));
   const products = await db.select().from(schema.products).where(eq(schema.products.projectId, projectId));
   const refundAt = new Map<string, number>();
   for (const x of txns) if (x.kind === "refund") refundAt.set(`${x.store}:${x.storeTransactionId}`, x.purchasedAt.getTime());
