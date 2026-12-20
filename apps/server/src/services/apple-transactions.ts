@@ -16,7 +16,7 @@ async function bookedFor(db: Deps["db"], projectId: string, store: string, store
   const rows = await db.select({ kind: schema.transactions.kind }).from(schema.transactions)
     .where(and(eq(schema.transactions.projectId, projectId), eq(schema.transactions.store, store), eq(schema.transactions.storeTransactionId, storeTransactionId)));
   return {
-    sold: rows.some((r) => r.kind === "purchase" || r.kind === "renewal" || r.kind === "trial"),
+    sold: rows.some((r) => r.kind === "purchase" || r.kind === "renewal" || r.kind === "trial" || r.kind === "one_time"),
     refunds: rows.filter((r) => r.kind === "refund").length - rows.filter((r) => r.kind === "refund_reversal").length,
   };
 }
@@ -192,13 +192,26 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
   // the window the chain and the ledger do not have yet: the rest of the heal is applied quietly first, so only the refund
   // is announced.
   let refundAlone = false;
+  // A period RevenueDot lacked: the stored one is first brought to Apple's own record of it (its signed transaction, which
+  // renewed, so it was renewing with no billing issue), quietly, so the renewal's events compare with the right period
+  // (a trial's conversion; no false uncancellation from an import's view of it).
+  let storedPeriod: VerifiedPurchase | null = null;
   if (o.newsOnly) {
     const ledger = await bookedFor(db, app.projectId, store, p.storeTransactionId);
-    const newPeriod = !before || p.purchaseDate.getTime() > before.purchaseDate.getTime() + 60_000;
-    const periodNews = p.kind === "subscription" && newPeriod && recent(p.purchaseDate) && !ledger.sold;
+    // A one-time purchase is news only when RevenueDot never had it (its lost notification would have announced it).
+    const newPeriod = p.kind === "subscription" ? !before || p.purchaseDate.getTime() > before.purchaseDate.getTime() + 60_000 : !before;
+    const periodNews = newPeriod && recent(p.purchaseDate) && !ledger.sold;
     const refundNow = refundNews && !before?.refunded && ledger.refunds <= 0;
     live = periodNews || refundNow;
     refundAlone = !periodNews && refundNow && !!before;
+    if (periodNews && before && p.kind === "subscription") {
+      const prev = found.earlier.filter((t) => t.purchaseDate <= before.purchaseDate.getTime() + 60_000).sort((a, b) => b.purchaseDate - a.purchaseDate)[0];
+      if (prev) {
+        const v = fromTransaction(prev, { store, detectedAt: now }) as VerifiedSubscription;
+        // Unversioned: Apple signed this copy before the import wrote the row, and it only corrects that same period.
+        storedPeriod = { ...v, storeVersion: undefined, chainTransactionIds: p.chainTransactionIds };
+      }
+    }
   }
   let sales = 0;
   // The chain's earlier periods into the sales ledger, and Apple's refunds of them, once each (a merge of the owner later
@@ -233,6 +246,7 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
       appUserIdHint, adoptUnusedOwner: !!it.app_user_id, customerSince: p.purchaseDate,
       ...(quietly ? { quiet: true, at: p.purchaseDate, pendingMark: IMPORT_PENDING } : {}),
     });
+    if (storedPeriod) await write(storedPeriod, true);
     if (refundAlone) {
       // Everything but the refund as history (its mark settled: an ended period gets its quiet EXPIRATION), then the refund.
       await write({ ...p, refundedAt: null } as VerifiedPurchase, true);

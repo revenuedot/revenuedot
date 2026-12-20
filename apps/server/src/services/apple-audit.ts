@@ -390,16 +390,27 @@ async function importMissing(ctx: Ctx, ids: { id: string; oneTime: boolean }[], 
   c.diffs.missing_chain = (c.diffs.missing_chain ?? 0) + rows.length;
 }
 
-/** Apple's notification history of the last 48 hours: every purchase in it that RevenueDot never stored is imported. */
-async function historyPhase(ctx: Ctx, c: Counters): Promise<boolean> {
-  const end = ctx.deps.now().getTime();
-  const subs = new Set<string>();
-  const oneTime = new Set<string>();
-  let token: string | null = null;
+/**
+ * Apple's notification history of the 48 hours before the pass started: every purchase in it that RevenueDot never
+ * stored is imported, a page of 20 notifications at a time. Apple's pagination token is kept in the pass's `cursor`, so
+ * a long history carries on in the next tick. Returns the token to carry on with, or null when Apple has no more.
+ */
+async function historyPhase(ctx: Ctx, c: Counters, from: string | null): Promise<{ done: boolean; token: string | null }> {
+  const end = ctx.run.createdAt.getTime();
+  let token = from;
   for (let page = 0; page < 500; page++) {
-    if (ctx.timeLeft() < 1000 && page > 0) return false;
+    if (ctx.timeLeft() < 3000) return { done: false, token };
     c.appleCalls++;
-    const body = await ctx.api.notificationHistory("production", { startDate: end - HISTORY_CHECK_MS, endDate: end }, token);
+    let body: Awaited<ReturnType<Api["notificationHistory"]>>;
+    try {
+      body = await ctx.api.notificationHistory("production", { startDate: end - HISTORY_CHECK_MS, endDate: end }, token);
+    } catch (e) {
+      // Apple refused the token (it expired): the history again from the start; what was imported is found stored.
+      if (e instanceof AppleApiClientError && e.status === 400 && token) { token = null; continue; }
+      throw e;
+    }
+    const subs = new Set<string>();
+    const oneTime = new Set<string>();
     for (const it of body?.notificationHistory ?? []) {
       const data = payloadOf(it.signedPayload)?.data as { signedTransactionInfo?: string } | undefined;
       const tx = payloadOf(data?.signedTransactionInfo) as Partial<AppleTransaction> | null;
@@ -407,15 +418,17 @@ async function historyPhase(ctx: Ctx, c: Counters): Promise<boolean> {
       if (tx.type === AUTO_RENEWABLE) subs.add(tx.originalTransactionId || tx.transactionId);
       else oneTime.add(tx.transactionId);
     }
-    if (!body?.hasMore || !body.paginationToken) break;
+    if (ctx.trackNew && (subs.size || oneTime.size)) {
+      const missingSubs = await unknownChains(ctx, [...subs]);
+      const one = [...oneTime];
+      const haveOne = one.length ? new Set((await ctx.deps.db.select({ id: N.storeTransactionId }).from(N)
+        .where(and(eq(N.projectId, ctx.app.projectId), eq(N.store, ctx.store), inArray(N.storeTransactionId, one)))).map((r) => r.id)) : new Set<string>();
+      await importMissing(ctx, [...missingSubs.map((id) => ({ id, oneTime: false })), ...one.filter((id) => !haveOne.has(id)).map((id) => ({ id, oneTime: true }))], c);
+    }
+    if (!body?.hasMore || !body.paginationToken) return { done: true, token: null };
     token = body.paginationToken;
   }
-  const missingSubs = await unknownChains(ctx, [...subs]);
-  const one = [...oneTime];
-  const haveOne = one.length ? new Set((await ctx.deps.db.select({ id: N.storeTransactionId }).from(N)
-    .where(and(eq(N.projectId, ctx.app.projectId), eq(N.store, ctx.store), inArray(N.storeTransactionId, one)))).map((r) => r.id)) : new Set<string>();
-  await importMissing(ctx, [...missingSubs.map((id) => ({ id, oneTime: false })), ...one.filter((id) => !haveOne.has(id)).map((id) => ({ id, oneTime: true }))], c);
-  return true;
+  return { done: true, token: null };
 }
 
 /**
@@ -532,8 +545,10 @@ export async function workAuditRun(deps: Deps, runId: string, now: Date, budgetM
     let cursor = run.cursor;
     let attempts = run.attempts;
     if (phase === "history") {
-      if (await historyPhase(ctx, c)) phase = "chains";
-      else return save({ nextAttemptAt: deps.now() });
+      const h = await historyPhase(ctx, c, cursor);
+      if (!h.done) return save({ cursor: h.token, attempts: 0, lastError: null, nextAttemptAt: deps.now() });
+      phase = "chains";
+      cursor = null;
     }
     while (phase === "chains" && ctx.timeLeft() > 3000) {
       const rows = await db.select().from(S).where(and(

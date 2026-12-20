@@ -34,7 +34,7 @@ interface Chain { txs: AppleTransaction[]; status: number; renewal?: AppleRenewa
  * A mock App Store Server API: transaction history, Get All Subscription Statuses (signed at the time of the request,
  * as Apple does), the notification history, and a 429 once for the ids in `limitOnce`.
  */
-function mockApple(chains: Record<string, Chain>, o: { history?: string[]; limitOnce?: string[]; now?: () => number } = {}) {
+function mockApple(chains: Record<string, Chain>, o: { history?: string[]; historyPageSize?: number; historyDelayMs?: number; limitOnce?: string[]; now?: () => number } = {}) {
   const calls: { method: string; path: string }[] = [];
   const limited = new Set<string>();
   const chainOf = (id: string) => Object.entries(chains).find(([otid, c]) => otid === id || c.txs.some((t) => t.transactionId === id));
@@ -44,7 +44,12 @@ function mockApple(chains: Record<string, Chain>, o: { history?: string[]; limit
     calls.push({ method: init?.method ?? "GET", path: u.pathname });
     if (u.hostname === "heartbeat.example.com") return new Response("ok");
     if (u.pathname === "/inApps/v1/notifications/history") {
-      return Response.json({ notificationHistory: (o.history ?? []).map((p) => ({ signedPayload: p, sendAttempts: [{ attemptDate: T0, sendAttemptResult: "SUCCESS" }] })), hasMore: false });
+      if (o.historyDelayMs) await new Promise((r) => setTimeout(r, o.historyDelayMs));
+      const all = o.history ?? [];
+      const from = Number(u.searchParams.get("paginationToken") ?? 0);
+      const size = o.historyPageSize ?? 20;
+      const more = from + size < all.length;
+      return Response.json({ notificationHistory: all.slice(from, from + size).map((p) => ({ signedPayload: p, sendAttempts: [{ attemptDate: T0, sendAttemptResult: "SUCCESS" }] })), hasMore: more, ...(more ? { paginationToken: String(from + size) } : {}) });
     }
     const id = decodeURIComponent(u.pathname.split("/").pop()!);
     if (o.limitOnce?.includes(id) && !limited.has(id) && u.pathname.startsWith("/inApps/v1/subscriptions/")) {
@@ -152,6 +157,9 @@ describe("comparing a chain with Apple", () => {
     const old = row({ billingIssuesDetectedAt: new Date(NOW - 70 * DAY), expiresDate: new Date(NOW - 70 * DAY) });
     expect(subscriptionStatus(old, now).status).toBe("expired");
     expect(storedFacts(old, now).status).toBe("expired");
+    // The 60 days count from the failed renewal, not from the end of the grace period inside them.
+    const graced = row({ billingIssuesDetectedAt: new Date(NOW - 70 * DAY), expiresDate: new Date(NOW - 70 * DAY), gracePeriodExpiresDate: new Date(NOW - 54 * DAY) });
+    expect(subscriptionStatus(graced, now).status).toBe("expired");
   });
 });
 
@@ -469,5 +477,68 @@ describe("the daily App Store audit: what review found", () => {
     // Apple's state of the period stays: auto-renew is on at Apple.
     const [s] = await subs(h);
     expect(s!.unsubscribeDetectedAt).toBeNull();
+  });
+});
+
+describe("the daily App Store audit: round 2", () => {
+  const deliveredOf = async (harness: AppleHarness, match: (e: any) => boolean) => {
+    const sent = new Set((await harness.db.select({ eventId: schema.webhookDeliveries.eventId }).from(schema.webhookDeliveries)).map((d) => d.eventId));
+    return (await harness.db.select().from(schema.events)).filter((e) => sent.has(e.id) && match((e.payload as any).event)).map((e) => (e.payload as any).event);
+  };
+
+  it("carries a long notification history on across ticks with Apple's token", async () => {
+    const notes: string[] = [];
+    const chains: Record<string, Chain> = {};
+    for (let i = 0; i < 6; i++) {
+      const id = `380000000${i}`;
+      const t = transaction({ transactionId: id, purchaseDate: NOW - 30 * HOUR, originalPurchaseDate: NOW - 30 * HOUR, expiresDate: NOW + 29 * DAY, signedDate: NOW - 30 * HOUR });
+      chains[id] = { txs: [t], status: 1 };
+      notes.push(JSON.parse(await notificationBody(pki, "SUBSCRIBED", "INITIAL_BUY", t, renewalInfo({ originalTransactionId: id }), { signedDate: NOW - 30 * HOUR })).signedPayload as string);
+    }
+    const mock = mockApple(chains, { history: notes, historyPageSize: 1, historyDelayMs: 900 });
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await runAppleAudit(deps, h.now(), { budgetMs: 5000 });
+    const [partial] = await runs(h);
+    expect(partial).toMatchObject({ status: "running", phase: "history" });
+    expect(partial!.cursor).not.toBeNull();
+    expect(await pass(h, deps)).toMatchObject({ status: "done", missing: 6, missingHealed: 6, remaining: 0 });
+    // Each page read once (Apple's token carried the pass on).
+    expect(mock.calls.filter((c) => c.path === "/inApps/v1/notifications/history")).toHaveLength(6);
+  });
+
+  it("announces a one-time purchase whose notification never arrived", async () => {
+    const c1 = transaction({ transactionId: "3900000001", productId: "coins_100", type: "Consumable", purchaseDate: NOW - 5 * HOUR, originalPurchaseDate: NOW - 5 * HOUR, expiresDate: undefined, signedDate: NOW - 5 * HOUR });
+    const lost = JSON.parse(await notificationBody(pki, "ONE_TIME_CHARGE", undefined, c1, null, { signedDate: NOW - 5 * HOUR })).signedPayload as string;
+    const mock = mockApple({ "3900000001": { txs: [c1], status: 1 } }, { history: [lost] });
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    expect(await pass(h, deps)).toMatchObject({ status: "done", missing: 1, missingHealed: 1, remaining: 0 });
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    expect((await deliveredOf(h, (e) => e.transaction_id === "3900000001")).map((e) => e.type)).toEqual(["NON_RENEWING_PURCHASE"]);
+  });
+
+  it("announces a renewal RevenueDot missed against Apple's record of the period before it, not an import's", async () => {
+    // A free trial RevenueCat imported as a paid period with auto-renew off, and its renewal 3 days ago, which never arrived.
+    const t1 = transaction({ transactionId: "4100000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 10 * DAY, expiresDate: NOW - 3 * DAY, offerType: 1, offerDiscountType: "FREE_TRIAL", price: 0, signedDate: NOW - 10 * DAY });
+    const t2 = transaction({ transactionId: "4100000002", originalTransactionId: "4100000001", purchaseDate: NOW - 3 * DAY, originalPurchaseDate: NOW - 10 * DAY, expiresDate: NOW + 27 * DAY, signedDate: NOW - 3 * DAY });
+    const mock = mockApple({ "4100000001": { txs: [t1, t2], status: 1 } });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW - 4 * DAY);
+    await rcImport(h, "user-t", t1, { status: "active", autoRenew: false, price: 0 });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    // The expiry sweep announces the trial's end it believes in (the renewal never arrived) before the pass.
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const earlier = new Set((await deliveredOf(h, () => true)).map((e) => e.id));
+    expect(await pass(h, deps)).toMatchObject({ status: "done", healed: 1, remaining: 0 });
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const sent = (await deliveredOf(h, (e) => e.original_transaction_id === "4100000001")).filter((e) => !earlier.has(e.id));
+    expect(sent.map((e) => e.type)).toEqual(["RENEWAL"]);
+    expect(sent[0]!.is_trial_conversion).toBe(true);
   });
 });

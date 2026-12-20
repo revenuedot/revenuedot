@@ -61,14 +61,14 @@ export const AUTO_RENEWABLE = "Auto-Renewable Subscription";
 export const APPLE_BILLING_RETRY_MS = 60 * 86_400_000;
 
 /**
- * Whether Apple still retries an App Store chain's failed renewal after its access ended (status 3): a billing issue
- * stands, Apple has not said it gave up (`billing_retry_ended_at`), and the period (or grace period) ended less than 60
- * days ago, Apple's longest retry. Chains stored before `billing_retry_ended_at` existed are right by the 60 days.
+ * Whether Apple still retries an App Store chain's failed renewal (status 3, or 4 while the grace period runs): a billing
+ * issue stands, Apple has not said it gave up (`billing_retry_ended_at`), and the period ended less than 60 days ago.
+ * Apple's retry starts when the renewal fails, at the period's end, and lasts 60 days at most; the billing grace period
+ * runs inside it. Chains stored before `billing_retry_ended_at` existed are right by the 60 days.
  */
-export function appleStillRetrying(s: { billingIssuesDetectedAt: Date | null; billingRetryEndedAt: Date | null; refundedAt: Date | null; expiresDate: Date | null; gracePeriodExpiresDate: Date | null }, now: Date): boolean {
+export function appleStillRetrying(s: { billingIssuesDetectedAt: Date | null; billingRetryEndedAt: Date | null; refundedAt: Date | null; expiresDate: Date | null }, now: Date): boolean {
   if (!s.billingIssuesDetectedAt || s.billingRetryEndedAt || s.refundedAt || !s.expiresDate) return false;
-  const end = s.gracePeriodExpiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
-  return end.getTime() > now.getTime() - APPLE_BILLING_RETRY_MS;
+  return s.expiresDate.getTime() > now.getTime() - APPLE_BILLING_RETRY_MS;
 }
 
 /** The latest of Apple's `signedDate`s (ms), or undefined when none is given. */

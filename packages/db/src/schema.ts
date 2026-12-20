@@ -743,6 +743,7 @@ export const appleAuditRuns = pgTable("apple_audit_runs", {
   status: text("status").notNull().default("running"),
   /** history (Apple's notifications of the last 48 hours), chains (the stored chains), recheck (what is still different), done. */
   phase: text("phase").notNull().default("history"),
+  /** history: Apple's pagination token for the next page; chains: the last store key read. */
   cursor: text("cursor"),
   /** Chains read from Apple, of those with a difference, healed (no difference left after the heal) and still different. */
   checked: integer("checked").notNull().default(0),
