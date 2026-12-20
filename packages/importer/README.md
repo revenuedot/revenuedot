@@ -121,7 +121,7 @@ Do not add webhooks in RevenueDot before step 4, or both systems will send them 
 | Revenue history | One row per store transaction, for charts |
 | Targeting rules, experiments, paywalls, integrations | Not yet |
 
-**Re-runs keep your RevenueDot catalog.** Once a project holds an import, a re-run only adds what is new in RevenueCat: apps, products, entitlements and offerings (with their packages) that RevenueDot lacks, plus a new product's entitlement and its place in an existing package that has no product for its app. Nothing RevenueDot already has is renamed, re-ordered, re-attached, archived or made current, and targeting rules are never touched. Objects you deleted in RevenueDot stay deleted when you pass the same `--state` file. The report's notes list each difference from RevenueCat it kept.
+**Re-runs keep your RevenueDot catalog.** Once a project holds an import, a re-run only adds what is new in RevenueCat: apps, products, entitlements and offerings (with their packages) that RevenueDot lacks, plus a new product's entitlement and its place in an existing package that has no product for its app. Nothing RevenueDot already has is renamed, re-ordered, re-attached, archived or made current, and targeting rules are never touched. Objects you deleted in RevenueDot stay deleted while you keep the same `--state` file (also with `--restart` and `--ids`), and additions a stopped re-run left half done are finished by the next run. The report's notes list each difference from RevenueCat it kept.
 
 ## Google Play purchase tokens
 

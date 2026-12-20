@@ -41,7 +41,7 @@ Options
   --to-project <id>       RevenueDot project id (default: the key's project)
   --state <file>          State file for resuming (default: ./revenuedot-import-<rc project>.json)
   --dry-run               Read everything and report what would change; write nothing
-  --restart               Ignore the state file and start from the first customer
+  --restart               Ignore the state file and start from the first customer (catalog objects deleted in RevenueDot stay deleted)
   --concurrency <n>       Customers fetched in parallel (default 4; RevenueCat allows 480 requests a minute)
   --limit <n>             Import only the first n customers (a trial run)
   --ids <file>            Import only these RevenueCat customer ids, looked up by id: the report from import verify --json

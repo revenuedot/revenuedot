@@ -1,7 +1,7 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
 // This file: the import run (catalog, then customers) with its state file and final report.
 // Docs: https://revenuedot.app/docs/migrate
-import type { HttpOptions } from "./http.js";
+import { HttpError, type HttpOptions } from "./http.js";
 import { RevenueCatClient } from "./revenuecat.js";
 import { RevenueDotClient } from "./revenuedot.js";
 import { importCatalog, type CatalogReport } from "./catalog.js";
@@ -83,9 +83,12 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
   // The catalog is cheap and always synced, so products or offerings added since the last run come along. Once an import
   // has run into this project (RevenueDot says so, or this state file finished a catalog), the catalog in RevenueDot is the
   // user's: a re-run only adds what is new in RevenueCat and never undoes a change made in RevenueDot.
-  const earlier = o.restart ? null : o.ids ? earlierState(o.statePath, o.rcProject, target.project) : state;
+  // --restart and --ids still read what the last finished catalog mapped, so objects deleted in RevenueDot stay deleted.
+  const earlier = o.restart || o.ids ? earlierState(o.statePath, o.rcProject, target.project) : state;
   const previous = earlier?.catalog.done ? earlier.catalog : null;
-  const status = await rd.importStatus().catch(() => null);
+  // Only a server without the status endpoint falls back to the state file; any other failure stops the run rather than
+  // risk treating an imported project as new.
+  const status = await rd.importStatus().catch((e) => { if (e instanceof HttpError && e.status === 404) return null; throw e; });
   const keepExisting = typeof status?.imported_at === "number" || !!previous;
   log(`Catalog: RevenueCat project ${o.rcProject} -> RevenueDot project ${project.id} (${project.name})${dryRun ? " [dry run]" : ""}${keepExisting && !o.catalogReadOnly ? "; already imported, so only what is new in RevenueCat is added" : ""}`);
   const catalog = await importCatalog(rc, rd, {

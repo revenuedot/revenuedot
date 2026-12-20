@@ -72,6 +72,9 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   // run knows too; nothing is ever attached to it.
   const deletedId = (prev: { id: string | null } | undefined, exists: (id: string) => boolean) => (keep && prev?.id && !exists(prev.id) ? prev.id : null);
   const gone = new Set<string>();
+  // Importer-added on a re-run: this run created it, or the last finished catalog (state file) never mapped it, so a run that
+  // stopped part-way created it; what that run left out (attachments, packages) is finished now.
+  const unmapped = (prev: Record<string, { id: string | null }> | undefined, rcId: string) => !!o.previous && !prev?.[rcId]?.id;
 
   // Apps: matched by store and bundle id / package name. An app without one matches by name; for stores that have no
   // such id (Stripe, Paddle, Roku, Test Store), also the only app of that store.
@@ -139,7 +142,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
 
   // Products: matched by app and store identifier.
   const ourProducts = await rd.products();
-  const madeProducts = new Set<string>(); // RevenueDot ids of the products this run created
+  const madeProducts = new Set<string>(); // RevenueDot ids of the importer-added products (see `unmapped`)
   for (const p of await rc.products()) {
     if (skippedApps.has(p.app_id)) continue;
     const app = map.apps[p.app_id];
@@ -147,7 +150,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
     if (!app || !SUPPORTED_APPS.has(app.type)) continue;
     let hit = app.id ? ourProducts.find((x) => x.app_id === app.id && x.store_identifier === p.store_identifier) : undefined;
     const deleted = hit ? null : deletedId(o.previous?.products[p.id], (id) => ourProducts.some((x) => x.id === id));
-    if (hit) report.products.matched++;
+    if (hit) { report.products.matched++; if (keep && unmapped(o.previous?.products, p.id)) madeProducts.add(hit.id); }
     else if (deleted) {
       map.products[p.id]!.id = deleted;
       gone.add(deleted);
@@ -173,7 +176,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   const ourEnts = await rd.entitlements();
   for (const e of await rc.entitlements()) {
     let hit = ourEnts.find((x) => x.lookup_key === e.lookup_key);
-    let made = false;
+    let made = !!hit && unmapped(o.previous?.entitlements, e.id);
     const deleted = hit ? null : deletedId(o.previous?.entitlements[e.id], (id) => ourEnts.some((x) => x.id === id));
     if (hit) report.entitlements.matched++;
     else if (deleted) {
@@ -209,7 +212,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
     pk.products?.next_page ? rc.packageProducts(pk.id) : pk.products?.items ?? rc.packageProducts(pk.id);
   for (const off of rcOfferings) {
     let hit = ourOfferings.find((x) => x.lookup_key === off.lookup_key);
-    let made = false;
+    let made = !!hit && unmapped(o.previous?.offerings, off.id);
     const deleted = hit ? null : deletedId(o.previous?.offerings[off.id], (id) => ourOfferings.some((x) => x.id === id));
     if (deleted) {
       map.offerings[off.id] = { id: deleted, lookupKey: off.lookup_key };
@@ -218,7 +221,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
       continue;
     }
     const rcPackages = await rc.packages(off.id);
-    if (hit && keep) {
+    if (hit && keep && !made) {
       report.offerings.matched++;
       map.offerings[off.id] = { id: hit.id, lookupKey: off.lookup_key };
       const ourPkgs = hit.packages?.items ?? [];
@@ -230,12 +233,17 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
         if (!ph) { if (!differs.includes("packages")) differs.push("packages"); continue; }
         report.packages.matched++;
         if (ph.display_name !== pk.display_name || ph.position !== (pk.position ?? i)) { if (!differs.includes("package names or positions")) differs.push("package names or positions"); }
-        // A product this run created (for an app added since) joins the package when the package has none for its app yet.
+        // A product this run added (for an app added since) joins the package when the package has none for its app yet.
+        const rcProducts = await packageProducts(pk);
         const apps = new Set((ph.products?.items ?? []).map((x) => x.product.app_id));
-        const attach = (await packageProducts(pk)).flatMap((x) => {
-          const made = ourProducts.find((y) => y.id === map.products[x.product.id]?.id && madeProducts.has(y.id));
-          return made && !apps.has(made.app_id) ? [{ product_id: made.id, eligibility_criteria: x.eligibility_criteria }] : [];
+        const attach = rcProducts.flatMap((x) => {
+          const added = ourProducts.find((y) => y.id === map.products[x.product.id]?.id && madeProducts.has(y.id));
+          return added && !apps.has(added.app_id) ? [{ product_id: added.id, eligibility_criteria: x.eligibility_criteria }] : [];
         });
+        const pair = (id: string | null | undefined, elig: string) => `${id ?? "(not in RevenueDot)"}:${elig}`;
+        const theirs = new Set(rcProducts.map((x) => pair(map.products[x.product.id]?.id, x.eligibility_criteria)));
+        const ours2 = new Set([...(ph.products?.items ?? []).map((x) => pair(x.product.id, x.eligibility_criteria)), ...attach.map((x) => pair(x.product_id, x.eligibility_criteria))]);
+        if (theirs.size !== ours2.size || [...theirs].some((x) => !ours2.has(x))) { if (!differs.includes("package products")) differs.push("package products"); }
         if (attach.length) {
           try {
             await write(() => rd.post(`/packages/${ph.id}/actions/attach_products`, { products: attach }));
