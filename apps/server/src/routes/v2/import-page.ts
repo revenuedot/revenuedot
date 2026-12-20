@@ -119,6 +119,8 @@ class WorkingSet {
   private owners = new Map<string, { store: string; tx: string; customerId: string }>();
   /** Store transactions whose first-or-renewal kind is now known for sure (a confirmed Apple chain); rows of the other kind go. */
   private settledKinds = new Map<string, { store: string; tx: string; renewal: boolean }>();
+  /** One-time purchases that are family copies: their ledger rows (sale, refund, reversal) are $0, also ones booked earlier. */
+  private familyTxns = new Map<string, { store: string; tx: string }>();
 
   /** The project's Apple Search Ads names, loaded once per page when an imported customer has attribution. */
   private names?: AppleAdsNames;
@@ -215,6 +217,7 @@ class WorkingSet {
   /** Every revenue row of a store transaction belongs to the customer that last imported it. */
   ownTxn(store: string, tx: string, customerId: string) { this.owners.set(K(store, tx), { store, tx, customerId }); }
   settleKind(store: string, tx: string, renewal: boolean) { this.settledKinds.set(K(store, tx), { store, tx, renewal }); }
+  familyTxn(store: string, tx: string) { this.familyTxns.set(K(store, tx), { store, tx }); }
 
   /** Writes every change: one statement per table (more only past the parameter limit). */
   async flush() {
@@ -253,8 +256,16 @@ class WorkingSet {
       await db.execute(sql`UPDATE transactions AS t SET customer_id = v.cid FROM (VALUES ${rows}) AS v(store, tx, cid)
         WHERE t.project_id = ${projectId} AND t.store = v.store AND t.store_transaction_id = v.tx AND t.customer_id <> v.cid`);
     }
+    // A purchase an earlier import booked at a price and this one names a family copy: its rows become $0 too.
+    for (const part of chunks([...this.familyTxns.values()], 5000)) {
+      const rows = sql.join(part.map((o) => sql`(${o.store}::text, ${o.tx}::text)`), sql`, `);
+      await db.execute(sql`UPDATE transactions AS t SET revenue_usd = 0, price_amount = CASE WHEN t.price_amount IS NULL THEN NULL ELSE 0 END, tax_amount = CASE WHEN t.tax_amount IS NULL THEN NULL ELSE 0 END
+        FROM (VALUES ${rows}) AS v(store, tx)
+        WHERE t.project_id = ${projectId} AND t.store = v.store AND t.store_transaction_id = v.tx AND t.kind IN ('one_time', 'refund', 'refund_reversal')
+          AND (t.revenue_usd <> 0 OR t.price_amount <> 0 OR t.tax_amount <> 0)`);
+    }
     this.newCustomers.clear(); this.changedCustomers.clear(); this.newAliases = []; this.changedAttrs.clear();
-    this.newSubs.clear(); this.changedSubs.clear(); this.goneSubs.clear(); this.changedNonSubs.clear(); this.txns.clear(); this.owners.clear(); this.settledKinds.clear();
+    this.newSubs.clear(); this.changedSubs.clear(); this.goneSubs.clear(); this.changedNonSubs.clear(); this.txns.clear(); this.owners.clear(); this.settledKinds.clear(); this.familyTxns.clear();
   }
 }
 
@@ -575,5 +586,6 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
   });
   ws.addTxn(row("one_time", 1, v.purchaseDate));
   if (values.refundedAt) ws.addTxn(row("refund", -1, values.refundedAt));
+  if (familyShare && existing?.ownershipType !== "FAMILY_SHARED") ws.familyTxn(p.store, p.store_purchase_identifier);
   ws.ownTxn(p.store, p.store_purchase_identifier, customerId);
 }

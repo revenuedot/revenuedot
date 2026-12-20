@@ -84,6 +84,15 @@ describe("POST /v2/projects/{id}/import/customers", () => {
     expect(rows.filter((t) => t.storeTransactionId !== "2000000778").map((t) => t.revenueUsd).every((x) => x === 0)).toBe(true);
     const refundEvents = (await h.db.select().from(schema.events)).filter((e) => e.type === "CANCELLATION");
     expect(refundEvents.map((e) => [(e.payload as any).event.price, (e.payload as any).event.is_family_share])).toEqual([[0, true]]);
+
+    // A purchase first imported as the buyer's (booked at its price), then named a family copy: its sale becomes $0, and so
+    // does its refund later.
+    const owned = { ...refunded("2000000780"), status: "owned", refunded_at: undefined };
+    await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [owned] })] } });
+    expect((await h.db.select().from(schema.transactions)).find((t) => t.storeTransactionId === "2000000780")!.revenueUsd).toBe(49.99);
+    await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [{ ...owned, ownership: "family_shared" }] })] } });
+    await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [refunded("2000000780")] })] } });
+    expect((await h.db.select().from(schema.transactions)).filter((t) => t.storeTransactionId === "2000000780").map((t) => [t.kind, t.revenueUsd, t.priceAmount])).toEqual([["one_time", 0, 0], ["refund", 0, 0]]);
   });
 
   it("a later receipt post for the imported subscription records no INITIAL_PURCHASE", async () => {
