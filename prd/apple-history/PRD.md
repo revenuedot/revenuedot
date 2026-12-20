@@ -105,8 +105,9 @@ Cloud:
    - CLI 0.3.6: `npx revenuedot import apple --app <id> --transactions ids.csv` (CSV `transaction_id,app_user_id`, JSON,
      or one id per line), or `--rc-project <proj> --rc-export active.csv`: the customers of a RevenueCat customer export
      (Customers → Active subscribers → Export all), whose App Store purchases that give access are looked up by id with
-     the RevenueCat API v2 (read-only key) and imported on their RevenueCat app user id. It sends 25 per call and sends
-     what Apple's rate limit stopped again after a minute, up to 5 times.
+     the RevenueCat API v2 (read-only key) and imported on their RevenueCat app user id. It sends 8 per call (0.3.8;
+     about 2 s per purchase on Cloud, so 0.3.6's calls of 25 outran its 60 s wait), waits up to 5 minutes for each, and
+     sends what Apple's rate limit stopped again after a minute, up to 5 times.
 
 ## Not covered
 

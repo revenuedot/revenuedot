@@ -12,8 +12,13 @@ export interface TxResult {
 }
 interface TxResponse { counts: Record<TxResult["status"], number>; items: TxResult[] }
 
-/** The server takes this many per call. */
-export const BATCH = 25;
+/**
+ * Purchases per call. The server takes up to 25, but reads each from Apple and writes it (about 2 s each on RevenueDot
+ * Cloud, more for a new subscriber with years of renewals), so calls of 8 answer well within the 5-minute wait below.
+ */
+export const BATCH = 8;
+/** How long one call may take before it is sent again (it is idempotent). */
+const CALL_TIMEOUT_MS = 5 * 60_000;
 
 /** Splits one CSV line (comma or semicolon separated, double quotes escaped by doubling). */
 function cells(line: string, sep: string): string[] {
@@ -105,7 +110,7 @@ export async function itemsFromRevenueCat(rc: RevenueCatClient, ids: string[], o
 }
 
 /**
- * Sends the purchases to the server in calls of 25, which reads each from Apple and saves it on the customer named.
+ * Sends the purchases to the server in calls of 8, which reads each from Apple and saves it on the customer named.
  * What Apple's rate limit or an outage stopped is sent again after a wait, up to `rounds` times. Returns the exit code:
  * 0 when every purchase was imported or Apple does not know it, 1 when some failed.
  */
@@ -129,12 +134,12 @@ export async function appleTransactionsCommand(rd: RevenueDotClient, o: { app?: 
     const again: TxItem[] = [];
     for (let i = 0; i < pending.length; i += BATCH) {
       const batch = pending.slice(i, i + BATCH);
-      const res = await rd.post<TxResponse>(`/apps/${encodeURIComponent(app.id)}/actions/import_apple_transactions`, { transactions: batch });
+      const res = await rd.post<TxResponse>(`/apps/${encodeURIComponent(app.id)}/actions/import_apple_transactions`, { transactions: batch }, { timeoutMs: CALL_TIMEOUT_MS, timeoutRetries: 2 });
       for (const r of res.items) {
         results.set(r.transaction_id, r);
         if (r.status === "failed" && r.retryable) again.push(batch.find((b) => b.transaction_id === r.transaction_id)!);
       }
-      if (!o.json && (i / BATCH) % 4 === 3) io.out(`${name}: ${Math.min(i + BATCH, pending.length)} of ${pending.length} sent`);
+      if (!o.json && (i / BATCH) % 10 === 9) io.out(`${name}: ${Math.min(i + BATCH, pending.length)} of ${pending.length} sent`);
     }
     pending = again;
   }
