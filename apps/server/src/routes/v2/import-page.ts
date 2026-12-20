@@ -359,13 +359,15 @@ async function adoptStored(ws: WorkingSet, ctx: Ctx, customerId: string, cu: Imp
   };
   for (const s of cu.subscriptions ?? []) {
     const k = ctx.keys.get(s)!;
+    // A failed store lookup (Apple's rate limit, a Google order with no token found) says so: running again may find it.
+    if (k.note) notes.push(k.note);
     const stored = uniq([k.key, k.guess, k.placeholder].filter((x): x is string => !!x)).map((key) => ws.sub(s.store, key)).find((r) => !!r);
-    if (!stored) { notes.push(`${s.store} ${k.key} is not stored here: skipped (keep_stored imports no new subscriptions).`); continue; }
+    if (!stored) { notes.push(`${s.store} ${k.key} was not found here: skipped (keep_stored imports no new subscriptions).`); continue; }
     consider(`${s.store} ${stored.storeKey}`, stored.customerId);
   }
   for (const p of cu.purchases ?? []) {
     const stored = ws.nonSub(p.store, p.store_purchase_identifier);
-    if (!stored) { notes.push(`${p.store} purchase ${p.store_purchase_identifier} is not stored here: skipped (keep_stored imports no new purchases).`); continue; }
+    if (!stored) { notes.push(`${p.store} purchase ${p.store_purchase_identifier} was not found here: skipped (keep_stored imports no new purchases).`); continue; }
     consider(`${p.store} purchase ${p.store_purchase_identifier}`, stored.customerId);
   }
   if (holders.size) {
