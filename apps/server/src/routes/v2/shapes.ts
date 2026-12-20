@@ -242,8 +242,11 @@ export function subscriptionStatus(s: SubRow, now: Date) {
   const end = accessEndsAt(d);
   const access = end === null || end > now;
   let status: string;
-  // Billing retry: the store is still retrying (no EXPIRATION recorded yet) after access ended.
-  if (!access) status = s.autoResumeDate ? "paused" : s.billingIssuesDetectedAt && !s.refundedAt && !s.expiredEventAt ? "in_billing_retry" : "expired";
+  // Billing retry: the store is still retrying after access ended. The App Store says when it gives up
+  // (billing_retry_ended_at, Apple status 2 after status 3); other stores until EXPIRATION is recorded.
+  const apple = s.store === "app_store" || s.store === "mac_app_store";
+  const retrying = s.billingIssuesDetectedAt && !s.refundedAt && (apple ? !s.billingRetryEndedAt : !s.expiredEventAt);
+  if (!access) status = s.autoResumeDate ? "paused" : retrying ? "in_billing_retry" : "expired";
   else if (s.expiresDate && s.expiresDate <= now && s.gracePeriodExpiresDate && s.gracePeriodExpiresDate > now) status = "in_grace_period";
   else if (s.periodType === "trial") status = "trialing";
   else status = "active";

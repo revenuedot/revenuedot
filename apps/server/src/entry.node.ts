@@ -123,6 +123,8 @@ const app = createApp({ db, now: () => new Date(), stores,
   // Daily chart rollups (services/charts/rollups.ts): REVENUEDOT_CHART_ROLLUPS=off turns them off; the budget is per run.
   chartRollups: process.env.REVENUEDOT_CHART_ROLLUPS?.trim() !== "off",
   chartRollupBudgetMs: Number(process.env.REVENUEDOT_CHART_ROLLUP_BUDGET_MS) > 0 ? Number(process.env.REVENUEDOT_CHART_ROLLUP_BUDGET_MS) : undefined,
+  // The daily App Store audit's verdict (services/apple-audit.ts): a heartbeat monitor's URL, pinged once a day, `/fail` on a difference.
+  appleAuditHeartbeatUrl: heartbeatUrl(process.env.REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL),
   payUrl: process.env.REVENUEDOT_PAY_URL?.trim() || undefined, customDomainTarget: process.env.REVENUEDOT_CUSTOM_DOMAIN_TARGET?.trim() || undefined,
   cloudflareSaas: process.env.REVENUEDOT_CF_SAAS_ZONE_ID?.trim() && process.env.REVENUEDOT_CF_SAAS_API_TOKEN?.trim()
     ? { zoneId: process.env.REVENUEDOT_CF_SAAS_ZONE_ID.trim(), apiToken: process.env.REVENUEDOT_CF_SAAS_API_TOKEN.trim() } : undefined,

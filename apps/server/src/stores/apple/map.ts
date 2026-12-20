@@ -96,7 +96,12 @@ export interface MapOptions {
   /** When Apple's data says nothing, the moment we learned about a change (notification signedDate or now). */
   detectedAt: Date;
   /** Detection times already stored for this chain, kept so re-applying the same state does not move them. */
-  previous?: { unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null } | null;
+  previous?: { unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null; billingRetryEndedAt?: Date | null } | null;
+  /**
+   * Apple's status of the chain (Get All Subscription Statuses, a notification's `data.status`): 1 active, 2 expired,
+   * 3 billing retry, 4 billing grace period, 5 revoked. Tells a chain Apple still retries from one it gave up on.
+   */
+  status?: number;
   /** Overrides from the notification type when the renewal info is missing or lags. */
   autoRenew?: boolean;
   billingIssue?: boolean;
@@ -131,12 +136,17 @@ export function fromTransaction(tx: AppleTransaction, o: MapOptions): VerifiedPu
   // Renewals fail at the period end, so that is when the billing issue started.
   const failedAt = expiresDate && expiresDate < o.detectedAt ? expiresDate : o.detectedAt;
   const billingIssuesDetectedAt = billingIssue ? o.previous?.billingIssuesDetectedAt ?? failedAt : null;
+  // Apple gave up retrying the failed renewal: the chain is EXPIRED (status 2), or, without a status, the renewal info says
+  // the retry is over for a period (and grace period) that has ended. Unknown (no status, no renewal info): not ended.
+  const lapsed = !!expiresDate && expiresDate <= o.detectedAt && !(grace && grace > o.detectedAt);
+  const retryOver = o.status !== undefined ? o.status === 2 : !!r && r.isInBillingRetryPeriod !== true && lapsed;
+  const billingRetryEndedAt = billingIssue && retryOver ? o.previous?.billingRetryEndedAt ?? o.detectedAt : null;
   const sub: VerifiedSubscription = {
     kind: "subscription", store: o.store, storeKey: tx.originalTransactionId, productIdentifier: tx.productId,
     productPlanIdentifier: billingPlanOf(tx), isSandbox, purchaseDate, originalPurchaseDate: new Date(tx.originalPurchaseDate), expiresDate, periodType: periodTypeOf(tx),
     ownershipType: tx.inAppOwnershipType === "FAMILY_SHARED" ? "FAMILY_SHARED" : "PURCHASED",
     unsubscribeDetectedAt: unsubscribed ? o.previous?.unsubscribeDetectedAt ?? billingIssuesDetectedAt ?? o.detectedAt : null,
-    billingIssuesDetectedAt,
+    billingIssuesDetectedAt, billingRetryEndedAt,
     gracePeriodExpiresDate: billingIssue && grace && (!expiresDate || grace > expiresDate) ? grace : null,
     refundedAt: date(tx.revocationDate), storeTransactionId: tx.transactionId, originalTransactionId: tx.originalTransactionId,
     price, countryCode, autoRenewProductId: r?.autoRenewProductId ?? null,

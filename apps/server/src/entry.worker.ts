@@ -141,7 +141,7 @@ async function runCron(env: Env) {
     const ticked = await runTick(env, conn.db, "cron");
     await scope.run(s, async () => {
       const r = await runScheduledJobs(appFor(env, await extensionsFor(env)).deps, new Date());
-      if (r.benchmarks?.computed || r.benchmarks?.aggregated || r.insights?.project || r.appleHistory?.runs || r.appleReconcile?.checked) console.log("scheduled", JSON.stringify(r));
+      if (r.benchmarks?.computed || r.benchmarks?.aggregated || r.insights?.project || r.appleHistory?.runs || r.appleReconcile?.checked || r.appleAudit?.runs || r.appleAudit?.reported) console.log("scheduled", JSON.stringify(r));
     });
     for (let i = 0; i < s.pending.length; i++) await s.pending[i];
     // runTick logs and swallows its own failure, returning nothing.

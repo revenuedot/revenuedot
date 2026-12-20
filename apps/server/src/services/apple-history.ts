@@ -49,7 +49,7 @@ type RunUpdate = { [K in keyof typeof H.$inferInsert]?: (typeof H.$inferInsert)[
 type AppRow = typeof schema.apps.$inferSelect;
 
 /** The reconcile leaves an app alone while its history replays (the replay brings every chain up to Apple's state). */
-const notReplaying = (appId: AnyColumn | SQL): SQL =>
+export const notReplaying = (appId: AnyColumn | SQL): SQL =>
   sql`(${appId} IS NULL OR ${appId} NOT IN (SELECT "app_id" FROM "apple_history_imports" WHERE "status" IN ('queued', 'running')))`;
 
 export class HistoryImportError extends Error {

@@ -173,6 +173,7 @@ team's escalation policy; SSL certificates are checked 14 days and the domain 30
 | RevenueDot API and database | `GET https://api.revenuedot.app/readyz` answers `{"status":"ok"}`: the Worker runs `select 1` on Postgres through Hyperdrive (query caching is off, so it reaches the database) and answers 503 `database_unavailable` after 2 seconds | 60 s from 4 regions, 60 s confirmation |
 | RevenueDot SDK offerings | `GET https://api.revenuedot.app/v1/offerings` with a live app's public SDK key answers its offerings (`"current_offering_id"`): the SDK's own offerings handler (key lookup, catalog, targeting). Without an app user id it writes no customer | 60 s, 60 s confirmation |
 | RevenueDot dashboard | `https://app.revenuedot.app/login` serves the single-page app (`<title>RevenueDot</title>`) | 180 s |
+| RevenueDot App Store audit (heartbeat) | Once a UTC day, when every App Store app's audit pass is done (`services/apple-audit.ts`, `prd/apple-audit/PRD.md`), the cron pings with the day's verdict: the URL when no chain is left different from Apple, `<url>/fail` when one is, a pass failed, or a pass has not finished by 22:00 UTC. A verdict that changes later the same day (a pass asked for with `POST …/apps/{app_id}/actions/run_apple_audit`) is sent again | period 1 day, grace 6 hours; at once on `/fail` |
 | RevenueDot cron (heartbeat) | The every-minute cron pings the heartbeat after each run that finished. No ping for 6 minutes means the cron stopped (Cloudflare stopped calling it, or each run hangs or dies). `<url>/fail` is sent when the run itself failed: the database or the app could not be reached, or expirations, the voided-purchase scan, webhook deliveries or credential checks threw. Steps that catch their own errors (App Store history imports and reconcile, integration deliveries, notification forward retries) log them and do not page | alerts after 6 minutes without a ping, or at once on `/fail` |
 
 - **`/healthz` and `/readyz`** are answered on every host by both the Worker (`entry.worker.ts`) and the Node server
@@ -182,6 +183,8 @@ team's escalation policy; SSL certificates are checked 14 days and the domain 30
   variable: the replica holding the job lock pings at most once a minute (and at once after a failed run). To rotate it, copy the heartbeat's URL in Better Stack
   and write it to a mode-600 temp file as JSON (`{"name":"REVENUEDOT_HEARTBEAT_URL","text":"<url>","type":"secret_text"}`), then
   `pnpm exec cf workers secrets update REVENUEDOT_HEARTBEAT_URL --worker revenuedot --body @<file>` from `apps/server`, and delete the file.
+  The App Store audit's heartbeat is the Worker secret `REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL`, set the same way; what each
+  pass found is at `GET /v2/projects/{id}/apps/{app_id}/apple_audit`.
 - **Proving an alert:** pause the heartbeat's pings (or point a monitor at a path that answers 404) and check that Better
   Stack opens an incident and notifies the owner, then resolve it. Done on 2026-12-20 for each check above.
 

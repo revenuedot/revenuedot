@@ -208,6 +208,11 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     purchaseDate: p.purchaseDate, originalPurchaseDate: p.originalPurchaseDate, expiresDate: p.expiresDate, periodType: p.periodType,
     ownershipType: p.ownershipType ?? "PURCHASED", unsubscribeDetectedAt: p.unsubscribeDetectedAt ?? null,
     billingIssuesDetectedAt: p.billingIssuesDetectedAt ?? null, gracePeriodExpiresDate: p.gracePeriodExpiresDate ?? null,
+    // Only with a billing issue; `undefined` (the store did not say) keeps the stored value for the same period. The first
+    // time Apple was seen to give up stays put while it still says so.
+    billingRetryEndedAt: !p.billingIssuesDetectedAt ? null
+      : p.billingRetryEndedAt === undefined ? (newPeriod ? null : existing?.billingRetryEndedAt ?? null)
+      : p.billingRetryEndedAt && !newPeriod && existing?.billingRetryEndedAt ? existing.billingRetryEndedAt : p.billingRetryEndedAt,
     refundedAt: p.refundedAt ?? null, autoResumeDate: p.autoResumeDate ?? null, storeTransactionId: p.storeTransactionId,
     originalTransactionId: p.originalTransactionId ?? null, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
     priceUsd, priceTax: storeTax(p.price), countryCode: p.countryCode ?? null, autoRenewProductId: p.autoRenewProductId ?? null, updatedAt: ctx.now,
@@ -827,7 +832,7 @@ async function applyReplacement(db: DB, ctx: ApplyContext, next: VerifiedSubscri
   // What the old chain was switched into: a deferred replacement's new token keeps the old product until it renews into this one.
   const switchedTo = next.autoRenewProductId ?? next.productIdentifier;
   await db.update(subscriptions).set({
-    expiresDate, gracePeriodExpiresDate: null, billingIssuesDetectedAt: null, autoResumeDate: null,
+    expiresDate, gracePeriodExpiresDate: null, billingIssuesDetectedAt: null, billingRetryEndedAt: null, autoResumeDate: null,
     autoRenewProductId: switchedTo, expiredEventAt: old.expiredEventAt ?? ctx.now, updatedAt: ctx.now,
   }).where(eq(subscriptions.id, old.id));
   // A switch announced already (scheduled on the old chain, or by a deferred replacement's new token when first seen) is not

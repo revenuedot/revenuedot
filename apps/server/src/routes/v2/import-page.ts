@@ -65,7 +65,7 @@ const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "
 /** Columns of a new subscription row the import does not set (database defaults). */
 const SUB_DEFAULTS = {
   priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null,
-  storeVersion: null, storeCheckedAt: null, unsubscribeFlips: 0, billingFlips: 0, refundFlips: 0, pauseFlips: 0, productFlips: 0, priceIncreaseFlips: 0, ownerFlips: 0,
+  storeVersion: null, storeCheckedAt: null, billingRetryEndedAt: null, unsubscribeFlips: 0, billingFlips: 0, refundFlips: 0, pauseFlips: 0, productFlips: 0, priceIncreaseFlips: 0, ownerFlips: 0,
 } satisfies Partial<SubRow>;
 
 const same = (x: unknown, v: unknown) => (v instanceof Date || x instanceof Date ? (x as Date | null)?.getTime?.() === (v as Date | null)?.getTime?.() : x === v);
@@ -474,8 +474,12 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     if (ent) v.entitlement = ent;
     const existing = ws.sub(s.store, v.storeKey);
     if (existing && existing.customerId !== customerId) notes.push(`${s.store} ${v.storeKey} moved from another customer to ${cu.id}.`);
-    // Live traffic already recorded a newer period: keep it, only fix the owner and the chain's start.
-    if (existing && existing.purchaseDate > v.purchaseDate) {
+    // Live traffic already recorded a newer period: keep it, only fix the owner and the chain's start. The same for an App
+    // Store chain RevenueDot read from Apple (a notification, a receipt or a status read signed it: store_version) at the
+    // same period: Apple's state wins over RevenueCat's view of it (a trial counted as a paid period, a grace period end as
+    // the expiry, a refund as an early expiry), so a re-import never undoes what the daily App Store audit healed.
+    if (existing && (existing.purchaseDate > v.purchaseDate
+      || (isApple(s.store) && existing.storeVersion && existing.purchaseDate.getTime() === v.purchaseDate.getTime()))) {
       ws.patchSub(existing.id, {
         customerId,
         originalPurchaseDate: existing.originalPurchaseDate < v.originalPurchaseDate ? existing.originalPurchaseDate : v.originalPurchaseDate,
@@ -493,6 +497,9 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
       unsubscribeDetectedAt: keep(existing?.unsubscribeDetectedAt, v.unsubscribeDetectedAt),
       billingIssuesDetectedAt: keep(existing?.billingIssuesDetectedAt, v.billingIssuesDetectedAt),
       gracePeriodExpiresDate: v.gracePeriodExpiresDate ?? null, refundedAt: v.refundedAt ?? null, autoResumeDate: v.autoResumeDate ?? null,
+      // An App Store chain RevenueCat calls expired after a billing issue: Apple stopped retrying (in_billing_retry: it still is).
+      billingRetryEndedAt: isApple(s.store) && v.billingIssuesDetectedAt && s.status === "expired"
+        ? existing?.billingRetryEndedAt ?? v.expiresDate ?? v.purchaseDate : null,
       storeTransactionId: v.storeTransactionId, originalTransactionId: v.originalTransactionId ?? null,
       priceAmount: v.price?.amount ?? null, priceCurrency: v.price?.currency ?? null,
       priceUsd: v.price ? (v.price.currency === "USD" ? v.price.amount : lastUsd(s)) : null,

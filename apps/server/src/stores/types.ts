@@ -15,6 +15,8 @@ export interface VerifiedSubscription {
   ownershipType?: OwnershipType;
   unsubscribeDetectedAt?: Date | null;
   billingIssuesDetectedAt?: Date | null;
+  /** App Store: Apple stopped retrying the failed renewal (subscriptions.billing_retry_ended_at). `undefined` = the store did not say. */
+  billingRetryEndedAt?: Date | null;
   gracePeriodExpiresDate?: Date | null;
   refundedAt?: Date | null;
   autoResumeDate?: Date | null;
