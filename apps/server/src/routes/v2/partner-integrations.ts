@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { newId, webhookStore, type Store } from "@revenuedot/core";
-import { CONCEPTS, INTEGRATIONS, fieldApplies, integrationSpec, partnerDef, type IntegrationField, type IntegrationKind, type IntegrationSpec } from "@revenuedot/core/integrations";
+import { CONCEPTS, INTEGRATIONS, MIXPANEL_TOKEN, fieldApplies, integrationSpec, looksMasked, partnerDef, type IntegrationField, type IntegrationKind, type IntegrationSpec } from "@revenuedot/core/integrations";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
 import { aliasesOf, findCustomer } from "../../repo/customers.js";
@@ -55,6 +55,12 @@ export function integrationShape(i: Row) {
   };
 }
 
+const MIXPANEL_TOKEN_FORMAT = { re: MIXPANEL_TOKEN, message: "must be a Mixpanel project token: 32 characters, 0-9 and a-f, from Project Settings › Access Keys in Mixpanel." };
+/** Secret formats a partner always issues. Checked on the value being saved only, so an older saved value never blocks another change. */
+const SECRET_FORMATS: Partial<Record<IntegrationKind, Record<string, { re: RegExp; message: string }>>> = {
+  mixpanel: { project_token: MIXPANEL_TOKEN_FORMAT, sandbox_project_token: MIXPANEL_TOKEN_FORMAT },
+};
+
 /** Splits a settings write into plain settings and secrets, validated against the catalogue entry. */
 function splitSettings(spec: IntegrationSpec, input: Record<string, unknown>) {
   const plain: Record<string, unknown> = {}, secrets: Record<string, string | null> = {};
@@ -66,7 +72,13 @@ function splitSettings(spec: IntegrationSpec, input: Record<string, unknown>) {
     if (f.type === "secret") {
       if (v !== null && typeof v !== "string") throw paramError(`${at}: must be a string or null.`, at);
       if (typeof v === "string" && v.length > 20_000) throw paramError(`${at}: is too long.`, at);
-      secrets[k] = v === null ? null : (v as string).trim();
+      const value = v === null ? null : (v as string).trim();
+      if (value) {
+        if (looksMasked(value)) throw paramError(`${at}: looks masked (it has a run of • or * characters, which dashboards show in place of a hidden key). Paste the real value from ${spec.name}.`, at);
+        const format = SECRET_FORMATS[spec.kind]?.[k];
+        if (format && !format.re.test(value)) throw paramError(`${at}: ${format.message}`, at);
+      }
+      secrets[k] = value;
       continue;
     }
     if (v === null || v === "") { plain[k] = null; continue; }
@@ -216,7 +228,8 @@ export function partnerIntegrationRoutes(r: V2Router, deps: Deps) {
       ...(b.name !== undefined ? { name: b.name } : {}), ...(b.enabled !== undefined ? { enabled: b.enabled } : {}),
       ...(b.environment !== undefined ? { environment: b.environment ?? "both" } : {}), ...(b.app_id !== undefined ? { appId: b.app_id } : {}),
       ...(et !== undefined ? { eventTypes: et } : {}), ...(b.event_names !== undefined ? { eventNames: cleanNames(b.event_names) } : {}),
-      ...(b.enabled === true ? { consecutiveFailures: 0, failedDeliveriesInRow: 0 } : {}),
+      // Saved settings are a fix to try: deliveries that failed before them no longer count toward an alert (services/alerts.ts).
+      ...(b.enabled === true ? { consecutiveFailures: 0, failedDeliveriesInRow: 0 } : Object.keys(b.settings ?? {}).length ? { failedDeliveriesInRow: 0 } : {}),
       settings, secrets: merged.sealed, secretHints: merged.hints, updatedAt: deps.now(),
     }).where(eq(schema.integrations.id, i.id)).returning();
     if (b.enabled === true) deps.kick?.();

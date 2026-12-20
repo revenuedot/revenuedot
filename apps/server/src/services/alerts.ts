@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { newId } from "@revenuedot/core";
 import { integrationSpec } from "@revenuedot/core/integrations";
 import { schema, type DB } from "@revenuedot/db";
@@ -13,7 +13,8 @@ import { queueTestDelivery } from "./webhooks.js";
  *   store_notifications  an App Store or Google Play app whose setup health says notifications are failing
  *   webhook              a webhook whose last WEBHOOK_FAILURE_THRESHOLD delivery attempts all failed
  *   store_credentials    an app whose credentials Apple or Google rejected (apps.credentials_status = "failing")
- *   integration          an enabled integration whose last INTEGRATION_FAILED_DELIVERIES deliveries ended failed, or
+ *   integration          an enabled integration whose last INTEGRATION_FAILED_DELIVERIES deliveries ended failed, or whose
+ *                        last INTEGRATION_NEW_SETUP_FAILED did with none delivered since it was set up or last saved, or
  *                        more than INTEGRATION_FAILURE_RATE of its delivery attempts in the last INTEGRATION_WINDOW_MS
  *                        failed (at least INTEGRATION_MIN_ATTEMPTS attempts). It stays open until a delivery succeeds
  *                        and neither rule holds any more, or the integration is turned off or deleted.
@@ -27,6 +28,12 @@ import { queueTestDelivery } from "./webhooks.js";
 export const WEBHOOK_FAILURE_THRESHOLD = 5;
 /** Deliveries in a row that ended failed (integrations.failed_deliveries_in_row) that open an integration alert. */
 export const INTEGRATION_FAILED_DELIVERIES = 10;
+/**
+ * Deliveries in a row that ended failed, with none delivered since the integration was set up or last saved, that open
+ * an integration alert. A setup that fails from the start (a wrong or masked key) is reported after 3 events instead of
+ * 10, which a quiet app can take hours to reach (2026-12-20: 8 Mixpanel events failed over 2.5 hours with no alert).
+ */
+export const INTEGRATION_NEW_SETUP_FAILED = 3;
 /** Share of delivery attempts in the window that must fail (strictly more than this) to open an integration alert. */
 export const INTEGRATION_FAILURE_RATE = 0.5;
 /** Fewest attempts in the window for the failure-rate rule to count. Skipped deliveries are not attempts. */
@@ -255,7 +262,10 @@ async function failingIntegrations(db: DB, now: Date, open: (typeof schema.alert
   const I = schema.integrations;
   const rates = await integrationFailureRates(db, now);
   const ids = [...new Set([...[...rates].filter(([, r]) => tripsRate(r)).map(([id]) => id), ...open.map((a) => a.subjectId)])];
-  const which: SQL[] = [gte(I.failedDeliveriesInRow, INTEGRATION_FAILED_DELIVERIES)];
+  const which: SQL[] = [
+    gte(I.failedDeliveriesInRow, INTEGRATION_FAILED_DELIVERIES),
+    and(gte(I.failedDeliveriesInRow, INTEGRATION_NEW_SETUP_FAILED), or(isNull(I.lastDeliveredAt), lt(I.lastDeliveredAt, sql`coalesce(${I.updatedAt}, ${I.createdAt})`)))!,
+  ];
   if (ids.length) which.push(inArray(I.id, ids));
   const failed = await lastFailures(db, open.map((a) => a.subjectId));
   const out: Failing[] = [];
@@ -263,7 +273,9 @@ async function failingIntegrations(db: DB, now: Date, open: (typeof schema.alert
   // Turned-off integrations never alert, and turning one off resolves its alert (as for paused webhooks).
   for (const i of await db.select().from(I).where(and(eq(I.enabled, true), or(...which)))) {
     const r = rates.get(i.id);
-    const inRow = i.failedDeliveriesInRow >= INTEGRATION_FAILED_DELIVERIES, rate = tripsRate(r);
+    // Failing since it was set up or last saved: nothing delivered after that change.
+    const newSetup = i.failedDeliveriesInRow >= INTEGRATION_NEW_SETUP_FAILED && (!i.lastDeliveredAt || i.lastDeliveredAt < (i.updatedAt ?? i.createdAt));
+    const inRow = i.failedDeliveriesInRow >= INTEGRATION_FAILED_DELIVERIES || newSetup, rate = tripsRate(r);
     const alert = open.find((a) => a.subjectId === i.id);
     let holding = false;
     if (alert && !inRow && !rate) {
@@ -276,7 +288,9 @@ async function failingIntegrations(db: DB, now: Date, open: (typeof schema.alert
     }
     if (!inRow && !rate && !holding) continue;
     const facts: string[] = [];
-    if (inRow) facts.push(`The last ${i.failedDeliveriesInRow} deliveries failed, one after the other.`);
+    if (inRow) facts.push(newSetup
+      ? `The last ${i.failedDeliveriesInRow} deliveries failed, one after the other, and none has gone through since the integration was set up or last saved.`
+      : `The last ${i.failedDeliveriesInRow} deliveries failed, one after the other.`);
     if (rate) facts.push(`${r!.failed} of ${r!.attempts} delivery attempts in the last hour failed (${Math.round((r!.failed / r!.attempts) * 100)}%).`);
     if (!facts.length) facts.push(r && r.attempts ? `${r.failed} of ${r.attempts} delivery attempts in the last hour failed.` : "Deliveries are still failing since the first email about this.");
     out.push({

@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { schema } from "@revenuedot/db";
 import { accountServer } from "./account-helpers.js";
 import { tick } from "../src/services/tick.js";
-import { INTEGRATION_FAILED_DELIVERIES, INTEGRATION_MIN_ATTEMPTS, runAlerts } from "../src/services/alerts.js";
+import { INTEGRATION_FAILED_DELIVERIES, INTEGRATION_MIN_ATTEMPTS, INTEGRATION_NEW_SETUP_FAILED, runAlerts } from "../src/services/alerts.js";
 import { defaultStores } from "../src/stores/index.js";
 
 const KEY = btoa(String.fromCharCode(...new Uint8Array(32).map((_, i) => i + 1)));
@@ -16,8 +16,12 @@ type S = Awaited<ReturnType<typeof accountServer>>;
 let s: S | undefined;
 afterEach(async () => { await s?.close(); s = undefined; });
 
-/** A project with an admin, an admin with alert emails off, an admin with only integration failures off, a developer and a viewer. */
-async function project() {
+/**
+ * A project with an admin, an admin with alert emails off, an admin with only integration failures off, a developer and a viewer.
+ * By default the integration delivered one event two hours ago (outside the hourly window), so the rule for a setup
+ * that fails from the start (INTEGRATION_NEW_SETUP_FAILED) does not apply; `fresh` leaves it with nothing delivered.
+ */
+async function project({ fresh = false } = {}) {
   s = await accountServer({ encryptionKey: KEY });
   const o = await s.signup("admin@example.com");
   const P = `/v2/projects/${o.projectId}`;
@@ -37,6 +41,12 @@ async function project() {
   /** The every-minute tick: sends due deliveries through `answer`, then runs the alerts. */
   const run = (answer: () => Response) => tick(server.db, server.now(), (async () => answer()) as typeof fetch, { stores: defaultStores(), mailer: server.mail, publicUrl: "https://dash.example.com", encryptionKey: KEY });
   const mails = () => server.mail.sent.map((m) => `${m.to}: ${m.subject}`);
+  if (!fresh) {
+    await events(1);
+    await run(ok);
+    server.advance(2 * HOUR);
+    server.mail.sent.length = 0;
+  }
   return { ...o, P, integ, s: server, events, run, mails };
 }
 
@@ -94,7 +104,7 @@ describe("integration failing: 10 failed deliveries in a row", () => {
   });
 
   it("a retried delivery counts once, when it runs out of retries; the attempts before that do not add up", async () => {
-    const { integ, s, events, run } = await project();
+    const { integ, s, events, run } = await project({ fresh: true });
     await events(1);
     const down = () => new Response("busy", { status: 503 });
     await run(down);
@@ -103,6 +113,49 @@ describe("integration failing: 10 failed deliveries in a row", () => {
     const [d] = await s.db.select().from(schema.integrationDeliveries);
     expect([d!.status, d!.attempts]).toEqual(["failed", 6]);
     expect([row!.consecutiveFailures, row!.failedDeliveriesInRow]).toEqual([6, 1]);
+  });
+});
+
+describe("integration failing: a setup that fails from the start", () => {
+  it("3 failed deliveries with nothing delivered since it was set up email the admins, even spread over hours; 2 do not", async () => {
+    const { s, events, run, mails } = await project({ fresh: true });
+    expect(INTEGRATION_NEW_SETUP_FAILED).toBe(3);
+    // A quiet app: one event now, one an hour later, one two hours after that (the 2026-12-20 Mixpanel case).
+    await events(1);
+    expect((await run(bad)).alerts.opened).toBe(0);
+    s.advance(HOUR);
+    await events(1);
+    expect((await run(bad)).alerts.opened).toBe(0);
+    s.advance(2 * HOUR);
+    await events(1);
+    expect((await run(bad)).alerts).toEqual({ opened: 1, reminded: 0, resolved: 0 });
+    expect(mails()).toEqual(["admin@example.com: Integration Attribution feed (Appstack) is failing"]);
+    expect(s.mail.sent[0]!.text).toContain("The last 3 deliveries failed, one after the other, and none has gone through since the integration was set up or last saved.");
+    // The next delivery goes through: resolved.
+    s.advance(60_000);
+    await events(1);
+    expect((await run(ok)).alerts.resolved).toBe(1);
+  });
+
+  it("saving the settings starts the count again: the save itself opens nothing, and 3 failures after it do", async () => {
+    const { browser, P, integ, s, events, run, mails } = await project();
+    // It delivered since it was set up, so 3 failures are not enough (the 10-in-a-row rule applies).
+    await events(3);
+    expect((await run(bad)).alerts.opened).toBe(0);
+    s.advance(60_000);
+    expect((await browser.call("POST", `${P}/integrations/partners/${integ.id}`, { settings: { authorization: "Bearer partner-token-5678" } })).status).toBe(200);
+    const [saved] = await s.db.select().from(schema.integrations).where(eq(schema.integrations.id, integ.id));
+    expect([saved!.failedDeliveriesInRow, saved!.consecutiveFailures]).toEqual([0, 3]);
+    expect((await run(bad)).alerts.opened).toBe(0);
+    await events(2);
+    expect((await run(bad)).alerts.opened).toBe(0);
+    await events(1);
+    expect((await run(bad)).alerts.opened).toBe(1);
+    expect(mails()).toEqual(["admin@example.com: Integration Attribution feed (Appstack) is failing"]);
+    // A name change is a save with no settings: it does not restart the count.
+    expect((await browser.call("POST", `${P}/integrations/partners/${integ.id}`, { name: "Attribution feed 2" })).status).toBe(200);
+    const [renamed] = await s.db.select().from(schema.integrations).where(eq(schema.integrations.id, integ.id));
+    expect(renamed!.failedDeliveriesInRow).toBe(3);
   });
 });
 

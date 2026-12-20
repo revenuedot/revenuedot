@@ -95,6 +95,59 @@ describe("integration API", () => {
   });
 });
 
+describe("integration API: masked and malformed credentials", () => {
+  const MP = "0123456789abcdef0123456789abcdef";
+
+  it("refuses a secret copied from a masked field, on create and update, for every kind; the saved value stays", async () => {
+    const call = api();
+    const masked = async (type: string, settings: Record<string, unknown>, param: string) => {
+      const r = await call("POST", "/integrations/partners", { type, settings });
+      expect(r.status).toBe(400);
+      expect(r.body).toMatchObject({ object: "error", param });
+      expect(r.body.message).toMatch(/looks masked/);
+      expect(r.body.message).toMatch(/Paste the real value/);
+    };
+    // The 2026-12-20 case: a Mixpanel token copied from a dashboard that shows bullets.
+    await masked("mixpanel", { project_token: "0123456789abcdef01234567••••••••" }, "settings.project_token");
+    await masked("amplitude", { api_key: "••••••••••••1234" }, "settings.api_key");
+    await masked("amplitude", { api_key: "●●●●●●●●abcd" }, "settings.api_key");
+    await masked("amplitude", { api_key: "∙∙∙∙∙∙∙∙abcd" }, "settings.api_key");
+    await masked("segment", { write_key: "wk_****************" }, "settings.write_key");
+    await masked("slack", { webhook_url: "https://hooks.slack.com/services/T1/B1/••••" }, "settings.webhook_url");
+    await masked("appstack", { webhook_url: "https://partner.example.com/hook", authorization: "Bearer ••••5678" }, "settings.authorization");
+    expect(await h.db.select().from(schema.integrations)).toHaveLength(0);
+
+    const amp = (await call("POST", "/integrations/partners", { type: "amplitude", settings: { api_key: "amp_live_secret_1234" } })).body;
+    // RevenueDot's own hint pasted back is masked too.
+    const upd = await call("POST", `/integrations/partners/${amp.id}`, { settings: { api_key: amp.secrets.api_key.hint } });
+    expect(upd).toMatchObject({ status: 400, body: { param: "settings.api_key" } });
+    expect((await call("GET", `/integrations/partners/${amp.id}`)).body.secrets.api_key).toEqual({ configured: true, hint: "••••1234" });
+    // A lone * or two in a real value, and mask characters in a setting that is not a secret, are fine.
+    expect((await call("POST", "/integrations/partners", { type: "appstack", settings: { webhook_url: "https://partner.example.com/hook", authorization: "Bearer a*b**c" } })).status).toBe(201);
+    expect((await call("POST", `/integrations/partners/${amp.id}`, { name: "Amp ••••" })).status).toBe(200);
+  });
+
+  it("takes only 32-hex Mixpanel project tokens, checks only the value being saved", async () => {
+    const call = api();
+    for (const bad of ["mp_token", MP.slice(0, 31), `${MP}0`, `${MP.slice(0, 31)}g`, "1234567"]) {
+      const r = await call("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: bad } });
+      expect(r).toMatchObject({ status: 400, body: { param: "settings.project_token" } });
+      expect(r.body.message).toMatch(/32 characters, 0-9 and a-f/);
+    }
+    expect((await call("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: MP, sandbox_project_token: "sandbox" } })).body.param).toBe("settings.sandbox_project_token");
+    // Upper case and surrounding spaces are fine (the value is trimmed).
+    const mp = await call("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: ` ${MP.toUpperCase()} `, sandbox_project_token: MP } });
+    expect(mp.status).toBe(201);
+    expect(mp.body.secrets.project_token).toEqual({ configured: true, hint: "••••CDEF" });
+    // The API secret has no format rule.
+    expect((await call("POST", `/integrations/partners/${mp.body.id}`, { settings: { api_secret: "any-secret-value" } })).status).toBe(200);
+    // A token saved before this rule never blocks another change, such as turning the integration off.
+    const { seal, secretKeyFrom } = await import("../src/services/secrets.js");
+    await h.db.update(schema.integrations).set({ secrets: await seal({ project_token: "legacy" }, await secretKeyFrom(KEY)) }).where(eq(schema.integrations.id, mp.body.id));
+    expect((await call("POST", `/integrations/partners/${mp.body.id}`, { enabled: false, settings: { region: "eu" } })).status).toBe(200);
+  });
+});
+
 describe("delivery", () => {
   it("fans every event out to each matching integration and logs a scrubbed request", async () => {
     const call = api();

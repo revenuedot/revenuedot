@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { newId } from "@revenuedot/core";
+import { looksMasked } from "@revenuedot/core/integrations";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
 import { depsSecretKey, mergeSecrets, unseal } from "../../services/secrets.js";
@@ -48,6 +49,12 @@ const Credentials = z.object({
   secret_access_key: z.string().max(1024).nullable().optional(), service_account_json: z.string().max(20_000).nullable().optional(),
   connection_string: z.string().max(4096).nullable().optional(),
 }).strict();
+/** A credential copied from a dashboard that hides it ("••••••••abcd") would fail every run: refused on save. */
+function refuseMasked(credentials: Record<string, string | null | undefined> | undefined) {
+  for (const [k, v] of Object.entries(credentials ?? {})) {
+    if (typeof v === "string" && looksMasked(v)) throw paramError(`credentials.${k}: looks masked (it has a run of • or * characters, which dashboards show in place of a hidden key). Paste the real value.`, `credentials.${k}`);
+  }
+}
 const Table = z.enum(EXPORT_TABLES);
 const Columns = z.record(z.string(), z.array(z.string().max(100)).max(200));
 const Fields = {
@@ -166,6 +173,7 @@ export function dataExportRoutes(r: V2Router, deps: Deps) {
   r.post(P, scope("project_configuration:integrations:read_write"), async (c) => {
     const b = await body(c, Create);
     const config = cleanConfig(b.config);
+    refuseMasked(b.credentials);
     const merged = await mergeSecrets(null, b.credentials ?? {}, await depsSecretKey(deps));
     await checkDestination(deps, c.get("projectId"), b.destination, config, merged.values, deps.edition === "cloud");
     const columns = normalizeColumns(b.columns ?? {});
@@ -197,6 +205,7 @@ export function dataExportRoutes(r: V2Router, deps: Deps) {
     const config: Record<string, unknown> = { ...j.destinationConfig };
     for (const [k, v] of Object.entries(b.config ?? {})) { if (v === null || v === "") delete config[k]; else config[k] = v; }
     // Switching to a destination or credential type with another secret drops the old secret.
+    refuseMasked(b.credentials);
     const creds: Record<string, string | null | undefined> = { ...(b.credentials ?? {}) };
     const oldField = secretField(j.destination as Destination, j.destinationConfig), newField = secretField(destination, config);
     if (oldField && oldField !== newField) creds[oldField] = null;

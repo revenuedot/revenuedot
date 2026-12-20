@@ -34,6 +34,15 @@ export interface IntegrationField {
   url?: boolean;
 }
 
+/**
+ * A run of mask characters (3+ bullets of any kind, or 4+ asterisks): what dashboards show in place of a hidden key,
+ * such as "••••••••1a2b" or "rk_live_****0000", and RevenueDot's own "••••1234" hint. No real key, token or webhook URL
+ * has one, so a secret that does was copied from a masked field and would fail every delivery (2026-12-20: two Mixpanel
+ * integrations saved with a masked token failed every event for hours). The API refuses it on save.
+ */
+const MASK_RUN = /[\u00B7\u2022\u2219\u22C5\u25CF\u25E6]{3,}|\*{4,}/u;
+export const looksMasked = (value: string) => MASK_RUN.test(value);
+
 export interface IntegrationSpec {
   kind: IntegrationKind;
   name: string;
