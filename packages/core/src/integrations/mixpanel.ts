@@ -17,7 +17,7 @@ import { PAYWALL_CONCEPTS, attr, basicAuth, type OutRequest, conceptOf, funnelPr
  */
 export const MIXPANEL_TOKEN = /^[0-9a-f]{32}$/i;
 
-export const MIXPANEL_HOSTS ={ us: "https://api.mixpanel.com", eu: "https://api-eu.mixpanel.com", in: "https://api-in.mixpanel.com" } as const;
+export const MIXPANEL_HOSTS = { us: "https://api.mixpanel.com", eu: "https://api-eu.mixpanel.com", in: "https://api-in.mixpanel.com" } as const;
 
 export const MIXPANEL_EVENTS: Concept[] = [
   "initial_purchase", "trial_started", "trial_converted", "trial_cancelled", "renewal", "cancellation", "uncancellation",
