@@ -391,6 +391,31 @@ describe("App Store reconcile of chains an import wrote after their period ended
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  for (const via of ["reconcile", "import by transaction id"] as const) {
+    it(`records Apple's refund of the stored period it moves the chain past, once (${via})`, async () => {
+      // The import has period n1; Apple renewed into n2 and then refunded n1 (10 days ago, outside the live window).
+      const n1 = transaction({ transactionId: "9100000001", purchaseDate: NOW - 40 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW - 10 * DAY, signedDate: NOW - 40 * DAY });
+      const n2 = transaction({ transactionId: "9100000002", originalTransactionId: "9100000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+      const refunded = { ...n1, revocationDate: NOW - 10 * DAY + HOUR, revocationReason: 0 } as AppleTransaction;
+      const mock = mockApple([{ txs: [refunded, n2], status: { "9100000001": { status: 1 } } }]);
+      h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+      await withHook(h);
+      h.setNow(NOW - HOUR);
+      await rcImport(h, "user-n", n1);
+      const deps = depsOf(h, mock.fetch);
+      h.setNow(NOW);
+      if (via === "reconcile") expect(await reconcileAppleSubscriptions(deps, h.now())).toEqual({ checked: 1, changed: 1 });
+      else expect((await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "9100000001" }]))[0]).toMatchObject({ status: "updated" });
+      const ledger = (await txns(h)).map((x) => [x.storeTransactionId, x.kind, x.revenueUsd]);
+      expect(ledger.filter(([, kind]) => kind === "refund")).toEqual([["9100000001", "refund", -9.99]]);
+      expect(ledger.filter(([id]) => id === "9100000002")).toHaveLength(1);
+      // Again: nothing more.
+      if (via === "import by transaction id") await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "9100000001" }]);
+      expect((await txns(h)).length).toBe(ledger.length);
+      expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+    });
+  }
+
   it("records a change Apple made to the imported period before the import as history, and a recent refund as news", async () => {
     // Apple refunded c1 20 days before the import and d1 2 days ago; the import has neither refund.
     const c1 = transaction({ transactionId: "8200000001", purchaseDate: NOW - 40 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW - 10 * DAY, signedDate: NOW - 40 * DAY });

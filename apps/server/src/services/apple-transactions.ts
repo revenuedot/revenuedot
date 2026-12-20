@@ -160,8 +160,10 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
   const recent = (d: Date | null | undefined) => !!d && d.getTime() > now.getTime() - LIVE_WINDOW_MS;
   const live = recent(p.purchaseDate) || (o.quietChanges ? recent(p.refundedAt) : !!before && before.transactionId === p.storeTransactionId);
   let sales = 0;
-  // The chain's earlier periods into the sales ledger, once each (a merge of the owner later carries them along).
-  const recordEarlier = async (customerId: string) => {
+  // The chain's earlier periods into the sales ledger, and Apple's refunds of them, once each (a merge of the owner later
+  // carries them along). `leaving`: the stored period the write is about to move the chain past; its refund is recorded
+  // here too, although the chain still has it as current (otherwise a refund of a current period is the write's to record).
+  const recordEarlier = async (customerId: string, leaving: string | null) => {
     if (p.kind !== "subscription" || !found.earlier.length) return;
     const ids = found.earlier.map((t) => t.transactionId);
     const have = new Set((await db.select({ id: schema.transactions.storeTransactionId }).from(schema.transactions).where(and(
@@ -171,16 +173,17 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
     for (const t of found.earlier) {
       if (!have.has(t.transactionId)) {
         const past = fromTransaction(t, { store, detectedAt: now }) as VerifiedSubscription;
-        if (await recordPastSale(db, { projectId: app.projectId, customerId, appId: app.id, purchase: past, now, fetch: deps.fetch })) sales++;
+        if (await recordPastSale(db, { projectId: app.projectId, customerId, appId: app.id, purchase: past, now, fetch: deps.fetch })) { sales++; have.add(t.transactionId); }
       }
       // An upgrade ends the old period early with a prorated refund Apple does not itemize: only a real refund leaves revenue.
-      if (t.revocationDate && !t.isUpgraded) await recordPastRefund(db, { projectId: app.projectId, store, storeTransactionId: t.transactionId, at: new Date(t.revocationDate), now, notCurrent: true });
+      if (t.revocationDate && !t.isUpgraded) await recordPastRefund(db, { projectId: app.projectId, store, storeTransactionId: t.transactionId, at: new Date(t.revocationDate), now, notCurrent: t.transactionId !== leaving });
     }
   };
   try {
     // A known chain gets its earlier periods before the write: the write takes Apple's new signed date as the chain's
     // version, after which the reconcile no longer picks it, so a failure in between must leave the chain as it was.
-    if (before) await recordEarlier(before.customerId);
+    // (The stored period is among them only when Apple has a newer one, so the write moves the chain past it.)
+    if (before) await recordEarlier(before.customerId, before.transactionId);
     await applyFromStore(db, {
       projectId: app.projectId, appId: app.id, purchase: p, now, createIfUnknown: true, fetch: deps.fetch,
       appUserIdHint: it.app_user_id || found.appAccountToken || null, adoptUnusedOwner: !!it.app_user_id, customerSince: p.purchaseDate,
@@ -188,7 +191,8 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
     });
     const owner = await stored(db, app.projectId, p);
     if (!owner) return { ...blank(it.transaction_id), status: "failed", error: "The purchase could not be saved." };
-    if (!before) await recordEarlier(owner.customerId);
+    // A new chain's earlier periods; for a known one only what the first pass could not add (each row is added once).
+    await recordEarlier(owner.customerId, null);
   } finally {
     // The import's own mark is settled at once, also when a step after the write failed: an ended chain gets its quiet
     // EXPIRATION, a running one goes back to the expiry sweep.
