@@ -17,7 +17,7 @@ export interface OwnersReport {
   adopted: number;
   /** RevenueCat does not know them (bought after the switch, or never sent to RevenueCat). */
   unknown: number;
-  /** Held here by another customer an app has used: the import leaves them with that customer (`keep_app_users`), so it never undoes a restore or transfer. */
+  /** Held here by another customer an app has used: the import leaves them with that customer (`keep_stored`), so it never undoes a restore or transfer. */
   conflicts: OwnerConflict[];
   /** RevenueCat customer ids to import. */
   ids: string[];
@@ -70,7 +70,7 @@ export async function findOwners(rc: RevenueCatClient, rd: RevenueDotClient, o: 
     }
   }));
   // Conflicting chains need no import; every other subscription and purchase of an imported customer that another app
-  // user holds here is also kept with that holder by the server (keep_app_users), in or out of the window.
+  // user holds here is also kept with that holder by the server (keep_stored), in or out of the window.
   report.ids = [...wanted].sort();
   report.conflicts.sort((x, y) => x.chain.localeCompare(y.chain));
   return report;

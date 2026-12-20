@@ -62,7 +62,7 @@ describe("revenuedot import owners", () => {
     // The window keeps only chains with access since then: user_expired's ended 35 days ago.
     expect((await findOwners(rc, rd, { accessSince: T0 - 30 * DAY })).chains).toBe(1);
 
-    await e.run({ ids: owners.ids, keepAppUsers: true, catalogReadOnly: true });
+    await e.run({ ids: owners.ids, keepStored: true, catalogReadOnly: true });
     const [sub] = await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "2000000001"));
     const aliases = (await e.h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.customerId, sub!.customerId))).map((a) => a.appUserId);
     expect(aliases).toContain("user_apple");
@@ -84,6 +84,12 @@ describe("revenuedot import owners", () => {
     const again = await findOwners(rc, rd, { accessSince: null });
     expect(again).toMatchObject({ same: 1, adopted: 0, ids: ["user_apple"] });
     expect(again.conflicts).toHaveLength(2);
+    // A refund RevenueDot recorded since (RevenueCat never heard of it) survives a second import: stored state wins.
+    const refundedAt = new Date(T0 - DAY);
+    await e.h.db.update(schema.subscriptions).set({ refundedAt, unsubscribeDetectedAt: refundedAt }).where(eq(schema.subscriptions.storeKey, "2000000001"));
+    await e.run({ ids: again.ids, keepStored: true, catalogReadOnly: true });
+    const [kept] = await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "2000000001"));
+    expect([kept!.refundedAt, kept!.unsubscribeDetectedAt]).toEqual([refundedAt, refundedAt]);
   });
 
   it("searches App Store chains by original and latest transaction id, Google Play chains by order ids", () => {

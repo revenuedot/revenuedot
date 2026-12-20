@@ -4,6 +4,9 @@ import { schema } from "@revenuedot/db";
 import { setAppleRootsForTesting } from "../src/stores/apple/index.js";
 import { FIRST_SEEN_HISTORY_MS } from "../src/services/purchases.js";
 import { tick } from "../src/services/tick.js";
+import { applyPurchases } from "../src/services/purchases.js";
+import { getOrCreateCustomer } from "../src/repo/customers.js";
+import type { VerifiedPurchase } from "../src/stores/types.js";
 import { DAY, T0, appleHarness, notificationBody, renewalInfo, signJws, transaction, type AppleHarness, type Pki } from "./apple-fixtures.js";
 import { makePki } from "./apple-fixtures.js";
 
@@ -85,6 +88,35 @@ describe("purchases first seen long after they were made", () => {
     const refunded = transaction({ transactionId: "2000000500", productId: "lifetime", type: "Non-Consumable", purchaseDate: T0 - 20 * DAY, originalPurchaseDate: T0 - 20 * DAY, expiresDate: undefined, signedDate: T0 - DAY, price: 49990, revocationDate: T0 - DAY, revocationReason: 0 });
     await h.postReceipt("user6", await signJws(refunded, pki));
     expect(await recorded(h)).toEqual(["NON_RENEWING_PURCHASE", "CANCELLATION"]);
+    expect(await delivered(h)).toEqual(["CANCELLATION"]);
+  });
+
+  // The same chain, first seen late: from the app's receipt every event is old state; from a store notification today,
+  // the change it reports is news.
+  const lateChain = (over: Record<string, unknown> = {}) => ({
+    kind: "subscription", store: "app_store", storeKey: "2000000700", productIdentifier: "pro_monthly", isSandbox: false,
+    purchaseDate: new Date(T0 - 400 * DAY), originalPurchaseDate: new Date(T0 - 400 * DAY), expiresDate: new Date(T0 - 370 * DAY),
+    periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "2000000700", originalTransactionId: "2000000700",
+    unsubscribeDetectedAt: new Date(T0), price: { amount: 9.99, currency: "USD" }, ...over,
+  }) as unknown as VerifiedPurchase;
+  const apply = async (x: AppleHarness, p: VerifiedPurchase, fromDevice: boolean) => {
+    const { customer } = await getOrCreateCustomer(x.db, "proj1", "user8", x.now());
+    await applyPurchases(x.db, customer, [p], { projectId: "proj1", appId: null, appUserId: "user8", now: x.now(), fromDevice });
+  };
+
+  it("keeps every event of a long-ended chain an app restores out of partners, auto-renew state included", async () => {
+    h = await appleHarness();
+    await withHook(h);
+    await apply(h, lateChain(), true);
+    expect(await recorded(h)).toEqual(expect.arrayContaining(["INITIAL_PURCHASE", "CANCELLATION", "EXPIRATION"]));
+    expect(await delivered(h)).toEqual([]);
+  });
+
+  it("delivers a change a store notification reports today for a chain first seen late, but not its old sale", async () => {
+    h = await appleHarness();
+    await withHook(h);
+    await apply(h, lateChain({ purchaseDate: new Date(T0 - 20 * DAY), originalPurchaseDate: new Date(T0 - 20 * DAY), expiresDate: new Date(T0 + 10 * DAY) }), false);
+    expect(await recorded(h)).toEqual(expect.arrayContaining(["INITIAL_PURCHASE", "CANCELLATION"]));
     expect(await delivered(h)).toEqual(["CANCELLATION"]);
   });
 

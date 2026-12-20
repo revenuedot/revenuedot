@@ -29,8 +29,11 @@ export interface Ctx {
   products: (typeof schema.products.$inferSelect)[];
   keys: Map<ImportSub, KeyInfo>;
   emit: boolean;
-  /** A subscription or purchase held by another customer an app has used stays there (`keep_app_users`). */
-  keepAppUsers?: boolean;
+  /**
+   * `keep_stored`: a subscription or purchase already stored keeps its state, and its holder unless that is a customer no
+   * app ever used (then it moves to the imported customer, with its revenue rows).
+   */
+  keepStored?: boolean;
 }
 /** `original` is null for an Apple chain keyed by a guess (its first known transaction): store traffic may re-key it later. */
 export interface KeyInfo {
@@ -98,7 +101,7 @@ class WorkingSet {
   subKeys = new Map<string, string>();
   /** store + store transaction id → one-time purchase */
   nonSubs = new Map<string, NonSubRow>();
-  /** Holders of the loaded subscriptions and purchases that an app has used: seen by an SDK, or with a non-anonymous id (`keep_app_users`). */
+  /** Holders of the loaded subscriptions and purchases that an app has used: seen by an SDK, or with a non-anonymous id (`keep_stored`). */
   usedByApp = new Set<string>();
 
   private newCustomers = new Set<string>();
@@ -119,7 +122,7 @@ class WorkingSet {
   /** The project's Apple Search Ads names, loaded once per page when an imported customer has attribution. */
   private names?: AppleAdsNames;
 
-  constructor(readonly db: DB, private projectId: string, private now = new Date(), private keepAppUsers = false) {}
+  constructor(readonly db: DB, private projectId: string, private now = new Date(), private keepStored = false) {}
 
   /** Loads what `customers` can read: 3 to 5 queries for a page. */
   async load(customers: ImportCustomer[], keys: Map<ImportSub, KeyInfo>) {
@@ -159,7 +162,7 @@ class WorkingSet {
       for (const r of rows) this.nonSubs.set(K(r.store, r.storeTransactionId), r);
     }
     this.usedByApp.clear();
-    if (this.keepAppUsers) {
+    if (this.keepStored) {
       const holders = uniq([...[...this.subs.values()].map((r) => r.customerId), ...[...this.nonSubs.values()].map((r) => r.customerId)]);
       for (const part of chunks(holders, IN_CHUNK)) {
         const seen = await db.select({ id: C.id }).from(C).where(and(inArray(C.id, part), sql`(${C.lastSeenSdkVersion} IS NOT NULL OR ${C.lastSeenAppVersion} IS NOT NULL OR ${C.lastSeenPlatform} IS NOT NULL)`));
@@ -256,7 +259,7 @@ class WorkingSet {
 
 /** Imports one page in order. Call it inside a transaction: the page is written whole or not at all. */
 export async function importPage(db: DB, ctx: Ctx, customers: ImportCustomer[]): Promise<Report[]> {
-  const ws = new WorkingSet(db, ctx.projectId, ctx.now, !!ctx.keepAppUsers);
+  const ws = new WorkingSet(db, ctx.projectId, ctx.now, !!ctx.keepStored);
   await ws.load(customers, ctx.keys);
   const out: Report[] = [];
   for (let i = 0; i < customers.length; i++) {
@@ -422,8 +425,14 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     const v = toVerified(s, i === 0 ? k : { ...k, key: `${k.key}:${ent}` }, notes);
     if (ent) v.entitlement = ent;
     const existing = ws.sub(s.store, v.storeKey);
-    if (existing && existing.customerId !== customerId && ctx.keepAppUsers && ws.usedByApp.has(existing.customerId)) {
-      notes.push(`${s.store} ${v.storeKey} stays with the customer that holds it, whom an app has used.`);
+    // keep_stored: RevenueDot's own state of the chain wins (the source may lack a refund or a renewal change recorded
+    // since). Only its holder can change, and only away from a customer no app ever used; its revenue rows follow it.
+    if (existing && ctx.keepStored) {
+      if (existing.customerId === customerId) continue;
+      if (ws.usedByApp.has(existing.customerId)) { notes.push(`${s.store} ${v.storeKey} stays with the customer that holds it, whom an app has used.`); continue; }
+      notes.push(`${s.store} ${v.storeKey} moved from a customer no app has used to ${cu.id}.`);
+      ws.patchSub(existing.id, { customerId });
+      for (const t of uniq([existing.storeTransactionId, s.store_subscription_identifier, ...(s.transactions ?? []).map((x) => x.id)])) if (t) ws.ownTxn(s.store, t, customerId);
       continue;
     }
     if (existing && existing.customerId !== customerId) notes.push(`${s.store} ${v.storeKey} moved from another customer to ${cu.id}.`);
@@ -511,8 +520,13 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     refundedAt, price: p.price ?? null, countryCode: p.country ? p.country.toUpperCase() : null,
   };
   const existing = ws.nonSub(p.store, p.store_purchase_identifier);
-  if (existing && existing.customerId !== customerId && ctx.keepAppUsers && ws.usedByApp.has(existing.customerId)) {
-    notes.push(`${p.store} purchase ${p.store_purchase_identifier} stays with the customer that holds it, whom an app has used.`);
+  // keep_stored: the stored purchase keeps its state; only its holder can change, away from a customer no app ever used.
+  if (existing && ctx.keepStored) {
+    if (existing.customerId === customerId) return;
+    if (ws.usedByApp.has(existing.customerId)) { notes.push(`${p.store} purchase ${p.store_purchase_identifier} stays with the customer that holds it, whom an app has used.`); return; }
+    notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from a customer no app has used to ${cu.id}.`);
+    ws.putNonSub({ ...existing, customerId });
+    ws.ownTxn(p.store, p.store_purchase_identifier, customerId);
     return;
   }
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
