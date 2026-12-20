@@ -110,10 +110,11 @@ export async function processAppleHistoryImports(deps: Deps, now: Date, opts: { 
   const started = Date.now();
   const budget = opts.budgetMs ?? 20_000;
   const out: HistoryWork = { runs: 0, pages: 0, notifications: 0, settled: 0 };
-  const due = await deps.db.select({ id: H.id }).from(H)
+  const due = await deps.db.select({ id: H.id, appId: H.appId }).from(H)
     .where(and(inArray(H.status, ACTIVE), lte(H.nextAttemptAt, now), notMoving(H.projectId))).orderBy(asc(H.nextAttemptAt)).limit(opts.limit ?? 3);
-  // Runs of different apps go side by side, each within the budget.
-  await Promise.all(due.map(async (r) => {
+  // Runs of different apps go side by side, each within the budget; an app's own runs (two queued at once) one at a time.
+  const perApp = [...new Map(due.map((r) => [r.appId, r] as const)).values()];
+  await Promise.all(perApp.map(async (r) => {
     const left = budget - (Date.now() - started);
     if (left <= 1000) return;
     try {
@@ -165,12 +166,10 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
         let lastError: string | null = null;
         let maxSigned = cursor?.getTime() ?? 0;
         // Oldest first within the page too: Apple sorts by send time, which a retried notification can put out of order.
-        const decoded = items.map((it) => ({ jws: it.signedPayload, signed: signedDateOf(it.signedPayload), chain: chainOf(it.signedPayload), retrying: stillRetrying(it.sendAttempts, realNow) })).sort((a, b) => a.signed - b.signed);
+        const decoded = items.map((it) => ({ jws: it.signedPayload, signed: signedDateOf(it.signedPayload), keys: laneKeysOf(it.signedPayload), retrying: stillRetrying(it.sendAttempts, realNow) })).sort((a, b) => a.signed - b.signed);
         // Different subscription chains are independent: they replay side by side (each query waits on a round trip to
-        // Postgres), while one chain's notifications stay in order.
-        const chains = new Map<string, typeof decoded>();
-        for (const it of decoded) chains.set(it.chain, [...(chains.get(it.chain) ?? []), it]);
-        await pool([...chains.values()], deps.appleHistoryConcurrency ?? CONCURRENCY, async (chain) => {
+        // Postgres), while notifications of one chain, or of one customer (appAccountToken), stay in order in one lane.
+        await pool(lanes(decoded), deps.appleHistoryConcurrency ?? CONCURRENCY, async (chain) => {
           for (const it of chain) {
             try {
               // One Apple has not delivered yet (still retrying) is news: applied as if it had just arrived, announced as usual.
@@ -281,12 +280,28 @@ const payloadOf = (jws: string | undefined): Record<string, unknown> | null => {
   } catch { return null; }
 };
 
-/** The subscription chain a notification is about (its transaction's original id), read without verifying: grouping only. */
-function chainOf(jws: string): string {
+/**
+ * What a notification must not race with, read without verifying (grouping only): its subscription chain (the
+ * transaction's original id) and, when set, the customer its appAccountToken names.
+ */
+function laneKeysOf(jws: string): string[] {
   const data = (payloadOf(jws)?.data ?? null) as { signedTransactionInfo?: string } | null;
   const tx = payloadOf(data?.signedTransactionInfo);
   const id = tx?.originalTransactionId ?? tx?.transactionId;
-  return typeof id === "string" && id ? id : jws;
+  const keys = [typeof id === "string" && id ? `tx:${id}` : `jws:${jws}`];
+  if (typeof tx?.appAccountToken === "string" && tx.appAccountToken) keys.push(`token:${tx.appAccountToken}`);
+  return keys;
+}
+
+/** Splits a page (oldest first) into lanes: items sharing any key share a lane, in page order. */
+function lanes<T extends { keys: string[] }>(items: T[]): T[][] {
+  const parent = new Map<string, string>();
+  const find = (k: string): string => { let r = k; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(k, r); return r; };
+  for (const it of items) for (const k of it.keys) if (!parent.has(k)) parent.set(k, k);
+  for (const it of items) for (const k of it.keys.slice(1)) parent.set(find(k), find(it.keys[0]!));
+  const out = new Map<string, T[]>();
+  for (const it of items) { const r = find(it.keys[0]!); out.set(r, [...(out.get(r) ?? []), it]); }
+  return [...out.values()];
 }
 
 const signedDateOf = (jws: string): number => {
