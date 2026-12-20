@@ -7,6 +7,7 @@ import { AppleApiClientError, AppleRateLimitError } from "../stores/apple/api.js
 import { appleApiFor, readAppleSubscription } from "../stores/apple/index.js";
 import { NotificationError, replayAppleNotification, type Outcome } from "../stores/apple/notifications.js";
 import { notMoving } from "./archive/moving.js";
+import { refreshImportedChain } from "./apple-transactions.js";
 import { applyFromStore } from "./purchases.js";
 import { appleKeySet, withStoreSecrets } from "./store-secrets.js";
 import { settleReplayedChains } from "./expiration.js";
@@ -23,7 +24,8 @@ import { recordDueExpirations } from "./tick.js";
  *   anywhere, and running it twice changes nothing. The cron works on a run within a time budget and records the signed
  *   date it reached (`cursor`) and Apple's pagination token, and the next tick carries on with it.
  * - Reconcile: a production App Store chain whose period ended with no word from Apple since (a notification lost on
- *   the way) is read once from Get All Subscription Statuses and applied like a notification, with deliveries.
+ *   the way) is read once from Get All Subscription Statuses and applied like a notification, with deliveries. One an
+ *   import wrote after its period ended is read like an import by transaction id, quietly.
  */
 
 const H = schema.appleHistoryImports;
@@ -317,10 +319,17 @@ const signedDateOf = (jws: string): number => {
 export interface ReconcileResult { checked: number; changed: number }
 
 /**
- * Reads from Apple the production App Store chains whose period (or grace period) ended at least `settleMs` ago and that
- * nothing has written since: a renewal, expiry or billing failure Apple sent did not reach us. Each is read once per
- * period (subscriptions.store_checked_at) with Get All Subscription Statuses and applied like a notification, so a
- * renewal found this way is announced as usual. Chains that ended more than `lookbackMs` ago are left alone.
+ * Reads from Apple the production App Store chains whose period (or grace period) ended at least `settleMs` ago with no
+ * word from Apple since. Each is read once per period (subscriptions.store_checked_at). Chains that ended more than
+ * `lookbackMs` ago are left alone.
+ *
+ * - Nothing has written the chain since its period ended: a renewal, expiry or billing failure Apple sent did not reach
+ *   us. It is read with Get All Subscription Statuses and applied like a notification, so a renewal found this way is
+ *   announced as usual.
+ * - An import wrote it after its period had ended (a migration import, a history replay whose last notification predates
+ *   the end): its store version (Apple's signed date) is older than the end, or it has none. It is brought up to Apple's
+ *   state like an import by transaction id (services/apple-transactions.ts refreshImportedChain), quietly: what Apple
+ *   changed before the import is history, delivered nowhere.
  */
 export async function reconcileAppleSubscriptions(deps: Deps, now: Date, opts: { limit?: number; budgetMs?: number; settleMs?: number; lookbackMs?: number } = {}): Promise<ReconcileResult> {
   const started = Date.now();
@@ -329,10 +338,10 @@ export async function reconcileAppleSubscriptions(deps: Deps, now: Date, opts: {
   const since = new Date(now.getTime() - (opts.lookbackMs ?? 35 * DAY));
   const end = sql`coalesce(${S.gracePeriodExpiresDate}, ${S.expiresDate})`;
   const A = schema.apps;
-  const due = await db.select({ id: S.id, appId: S.appId, projectId: S.projectId, storeKey: S.storeKey, updatedAt: S.updatedAt }).from(S).innerJoin(A, eq(A.id, S.appId)).where(and(
+  const due = await db.select({ id: S.id, appId: S.appId, projectId: S.projectId, storeKey: S.storeKey, updatedAt: S.updatedAt, writtenAfterEnd: sql<boolean>`${S.updatedAt} >= ${end}` }).from(S).innerJoin(A, eq(A.id, S.appId)).where(and(
     inArray(S.store, APPLE_TYPES), eq(S.isSandbox, false),
     sql`${S.expiresDate} > ${since.toISOString()}::timestamptz`, sql`${S.expiresDate} <= ${settle.toISOString()}::timestamptz`, sql`${end} <= ${settle.toISOString()}::timestamptz`,
-    isNull(S.refundedAt), sql`${S.updatedAt} < ${end}`, sql`(${S.storeCheckedAt} IS NULL OR ${S.storeCheckedAt} < ${end})`,
+    isNull(S.refundedAt), sql`(${S.updatedAt} < ${end} OR ${S.storeVersion} IS NULL OR ${S.storeVersion} < ${end})`, sql`(${S.storeCheckedAt} IS NULL OR ${S.storeCheckedAt} < ${end})`,
     inArray(A.type, APPLE_TYPES), sql`(${A.credentials} ? 'subscription_key_id' OR ${A.credentials} ? 'key_id')`,
     notMoving(S.projectId), notReplaying(S.appId),
   )).orderBy(desc(S.expiresDate)).limit(opts.limit ?? 40);
@@ -353,9 +362,13 @@ export async function reconcileAppleSubscriptions(deps: Deps, now: Date, opts: {
     const entry = apis.get(s.appId!);
     // No usable key: marked as read for this period, so these chains never crowd out other apps' (the next period is read again).
     if (!entry) { await db.update(S).set({ storeCheckedAt: deps.now() }).where(eq(S.id, s.id)); continue; }
+    let refreshed: Awaited<ReturnType<typeof refreshImportedChain>> | null = null;
     try {
-      const purchase = await readAppleSubscription(entry.api, entry.app, s.storeKey, "production", deps.now());
-      if (purchase) await applyFromStore(db, { projectId: s.projectId, appId: s.appId!, purchase, now: deps.now(), fetch: deps.fetch });
+      if (s.writtenAfterEnd) refreshed = await refreshImportedChain(deps, entry.app, entry.api, s.storeKey);
+      else {
+        const purchase = await readAppleSubscription(entry.api, entry.app, s.storeKey, "production", deps.now());
+        if (purchase) await applyFromStore(db, { projectId: s.projectId, appId: s.appId!, purchase, now: deps.now(), fetch: deps.fetch });
+      }
     } catch (e) {
       // Apple's limit or an outage: stop and try the rest on the next run. A key Apple refuses: skip the app's chains this run.
       if (e instanceof AppleRateLimitError || (e instanceof RCError && e.status === 503)) break;
@@ -368,7 +381,8 @@ export async function reconcileAppleSubscriptions(deps: Deps, now: Date, opts: {
     }
     const [after] = await db.update(S).set({ storeCheckedAt: deps.now() }).where(eq(S.id, s.id)).returning({ updatedAt: S.updatedAt });
     out.checked++;
-    if (after && after.updatedAt.getTime() !== s.updatedAt.getTime()) out.changed++;
+    // An import-written chain's read always writes it (Apple signs each read anew): what counts is whether its state changed.
+    if (refreshed ? refreshed.status === "updated" || refreshed.status === "created" : after && after.updatedAt.getTime() !== s.updatedAt.getTime()) out.changed++;
   }
   return out;
 }

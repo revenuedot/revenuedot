@@ -73,6 +73,13 @@ Cloud:
    answer like a notification (a renewal found this way is announced as usual). Each chain is read once per period
    (`subscriptions.store_checked_at`); chains of an app without a usable key are marked too, so they never crowd out
    other apps. Apps replaying their history are skipped.
+   A chain an import wrote after its period had ended (a RevenueCat migration import, or a history replay whose last
+   notification predates the end) has a later `updated_at` but no word from Apple since the end: its store version
+   (Apple's signed date) is older than the end, or it has none. Until 2026-12-20 the reconcile skipped those until Apple
+   next sent a notification (122 such chains in Circo's apps that day: SuperScan 14, SkyBox 51, SkyBlueVPN 57). They are
+   now read too, like an import by transaction id (Get Transaction History and Get All Subscription Statuses, missing
+   earlier periods into the sales ledger), quietly: a change Apple made before the import is history, delivered
+   nowhere. Only a period billed, or a refund made, within Apple's 7-day retry window is applied live.
 
 3. **Import by transaction id.** Apple's history does not name annual subscribers last billed more than 180 days ago
    with no notification since, and no Apple API lists an app's subscriptions without an id. Measured on 2026-12-20:
@@ -121,6 +128,9 @@ Cloud:
 second run changes nothing; a newer state stored live is never rolled back; Apple's rate limit is waited out and the run
 carries on; the first saved key queues a run, the API returns the open one and reports progress; the reconcile reads a
 silent chain once per period and leaves alone chains Apple reported on, sandbox chains and apps mid-replay.
+`apps/server/test/apple-transactions.test.ts` ("App Store reconcile of chains an import wrote after their period ended"): it
+reads such a chain quietly, with its missing sales, once only, and again after a failed read; a refund made before the
+import is history, a recent one news; a renewal billed within Apple's retry window is news.
 `packages/importer/test/apple-history.test.ts`: the CLI.
 `apps/server/test/apple-transactions.test.ts`: an annual subscriber outside the 180 days is created on the named
 customer with every sale, quietly, and a second run a minute later changes nothing; a renewal billed within Apple's

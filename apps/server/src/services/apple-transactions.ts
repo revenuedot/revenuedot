@@ -125,7 +125,19 @@ export async function importAppleTransactions(deps: Deps, app: AppRecord, items:
  */
 const LIVE_WINDOW_MS = 7 * 86_400_000;
 
-async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, it: TransactionItem, env: AppleEnv): Promise<ItemResult> {
+/**
+ * The App Store reconcile's read of a chain an import wrote after its period had ended, with no word from Apple since
+ * (services/apple-history.ts): brought up to Apple's state from Get Transaction History and Get All Subscription
+ * Statuses, as an import by transaction id, with its missing earlier periods in the sales ledger. A change to the
+ * stored period is history too (Apple made it before the import wrote the chain), so it reaches no webhook or
+ * integration. Only a period billed, or a refund made, within Apple's retry window is news, applied live as the
+ * notification would be. Production only, like the reconcile.
+ */
+export async function refreshImportedChain(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, originalTransactionId: string): Promise<ItemResult> {
+  return importOne(deps, app, api, { transaction_id: originalTransactionId }, "production", { quietChanges: true });
+}
+
+async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, it: TransactionItem, env: AppleEnv, o: { quietChanges?: boolean } = {}): Promise<ItemResult> {
   const { db } = deps;
   const now = deps.now();
   const store = appleStoreOf(app);
@@ -143,10 +155,35 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
   const before = await stored(db, app.projectId, p);
   // History only for what Apple can no longer announce. A period billed within Apple's retry window, or a change to the
   // period RevenueDot already has (auto-renew, billing, refund), is news: applied live, as a notification would be, so the
-  // notification that follows finds it applied and nothing is lost or announced twice.
-  const live = p.purchaseDate.getTime() > now.getTime() - LIVE_WINDOW_MS || (!!before && before.transactionId === p.storeTransactionId);
+  // notification that follows finds it applied and nothing is lost or announced twice. With `quietChanges` (the
+  // reconcile of an import-written chain) a change to the stored period is history, and a recent refund news.
+  const recent = (d: Date | null | undefined) => !!d && d.getTime() > now.getTime() - LIVE_WINDOW_MS;
+  const live = recent(p.purchaseDate) || (o.quietChanges ? recent(p.refundedAt) : !!before && before.transactionId === p.storeTransactionId);
   let sales = 0;
+  // The chain's earlier periods into the sales ledger, and Apple's refunds of them, once each (a merge of the owner later
+  // carries them along). `leaving`: the stored period the write is about to move the chain past; its refund is recorded
+  // here too, although the chain still has it as current (otherwise a refund of a current period is the write's to record).
+  const recordEarlier = async (customerId: string, leaving: string | null) => {
+    if (p.kind !== "subscription" || !found.earlier.length) return;
+    const ids = found.earlier.map((t) => t.transactionId);
+    const have = new Set((await db.select({ id: schema.transactions.storeTransactionId }).from(schema.transactions).where(and(
+      eq(schema.transactions.projectId, app.projectId), eq(schema.transactions.store, store), inArray(schema.transactions.storeTransactionId, ids),
+      inArray(schema.transactions.kind, ["purchase", "renewal", "trial"]),
+    ))).map((r) => r.id));
+    for (const t of found.earlier) {
+      if (!have.has(t.transactionId)) {
+        const past = fromTransaction(t, { store, detectedAt: now }) as VerifiedSubscription;
+        if (await recordPastSale(db, { projectId: app.projectId, customerId, appId: app.id, purchase: past, now, fetch: deps.fetch })) { sales++; have.add(t.transactionId); }
+      }
+      // An upgrade ends the old period early with a prorated refund Apple does not itemize: only a real refund leaves revenue.
+      if (t.revocationDate && !t.isUpgraded) await recordPastRefund(db, { projectId: app.projectId, store, storeTransactionId: t.transactionId, at: new Date(t.revocationDate), now, notCurrent: t.transactionId !== leaving });
+    }
+  };
   try {
+    // A known chain gets its earlier periods before the write: the write takes Apple's new signed date as the chain's
+    // version, after which the reconcile no longer picks it, so a failure in between must leave the chain as it was.
+    // (The stored period is among them only when Apple has a newer one, so the write moves the chain past it.)
+    if (before) await recordEarlier(before.customerId, before.transactionId);
     await applyFromStore(db, {
       projectId: app.projectId, appId: app.id, purchase: p, now, createIfUnknown: true, fetch: deps.fetch,
       appUserIdHint: it.app_user_id || found.appAccountToken || null, adoptUnusedOwner: !!it.app_user_id, customerSince: p.purchaseDate,
@@ -154,21 +191,8 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
     });
     const owner = await stored(db, app.projectId, p);
     if (!owner) return { ...blank(it.transaction_id), status: "failed", error: "The purchase could not be saved." };
-    if (p.kind === "subscription" && found.earlier.length) {
-      const ids = found.earlier.map((t) => t.transactionId);
-      const have = new Set((await db.select({ id: schema.transactions.storeTransactionId }).from(schema.transactions).where(and(
-        eq(schema.transactions.projectId, app.projectId), eq(schema.transactions.store, store), inArray(schema.transactions.storeTransactionId, ids),
-        inArray(schema.transactions.kind, ["purchase", "renewal", "trial"]),
-      ))).map((r) => r.id));
-      for (const t of found.earlier) {
-        if (!have.has(t.transactionId)) {
-          const past = fromTransaction(t, { store, detectedAt: now }) as VerifiedSubscription;
-          if (await recordPastSale(db, { projectId: app.projectId, customerId: owner.customerId, appId: app.id, purchase: past, now, fetch: deps.fetch })) sales++;
-        }
-        // An upgrade ends the old period early with a prorated refund Apple does not itemize: only a real refund leaves revenue.
-        if (t.revocationDate && !t.isUpgraded) await recordPastRefund(db, { projectId: app.projectId, store, storeTransactionId: t.transactionId, at: new Date(t.revocationDate), now, notCurrent: true });
-      }
-    }
+    // A new chain's earlier periods; for a known one only what the first pass could not add (each row is added once).
+    await recordEarlier(owner.customerId, null);
   } finally {
     // The import's own mark is settled at once, also when a step after the write failed: an ended chain gets its quiet
     // EXPIRATION, a running one goes back to the expiry sweep.
