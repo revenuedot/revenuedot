@@ -259,7 +259,7 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
       const report = await verifyImport(rc, rd, { concurrency: int("--concurrency", v.concurrency) ?? 4, limit: int("--limit", v.limit), progress });
       done();
       io.out(v.json ? JSON.stringify(report, null, 2) : formatVerify(report));
-      return report.mismatches.length ? 1 : 0;
+      return report.mismatches.length || report.warnings?.length ? 1 : 0;
     }
     const tokens = v["google-tokens"] ? parseTokenCsv(readFileSync(v["google-tokens"], "utf8")) : undefined;
     const report = await runImport({
@@ -283,7 +283,9 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
 
 export function formatVerify(r: VerifyReport): string {
   const out = [
-    r.mismatches.length ? `Differences found for ${r.mismatchedCustomers} of ${r.customers.checked} customers.` : `No differences: ${r.customers.checked} customers match.`,
+    r.mismatches.length ? `Differences found for ${r.mismatchedCustomers} of ${r.customers.checked} customers.`
+      : r.warnings?.length ? `Incomplete: ${r.customers.checked} customers match, but a customer list was cut short (see Warnings).`
+      : `No differences: ${r.customers.checked} customers match.`,
     "",
     `  Customers             RevenueCat ${r.customers.revenuecat}, RevenueDot ${r.customers.revenuedot} (unique ids)`,
     `  Missing in RevenueDot ${r.customers.missingInRevenueDot} RevenueCat customers${r.customers.missingInRevenueDot ? " (run the import again: its last step imports them)" : ""}`,

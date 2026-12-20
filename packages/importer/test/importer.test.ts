@@ -425,7 +425,7 @@ describe("revenuedot import", () => {
 describe("the revenuedot command", () => {
   it("asks RevenueCat for pages of 50 by default; a page that times out stops with advice to use a smaller --page-size", async () => {
     e = await setup();
-    await e.run({ limit: 1, dryRun: true });
+    await e.run({ limit: 60, dryRun: true });
     expect(e.rc.requests.find((r) => r.template === "/v2/projects/{project_id}/customers")!.query.get("limit")).toBe("50");
 
     // The server takes longer than the client waits for any page of more than 4 customers.

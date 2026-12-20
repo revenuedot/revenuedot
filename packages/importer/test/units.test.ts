@@ -6,7 +6,8 @@ import { HttpError, TimeoutError, pool, requestJson, retryAfterMs } from "../src
 import { RevenueCatClient, cursorOf } from "../src/revenuecat.js";
 import { parseTokenCsv, toImportCustomer } from "../src/convert.js";
 import { emptyCatalog } from "../src/state.js";
-import { MAX_STALE_PAGES, listCustomerIds } from "../src/verify.js";
+import { MAX_STALE_PAGES, listCustomerIds, type VerifyReport } from "../src/verify.js";
+import { formatVerify } from "../src/cli.js";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
@@ -115,6 +116,20 @@ describe("listCustomerIds", () => {
     });
     expect(calls).toBe(1 + MAX_STALE_PAGES);
     expect(ids.size).toBe(26);
+  });
+});
+
+describe("formatVerify", () => {
+  it("says incomplete, never \"No differences\", when a customer list was cut short", () => {
+    const r: VerifyReport = {
+      customers: { revenuecat: 4, revenuedot: 4, checked: 4, missingInRevenueDot: 0, onlyInRevenueDot: 0, notListedByRevenueCat: 0 },
+      onlyInRevenueDot: [], activeSubscriptions: { revenuecat: 1, revenuedot: 1 }, activeEntitlements: { revenuecat: 1, revenuedot: 1 },
+      mismatches: [], mismatchedCustomers: 0,
+    };
+    expect(formatVerify(r)).toMatch(/^No differences: 4 customers match\./);
+    const cut = formatVerify({ ...r, warnings: ["RevenueCat's customer list: the list looped (a cursor came back), so it stopped at 4 ids and may be incomplete."] });
+    expect(cut).toMatch(/^Incomplete: 4 customers match/);
+    expect(cut).toContain("Warnings\n  - RevenueCat's customer list: the list looped");
   });
 });
 
