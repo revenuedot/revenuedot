@@ -63,6 +63,8 @@ export interface VerifiedOneTime {
   isSandbox: boolean;
   isConsumable: boolean;
   purchaseDate: Date;
+  /** App Store: FAMILY_SHARED for a family member's copy of a non-consumable (a $0 sale). Unset: bought by this customer. */
+  ownershipType?: "PURCHASED" | "FAMILY_SHARED";
   refundedAt?: Date | null;
   price?: Price | null;
   countryCode?: string | null;

@@ -320,6 +320,18 @@ describe("App Store", () => {
   const send = async (type: string, subtype: string | undefined, tx: ReturnType<typeof transaction>, renewal = renewalInfo()) =>
     apple!.notify(await notificationBody(pki, type, subtype, tx, renewal, { signedDate: apple!.now().getTime() }));
 
+  it("a family member's failed renewal puts $0 at risk", async () => {
+    apple = await appleHarness();
+    const shared = transaction({ inAppOwnershipType: "FAMILY_SHARED" });
+    expect((await apple.postReceipt("member", await signJws(shared, pki))).status).toBe(200);
+    await apple.db.update(schema.projects).set({ recoverySettings: settings({ include_sandbox: false }) }).where(eq(schema.projects.id, "proj1"));
+    apple.setNow(T0 + 30 * DAY + 60_000);
+    expect((await send("DID_FAIL_TO_RENEW", "GRACE_PERIOD", shared, renewalInfo({ isInBillingRetryPeriod: true, gracePeriodExpiresDate: T0 + 46 * DAY, expirationIntent: 2 }))).status).toBe(200);
+    const cases = await apple.db.select().from(schema.recoveryCases);
+    expect(cases.length).toBeGreaterThan(0);
+    expect(cases.map((c) => c.atRiskUsd)).toEqual(cases.map(() => 0));
+  });
+
   it("DID_FAIL_TO_RENEW opens a case; the tick emails a link to Apple's payment page; BILLING_RECOVERY recovers it", async () => {
     apple = await appleHarness();
     const first = transaction();

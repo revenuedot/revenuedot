@@ -444,6 +444,8 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   let transferFrom: CustomerRow | undefined;
   if (existing) ({ owner, transferFrom } = await resolveOwnership(db, customer, existing.customerId, ctx, p.isSandbox));
   const priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
+  // A family member's copy of a non-consumable is a $0 sale, as for subscriptions (applySubscription).
+  const familyShare = p.ownershipType === "FAMILY_SHARED";
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, productIdentifier: p.productIdentifier,
     storeTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isConsumable: p.isConsumable, purchaseDate: p.purchaseDate,
@@ -492,8 +494,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   const next = nonSubRowToDomain({ id: id!, ...values } as typeof nonSubscriptions.$inferSelect);
   const subject: EventSubject = {
     store: p.store, productId: p.productIdentifier, periodType: "normal", purchasedAt: p.purchaseDate, expiresAt: null,
-    transactionId: p.storeTransactionId, originalTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isFamilyShare: false,
-    countryCode: p.countryCode, price: p.price, priceUsd, presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
+    transactionId: p.storeTransactionId, originalTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isFamilyShare: familyShare,
+    countryCode: p.countryCode, price: familyShare && p.price ? { amount: 0, currency: p.price.currency } : p.price, priceUsd: familyShare ? 0 : priceUsd,
+    presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
   };
   const scope = `ONCE:${webhookStore(p.store)}:${p.storeTransactionId}`;
   if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject, `TRANSFER:${scope}:${oneFlips.ownerFlips}`);
@@ -504,9 +507,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
       id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
       storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, occurrence: kind === "one_time" ? 0 : occurrenceOf(oneFlips.refundFlips),
       isSandbox: p.isSandbox, purchasedAt: kind === "refund" ? p.refundedAt ?? at : kind === "refund_reversal" ? at : p.purchaseDate,
-      revenueUsd: (d.isRefund ? -1 : 1) * (priceUsd ?? 0),
-      priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
-      ...(await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
+      revenueUsd: familyShare ? 0 : (d.isRefund ? -1 : 1) * (priceUsd ?? 0),
+      priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
+      ...(familyShare ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
     }).onConflictDoNothing().returning({ id: transactions.id });
     let eventSubject: EventSubject = subject;
     if (kind !== "one_time") {
