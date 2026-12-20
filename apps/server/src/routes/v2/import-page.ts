@@ -567,7 +567,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
   }
   // A family member's copy is a $0 sale (services/purchases.ts applyOneTime); the row keeps the price for reference.
   // Ownership as the import says, else as stored.
-  const ownershipType = v.ownershipType ?? existing?.ownershipType ?? "PURCHASED";
+  const ownershipType = existing?.ownershipType === "FAMILY_SHARED" ? "FAMILY_SHARED" : v.ownershipType ?? existing?.ownershipType ?? "PURCHASED";
   const familyShare = ownershipType === "FAMILY_SHARED";
   const priceUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);
   const revenueUsd = familyShare ? 0 : priceUsd;
@@ -586,6 +586,6 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
   });
   ws.addTxn(row("one_time", 1, v.purchaseDate));
   if (values.refundedAt) ws.addTxn(row("refund", -1, values.refundedAt));
-  if (familyShare && existing?.ownershipType !== "FAMILY_SHARED") ws.familyTxn(p.store, p.store_purchase_identifier);
+  if (familyShare && existing) ws.familyTxn(p.store, p.store_purchase_identifier);
   ws.ownTxn(p.store, p.store_purchase_identifier, customerId);
 }

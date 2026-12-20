@@ -251,8 +251,9 @@ async function transactionsPage(db: DB, projectId: string, w: Window, cursor: Cu
   const cm = await commissionModel(db, projectId);
   // One-time purchases that are family copies (few: only App Store non-consumables shared in a family).
   const N = schema.nonSubscriptions;
-  const familyOnes = new Set((await db.select({ store: N.store, tx: N.storeTransactionId }).from(N)
-    .where(and(eq(N.projectId, projectId), eq(N.ownershipType, "FAMILY_SHARED")))).map((r) => `${r.store}|${r.tx}`));
+  const oneIds = [...new Set(rows.filter((t) => t.kind === "one_time").map((t) => t.storeTransactionId))];
+  const familyOnes = new Set(oneIds.length ? (await db.select({ store: N.store, tx: N.storeTransactionId }).from(N)
+    .where(and(eq(N.projectId, projectId), inArray(N.storeTransactionId, oneIds), eq(N.ownershipType, "FAMILY_SHARED")))).map((r) => `${r.store}|${r.tx}`) : []);
   const out: Row[] = rows.map((t) => {
     const i = info.get(t.customerId);
     const s = t.kind === "one_time" ? null : subFor(t);

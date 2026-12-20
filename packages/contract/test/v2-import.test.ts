@@ -93,6 +93,21 @@ describe("POST /v2/projects/{id}/import/customers", () => {
     await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [{ ...owned, ownership: "family_shared" }] })] } });
     await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [refunded("2000000780")] })] } });
     expect((await h.db.select().from(schema.transactions)).filter((t) => t.storeTransactionId === "2000000780").map((t) => [t.kind, t.revenueUsd, t.priceAmount])).toEqual([["one_time", 0, 0], ["refund", 0, 0]]);
+
+    // The same through the purchase path (an import with events, as live store traffic): the booked sale becomes $0 when
+    // the purchase is named a family copy, and its refund and event say $0.
+    const owned2 = { ...refunded("2000000781"), status: "owned", refunded_at: undefined };
+    await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [owned2] })] } });
+    await call("POST", IMPORT, {}, { ext: true, json: { emit_events: true, customers: [testStoreCustomer({ subscriptions: [], purchases: [{ ...owned2, ownership: "family_shared" }] })] } });
+    await call("POST", IMPORT, {}, { ext: true, json: { emit_events: true, customers: [testStoreCustomer({ subscriptions: [], purchases: [refunded("2000000781")] })] } });
+    expect((await h.db.select().from(schema.transactions)).filter((t) => t.storeTransactionId === "2000000781").map((t) => [t.kind, t.revenueUsd]).sort()).toEqual([["one_time", 0], ["refund", 0]]);
+    const ev781 = (await h.db.select().from(schema.events)).filter((e) => e.type === "CANCELLATION" && (e.payload as any).event.transaction_id === "2000000781");
+    expect(ev781.map((e) => [(e.payload as any).event.price, (e.payload as any).event.is_family_share])).toEqual([[0, true]]);
+
+    // A family copy stays one when an import says purchased.
+    await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer({ subscriptions: [], purchases: [{ ...refunded("2000000777"), ownership: "purchased" }] })] } });
+    const again = await call("GET", "/v2/projects/{project_id}/customers/{customer_id}/purchases", { customer_id: "user_b" });
+    expect(again.body.items.find((p: any) => p.store_purchase_identifier === "2000000777")).toMatchObject({ ownership: "family_shared", revenue_in_usd: { gross: 0 } });
   });
 
   it("a later receipt post for the imported subscription records no INITIAL_PURCHASE", async () => {
