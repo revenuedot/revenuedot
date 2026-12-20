@@ -43,8 +43,10 @@ Cloud:
    - a chain first seen at a later period records that sale as a renewal, not a new purchase.
 
    Replaying is idempotent: a notification older than the stored state changes nothing (`subscriptions.store_version`),
-   so a run can stop anywhere and running it twice changes nothing. The cron works on a run for up to 20 seconds a
-   minute and stores Apple's pagination token and the signed date it reached (`cursor`); the next tick carries on with
+   so a run can stop anywhere and running it twice changes nothing. For a row with no store version (a RevenueCat
+   import), the replay takes the row's last write as its version, so the import's newer state of the same period is
+   never walked back; only a refund, which the import does not carry for subscriptions, still applies. The cron works
+   on a run for up to 40 seconds a minute and stores Apple's pagination token and the signed date it reached (`cursor`); the next tick carries on with
    the token, and a token Apple refuses starts a fresh query 10 minutes before the cursor. A 429 waits for Apple's
    Retry-After; other failures retry with backoff, 8 times; a key that is gone or refused ends the run. Queueing a run
    first announces the app's expirations already due. Every period the replay writes is marked pending

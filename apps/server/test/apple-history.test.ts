@@ -725,6 +725,35 @@ describe("importing history: round 2", () => {
     expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
   });
 
+  it("records Apple's refund of a period a RevenueCat import has without its refund", async () => {
+    const t1 = transaction({ transactionId: "9800000001", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
+    const refunded = { ...t1, revocationDate: T0 + 5 * DAY, revocationReason: 0, signedDate: T0 + 5 * DAY };
+    const mock = mockApple({ history: [
+      await note("SUBSCRIBED", "INITIAL_BUY", t1, T0 + 1000),
+      await note("REFUND", undefined, refunded as AppleTransaction, T0 + 5 * DAY, renewalInfo({ originalTransactionId: "9800000001", autoRenewStatus: 0 })),
+    ] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(T0 + 10 * DAY);
+    const { key } = await createSecretKey(h.db, "proj1", "import");
+    // What the CLI sends: RevenueCat's subscription has no refund date.
+    const res = await h.request("/v2/projects/proj1/import/customers", { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ customers: [{
+      id: "user1", first_seen_at: T0, last_seen_at: T0 + DAY,
+      subscriptions: [{ source_id: "sub_rc_x", app_id: APP_ID, store: "app_store", product_identifier: "pro_monthly", environment: "production",
+        starts_at: T0, current_period_starts_at: T0, current_period_ends_at: T0 + 30 * DAY, status: "active", auto_renewal_status: "will_renew",
+        store_subscription_identifier: "9800000001", original_transaction_id: "9800000001", price: { amount: 9.99, currency: "USD" },
+        transactions: [{ id: "9800000001", purchased_at: T0, revenue_usd: 9.99 }] }],
+    }] }) });
+    expect(res.status).toBe(200);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    const [sub] = await subs(h);
+    expect(sub!.refundedAt).toEqual(new Date(T0 + 5 * DAY));
+    expect((await txns(h)).filter((x) => x.kind === "refund").map((x) => x.revenueUsd)).toEqual([-9.99]);
+    const ent = (await h.customerInfo("user1")).subscriber.entitlements.pro;
+    expect(!ent || Date.parse(ent.expires_date) <= h.now().getTime()).toBe(true);
+  });
+
   it("keeps a chain the RevenueCat import split after a lapse with its customer when the replay reaches it from before the lapse", async () => {
     // Apple's chain 5000000001 (bought 120 days ago), lapsed, resubscribed as 5000000007, renewed as 5000000009. The import
     // has only the second half, keyed by 5000000007 (not Apple's original), for user1; Apple's lookups 404 here.

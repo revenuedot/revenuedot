@@ -238,12 +238,14 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     // not older than the stored one. Without a version on either side the same transaction applies, as before.
     const sameTx = eq(subscriptions.storeTransactionId, p.storeTransactionId);
     // A replay of store history also takes an unversioned row's last write as its version: a migration import (which has
-    // no store version) holds state as of its run, so a notification for the same period signed before it is older.
+    // no store version) holds state as of its run, so a notification for the same period signed before it is older. One
+    // exception: the import carries no refunds of subscriptions, so Apple's refund of that period still applies.
+    const refundTheImportLacks = p.refundedAt ? sql` OR (${subscriptions.storeVersion} IS NULL AND ${subscriptions.refundedAt} IS NULL)` : sql``;
     const notOlder = ctx.quiet && version
-      ? sql`(coalesce(${subscriptions.storeVersion}, ${subscriptions.updatedAt}) <= ${versionSql})`
+      ? sql`(coalesce(${subscriptions.storeVersion}, ${subscriptions.updatedAt}) <= ${versionSql}${refundTheImportLacks})`
       : sql`(${subscriptions.storeVersion} IS NULL OR ${versionSql} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
     const newTxNotOlder = ctx.quiet && version
-      ? sql`(coalesce(${subscriptions.storeVersion}, ${subscriptions.updatedAt}) <= ${versionSql})`
+      ? sql`(coalesce(${subscriptions.storeVersion}, ${subscriptions.updatedAt}) <= ${versionSql}${refundTheImportLacks})`
       : sql`(${subscriptions.storeVersion} IS NULL OR ${subscriptions.storeVersion} <= ${versionSql})`;
     // A request without a version (a StoreKit 1 receipt) for a stored period that has one: a different transaction for the
     // same start applies only when it carries strictly newer data: a later end, or the same end with a later App Store
