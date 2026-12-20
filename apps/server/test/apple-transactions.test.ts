@@ -171,6 +171,19 @@ describe("importing App Store purchases by transaction id", () => {
     expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
   });
 
+  it("puts a purchase on the app's upper-case user id when Apple's token is the same UUID in lower case", async () => {
+    const UPPER = "5A1C2A52-6F4E-4A8E-9F0E-0B8A5B1A7C22";
+    const t1 = transaction({ transactionId: "7700000001", productId: "pro_annual", purchaseDate: NOW - 20 * DAY, originalPurchaseDate: NOW - 20 * DAY, expiresDate: NOW + 345 * DAY, signedDate: NOW - 20 * DAY, appAccountToken: UPPER.toLowerCase() });
+    const mock = mockApple([{ txs: [t1], status: { "7700000001": { status: 1 } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    await h.customerInfo(UPPER);
+    const deps = depsOf(h, mock.fetch);
+    const [r] = await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "7700000001" }]);
+    expect(r).toMatchObject({ status: "created", app_user_id: UPPER });
+    expect((await h.db.select().from(schema.customerAliases)).map((a) => a.appUserId)).toEqual([UPPER]);
+  });
+
   it("reports unknown ids, and stops at Apple's rate limit with the rest marked to try again", async () => {
     const mock = mockApple([{ txs: [y1, y2], status: { "7000000001": { status: 1 } } }], { rateLimit: ["7500000001"] });
     h = await appleHarness({ credentials: creds(), fetch: mock.fetch });

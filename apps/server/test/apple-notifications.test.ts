@@ -73,6 +73,43 @@ describe("App Store Server Notifications V2", () => {
     expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["INITIAL_PURCHASE", "3f1c2a52-6f4e-4a8e-9f0e-0b8a5b1a7c11"]]);
   });
 
+  describe("an appAccountToken in another case than the app user id", () => {
+    const UPPER = "3F1C2A52-6F4E-4A8E-9F0E-0B8A5B1A7C11", lower = UPPER.toLowerCase();
+    const aliasesOf = async () => (await h!.db.select().from(schema.customerAliases)).map((a) => [a.appUserId, a.customerId]);
+
+    it("finds the app's upper-case user id: Apple reports the token in lower case", async () => {
+      h = await appleHarness();
+      await h.customerInfo(UPPER);
+      const events = await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["INITIAL_PURCHASE", UPPER]]);
+      expect((await aliasesOf()).map(([a]) => a)).toEqual([UPPER]);
+    });
+
+    it("merges a customer the token made before the app's id was known into the app's one", async () => {
+      h = await appleHarness({ credentials: { track_new_purchases: true } });
+      await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      expect((await aliasesOf()).map(([a]) => a)).toEqual([lower]);
+      await h.customerInfo(UPPER);
+      h.setNow(T0 + 30 * DAY);
+      const events = await send("DID_RENEW", undefined, transaction({ transactionId: "2000000002", originalTransactionId: "2000000001", purchaseDate: T0 + 30 * DAY, expiresDate: T0 + 60 * DAY, signedDate: T0 + 30 * DAY, appAccountToken: lower }));
+      expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["RENEWAL", UPPER]]);
+      const rows = await aliasesOf();
+      expect(new Set(rows.map(([, c]) => c)).size).toBe(1);
+      expect(rows.map(([a]) => a).sort()).toEqual([UPPER, lower].sort());
+      expect((await h.customerInfo(UPPER)).subscriber.subscriptions.pro_monthly).toBeTruthy();
+    });
+
+    it("keeps two customers an app has used apart", async () => {
+      h = await appleHarness({ credentials: { track_new_purchases: true } });
+      // Both ids opened by the app (the SDK's headers mark a customer seen in an app).
+      const fromApp = (id: string) => h!.request(`/v1/subscribers/${id}`, { headers: { Authorization: "Bearer appl_testkey123", "X-Platform": "iOS", "X-Client-Version": "1.0", "X-Version": "5.91.0" } });
+      await fromApp(lower);
+      await fromApp(UPPER);
+      await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      expect(new Set((await aliasesOf()).map(([, c]) => c)).size).toBe(2);
+    });
+  });
+
   it("a notification the device already reported records nothing new", async () => {
     h = await subscribed();
     expect(await send("SUBSCRIBED", "INITIAL_BUY", first)).toEqual([]);

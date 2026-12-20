@@ -14,6 +14,31 @@ export async function findCustomer(db: DB, projectId: string, appUserId: string)
   return row?.c ?? null;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The app user id an App Store `appAccountToken` names. The RevenueCat SDK sets the token from a UUID app user id, which
+ * apps usually spell in upper case (Swift's `UUID().uuidString`), and Apple reports it in lower case: a stored spelling in
+ * another case is the same customer, and the app's spelling wins. When both spellings hold separate customers and the
+ * token's own spelling holds one that only store data made (no other alias, never seen in an app), it is merged into
+ * the app's (a store notification or import made it before the two were matched); `merge: false` only reads.
+ */
+export async function appUserIdForToken(db: DB, projectId: string, token: string, o: { merge?: boolean } = {}): Promise<string> {
+  if (!UUID.test(token)) return token;
+  const spellings = [...new Set([token, token.toUpperCase(), token.toLowerCase()])];
+  const rows = await db.select({ appUserId: customerAliases.appUserId, c: customers }).from(customerAliases)
+    .innerJoin(customers, eq(customers.id, customerAliases.customerId))
+    .where(and(eq(customerAliases.projectId, projectId), inArray(customerAliases.appUserId, spellings)));
+  if (!rows.length) return token;
+  const app = rows.find((r) => r.appUserId !== token) ?? rows[0]!;
+  const own = rows.find((r) => r.appUserId === token && r.c.id !== app.c.id);
+  if (o.merge !== false && own && !own.c.lastSeenSdkVersion && !own.c.lastSeenAppVersion && !own.c.lastSeenPlatform) {
+    const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, own.c.id));
+    if (aliases.every((x) => x.a === token)) await mergeCustomers(db, own.c.id, app.c.id);
+  }
+  return app.appUserId;
+}
+
 /** Returns the customer for an app user id, creating it (first seen now) if it does not exist. */
 export async function getOrCreateCustomer(db: DB, projectId: string, appUserId: string, now: Date): Promise<{ customer: CustomerRow; created: boolean }> {
   const found = await findCustomer(db, projectId, appUserId);
