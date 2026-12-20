@@ -49,15 +49,17 @@ describe("npx revenuedot import apple --transactions", () => {
     transaction_id: id, status: "created", original_transaction_id: id, product_identifier: "pro_annual", app_user_id: null, active: true, sales_added: 0, error: null, retryable: false, ...over,
   });
 
-  it("sends 25 per call, sends what Apple's rate limit stopped again after a wait, and sums up", async () => {
+  it("sends 8 per call with a 5-minute wait, sends what Apple's rate limit stopped again after a wait, and sums up", async () => {
     const calls: { path: string; ids: string[] }[] = [];
+    const timeouts: (number | undefined)[] = [];
     let limited = false;
     const rd = {
       project: async () => ({ id: "proj1", name: "Scanner" }),
       apps: async () => [{ id: "app_ios", name: "Scanner iOS", type: "app_store" }, { id: "app_play", name: "Scanner Android", type: "play_store" }],
-      post: async (path: string, body: { transactions: { transaction_id: string }[] }) => {
+      post: async (path: string, body: { transactions: { transaction_id: string }[] }, http: { timeoutMs?: number }) => {
         const ids = body.transactions.map((t) => t.transaction_id);
         calls.push({ path, ids });
+        timeouts.push(http?.timeoutMs);
         return { counts: {}, items: ids.map((id) => {
           if (id === "7000000030" && !limited) { limited = true; return result(id, { status: "failed", retryable: true, error: "rate limit" }); }
           if (id === "7000000031") return result(id, { status: "not_found", error: "unknown", active: null });
@@ -71,10 +73,10 @@ describe("npx revenuedot import apple --transactions", () => {
     const waits: number[] = [];
     const code = await appleTransactionsCommand(rd, { items: [...items, items[0]!], sleep: async (ms) => { waits.push(ms); } }, { out: (s) => out.push(s), err: (s) => err.push(s) });
     expect(code).toBe(0);
-    expect(calls.map((c) => [c.path, c.ids.length])).toEqual([
-      ["/apps/app_ios/actions/import_apple_transactions", 25], ["/apps/app_ios/actions/import_apple_transactions", 6], ["/apps/app_ios/actions/import_apple_transactions", 1],
-    ]);
-    expect(calls[2]!.ids).toEqual(["7000000030"]);
+    expect(calls.map((c) => c.ids.length)).toEqual([8, 8, 8, 7, 1]);
+    expect(calls.every((c) => c.path === "/apps/app_ios/actions/import_apple_transactions")).toBe(true);
+    expect(timeouts.every((t) => t === 300_000)).toBe(true);
+    expect(calls[4]!.ids).toEqual(["7000000030"]);
     expect(waits).toEqual([60_000]);
     expect(out.at(-1)).toBe("Scanner iOS: 31 purchases read from Apple: 29 created, 0 updated, 1 unchanged, 1 unknown to Apple, 0 failed; 30 give access now");
     expect(err.join("\n")).toMatch(/7000000031/);

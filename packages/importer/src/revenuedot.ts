@@ -54,7 +54,7 @@ export class RevenueDotClient {
   }
 
   get<T>(path: string) { return this.req<T>("GET", this.p(path)); }
-  post<T>(path: string, body: unknown) { return this.req<T>("POST", this.p(path), body); }
+  post<T>(path: string, body: unknown, http: HttpOptions = {}) { return this.req<T>("POST", this.p(path), body, http); }
 
   apps() { return this.all<RcApp & { id: string }>("/apps"); }
   products() { return this.all<RcProduct>("/products"); }
