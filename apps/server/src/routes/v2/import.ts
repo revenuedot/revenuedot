@@ -1,7 +1,7 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
 // This file: the migration import endpoints used by `npx revenuedot import` (bulk customers, public keys, status).
 // Docs: https://revenuedot.app/docs/migrate
-import { and, eq, like, sql, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNull, like, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { schema, type DB } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
@@ -21,6 +21,8 @@ import { hasServiceAccount } from "../../stores/google/api.js";
  *   POST /v2/projects/{id}/import/customers           up to 100 customers per call, each with subscriptions and purchases
  *   POST /v2/projects/{id}/import/apps/{app}/public_key   keep an app's existing SDK key (appl_..., goog_...)
  *   GET  /v2/projects/{id}/import/status              what still needs attention after an import
+ *   GET  /v2/projects/{id}/import/store_chains        the store subscriptions held here, with their owners, so the importer
+ *                                                     can find each one's customer in RevenueCat (`import owners`)
  *
  * Imports write state directly: no lifecycle events, no webhooks (unless `emit_events: true`). They keep first-seen dates,
  * original purchase dates and store transaction ids, and key each subscription the way the store adapters do (Apple:
@@ -184,6 +186,51 @@ export function importRoutes(r: V2Router, deps: Deps) {
       await db.update(schema.apps).set({ publicKey: key }).where(eq(schema.apps.id, app.id));
     }
     return c.json({ object: "public_api_key", id: `pk_${app.id}`, key, environment: app.type === "test_store" ? "sandbox" : "production", app_id: app.id, created_at: app.createdAt.getTime() });
+  });
+
+  // Production App Store and Google Play chains, oldest id first, with each owner's app user ids. `access_since` (ms)
+  // keeps chains whose access runs past that time (or never ends). `owner_seen_in_app` is false for a customer no app has
+  // ever used: with only anonymous ids, that is one a replay of store history made. Read-only.
+  r.get(`${P}/store_chains`, scope("customer_information:customers:read"), async (c) => {
+    const projectId = c.get("projectId");
+    const S = schema.subscriptions;
+    const limitRaw = Number(c.req.query("limit") ?? 500);
+    const limit = Number.isFinite(limitRaw) ? Math.min(1000, Math.max(1, Math.trunc(limitRaw))) : 500;
+    const after = c.req.query("starting_after") || null;
+    const sinceRaw = c.req.query("access_since");
+    const since = sinceRaw !== undefined && sinceRaw !== "" ? Number(sinceRaw) : null;
+    if (since !== null && (!Number.isInteger(since) || since < 0)) throw paramError("access_since must be a time in milliseconds since 1970.", "access_since");
+    const sinceDate = since === null ? null : new Date(since);
+    const rows = await db.select({
+      id: S.id, store: S.store, storeKey: S.storeKey, originalTransactionId: S.originalTransactionId, storeTransactionId: S.storeTransactionId,
+      productIdentifier: S.productIdentifier, customerId: S.customerId, expiresDate: S.expiresDate, grace: S.gracePeriodExpiresDate,
+    }).from(S).where(and(
+      eq(S.projectId, projectId), eq(S.isSandbox, false), inArray(S.store, ["app_store", "mac_app_store", "play_store"]),
+      after ? gt(S.id, after) : undefined,
+      sinceDate ? or(isNull(S.expiresDate), gte(S.expiresDate, sinceDate), gte(S.gracePeriodExpiresDate, sinceDate)) : undefined,
+    )).orderBy(asc(S.id)).limit(limit + 1);
+    const page = rows.slice(0, limit);
+    const ids = [...new Set(page.map((r) => r.customerId))];
+    const aliases = ids.length ? await db.select({ c: schema.customerAliases.customerId, a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(inArray(schema.customerAliases.customerId, ids)) : [];
+    const owners = ids.length ? await db.select({ id: schema.customers.id, original: schema.customers.originalAppUserId, sdk: schema.customers.lastSeenSdkVersion, app: schema.customers.lastSeenAppVersion, platform: schema.customers.lastSeenPlatform })
+      .from(schema.customers).where(inArray(schema.customers.id, ids)) : [];
+    const byOwner = new Map(owners.map((o) => [o.id, { ...o, ids: new Set([o.original]) }]));
+    for (const a of aliases) byOwner.get(a.c)?.ids.add(a.a);
+    const items = page.map((r) => {
+      const o = byOwner.get(r.customerId);
+      const appUserIds = [...(o?.ids ?? [])].sort();
+      const end = r.expiresDate && r.grace && r.grace > r.expiresDate ? r.grace : r.expiresDate;
+      return {
+        object: "store_chain", id: r.id, store: r.store, product_identifier: r.productIdentifier,
+        // Apple: the chain's original transaction id. Google: the purchase token, and the first order id as original_transaction_id.
+        store_key: r.storeKey, original_transaction_id: r.originalTransactionId, store_transaction_id: r.storeTransactionId,
+        access_ends_at: end ? end.getTime() : null, customer_id: r.customerId, app_user_ids: appUserIds,
+        owner_seen_in_app: !!o && (!!o.sdk || !!o.app || !!o.platform),
+      };
+    });
+    const last = page[page.length - 1];
+    const q = new URLSearchParams({ limit: String(limit), ...(since !== null ? { access_since: String(since) } : {}), ...(last ? { starting_after: last.id } : {}) });
+    return c.json({ object: "list", items, next_page: rows.length > limit && last ? `${P.replace(":project_id", encodeURIComponent(projectId))}/store_chains?${q}` : null });
   });
 
   r.get(`${P}/status`, scope("customer_information:customers:read"), async (c) => {

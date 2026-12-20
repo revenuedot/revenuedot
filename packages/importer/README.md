@@ -78,6 +78,13 @@ npx revenuedot import verify --rc-project proj... --to http://localhost:8787 --j
 npx revenuedot import --from-revenuecat --rc-project proj... --to http://localhost:8787 --ids verify.json
 ```
 
+To bring over the RevenueCat customer behind every App Store and Google Play subscription RevenueDot holds (subscribers RevenueCat's list leaves out, or that an Apple history import created on an anonymous id), run `import owners`. It asks RevenueCat which customer holds each subscription and imports those customers, with their app user ids and attributes such as `$firebaseAppInstanceId`, which Google Analytics and other integrations need:
+
+```sh
+npx revenuedot import owners --rc-project proj... --to http://localhost:8787 --dry-run
+npx revenuedot import owners --rc-project proj... --to http://localhost:8787
+```
+
 ## Step 5: cut over
 
 ```sh

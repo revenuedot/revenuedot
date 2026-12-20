@@ -14,6 +14,7 @@ import { generatePassword, resetPassword, type Query } from "./admin.js";
 import { PromptCancelled, terminalPrompt, type Prompt } from "./prompt.js";
 import { exportCommand, moveCommand } from "./move/command.js";
 import { appleHistoryCommand } from "./apple-history.js";
+import { findOwners, formatOwners } from "./owners.js";
 
 const HELP = `revenuedot: move a project from RevenueCat to RevenueDot, between RevenueDot servers, or export it.
 
@@ -24,6 +25,7 @@ Usage
   npx revenuedot export --from https://api.revenuedot.app [--out file.tar] [--include-secrets]
   npx revenuedot import --from-revenuecat --rc-project proj... --to https://your-server
   npx revenuedot import verify --rc-project proj... --to https://your-server
+  npx revenuedot import owners --rc-project proj... --to https://your-server [--since-days 35 | --all] [--dry-run]
   npx revenuedot import plan --to https://your-server [--rc-project proj...]
   npx revenuedot import apple --to https://your-server [--app app...] [--wait]
   npx revenuedot admin reset-password <email> [--password <new password>]   (self-host; needs DATABASE_URL)
@@ -45,6 +47,8 @@ Options
   --google-tokens <csv>   Google purchase tokens (columns purchase_token and order_id, or app_user_id and product_id)
   --no-public-keys        Keep RevenueDot's own SDK keys instead of RevenueCat's
   --emit-events           Record lifecycle events and send webhooks for imported purchases (default: none)
+  --since-days <n>        import owners: only store subscriptions with access in the last n days (default 35)
+  --all                   import owners: every store subscription, however long ago it ended
   --app <id>              import apple: only this App Store app (default: every App Store app of the key's project)
   --wait                  import apple: print progress until the import is done
   --json                  Print the report as JSON
@@ -69,6 +73,14 @@ Keys
   REVENUECAT_API_KEY      RevenueCat secret API key, v2, read-only is enough (sk_...)
   REVENUEDOT_API_KEY      RevenueDot secret API key for the target project
   --rc-key and --to-key also work, but a key on the command line stays in your shell history.
+
+Import the RevenueCat customer behind each store subscription
+  import owners asks RevenueCat which customer holds each App Store and Google Play subscription RevenueDot has, then
+  imports those customers as a normal import does (no events or webhooks): their app user ids and attributes such as
+  $firebaseAppInstanceId, $idfa and $email, which Google Analytics, Meta, Singular and other integrations need. It finds
+  customers RevenueCat's customer list leaves out, and subscriptions RevenueDot first met through the store (an Apple
+  history import), whose customers have only an anonymous id. A subscription RevenueDot holds on another customer an app
+  has used is left alone. Running it again changes nothing.
 
 Import from Apple (no RevenueCat needed)
   import apple replays the last 180 days of App Store Server Notifications Apple keeps for each App Store app, so every
@@ -117,7 +129,7 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
         json: { type: "boolean" }, help: { type: "boolean", short: "h" }, password: { type: "string" }, "database-url": { type: "string" },
         from: { type: "string" }, "from-key": { type: "string" }, "from-archive": { type: "string" }, "to-token": { type: "string" },
         finish: { type: "boolean" }, replace: { type: "boolean" }, out: { type: "string" }, "include-secrets": { type: "boolean" },
-        app: { type: "string" }, wait: { type: "boolean" },
+        app: { type: "string" }, wait: { type: "boolean" }, "since-days": { type: "string" }, all: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -138,7 +150,7 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
     }
   }
   if (cmd === "import" && sub === "apple") return appleImport(v, io);
-  if (cmd !== "import" || (sub && sub !== "verify" && sub !== "plan")) { io.err(`Unknown command: ${positionals.join(" ")}\n\n${HELP}`); return 2; }
+  if (cmd !== "import" || (sub && sub !== "verify" && sub !== "plan" && sub !== "owners")) { io.err(`Unknown command: ${positionals.join(" ")}\n\n${HELP}`); return 2; }
 
   let rcKey = v["rc-key"] ?? io.env.REVENUECAT_API_KEY;
   const rcProject = v["rc-project"] ?? io.env.REVENUECAT_PROJECT_ID;
@@ -204,6 +216,27 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
       const rd = new RevenueDotClient({ url: to!, apiKey: toKey!, projectId: v["to-project"], http: io.targetHttp ?? io.http });
       const steps = await buildPlan(rd, { to: to!, rcProject });
       io.out(v.json ? JSON.stringify(steps, null, 2) : formatPlan(steps));
+      return 0;
+    }
+    if (sub === "owners") {
+      const rc = new RevenueCatClient({ apiKey: rcKey!, projectId: rcProject!, baseUrl: v["rc-url"], http: io.http });
+      const rd = new RevenueDotClient({ url: to!, apiKey: toKey!, projectId: v["to-project"], http: io.targetHttp ?? io.http });
+      await rd.project();
+      const days = int("--since-days", v["since-days"]) ?? 35;
+      const now = io.now?.() ?? Date.now();
+      const owners = await findOwners(rc, rd, { accessSince: v.all ? null : now - days * 86_400_000, concurrency: int("--concurrency", v.concurrency) ?? 4, progress });
+      if (v["dry-run"] || !owners.ids.length) {
+        done();
+        io.out(v.json ? JSON.stringify(owners, null, 2) : `${formatOwners(owners)}${v["dry-run"] ? "\n\nDry run: nothing was written to RevenueDot." : ""}`);
+        return 0;
+      }
+      const report = await runImport({
+        rcKey: rcKey!, rcProject: rcProject!, rcBaseUrl: v["rc-url"], to: to!, toKey: toKey!, toProject: v["to-project"],
+        statePath: "", concurrency: int("--concurrency", v.concurrency), ids: owners.ids, pageSize: pageSize(int("--page-size", v["page-size"])),
+        publicKeys: !v["no-public-keys"], http: io.http, targetHttp: io.targetHttp, log, progress,
+      });
+      done();
+      io.out(v.json ? JSON.stringify({ owners, import: report }, null, 2) : `${formatOwners(owners)}\n\n${formatReport(report)}`);
       return 0;
     }
     if (sub === "verify") {

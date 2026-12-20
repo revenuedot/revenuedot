@@ -445,7 +445,7 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     if (ctx.emit) {
       const customer = ws.customers.get(customerId)!;
       await viaSql(async () => {
-        await applyPurchases(ws.db, customer, [v], { projectId, appId: values.appId, appUserId: cu.id, now, fromDevice: false });
+        await applyPurchases(ws.db, customer, [v], { projectId, appId: values.appId, appUserId: cu.id, now, fromDevice: false, announceHistory: true });
         await ws.db.update(S).set({ appId: values.appId, entitlementIdentifier: v.entitlement, originalPurchaseDate: values.originalPurchaseDate })
           .where(and(eq(S.projectId, projectId), eq(S.store, s.store), eq(S.storeKey, v.storeKey)));
       });
@@ -497,7 +497,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
   if (ctx.emit) {
     const customer = ws.customers.get(customerId)!;
-    await viaSql(() => applyPurchases(ws.db, customer, [v], { projectId, appId: p.app_id ?? null, appUserId: cu.id, now, fromDevice: false }));
+    await viaSql(() => applyPurchases(ws.db, customer, [v], { projectId, appId: p.app_id ?? null, appUserId: cu.id, now, fromDevice: false, announceHistory: true }));
     return;
   }
   const revenueUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);

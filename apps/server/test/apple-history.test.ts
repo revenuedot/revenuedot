@@ -725,7 +725,7 @@ describe("importing history: round 2", () => {
     expect((await h.db.select().from(schema.webhookDeliveries)).length).toBeGreaterThan(before);
   });
 
-  it("settles only what it replayed: a long-ended purchase the app posts during the run is announced as usual", async () => {
+  it("settles only what it replayed: a purchase the app posts during the run, which ended since, is announced as usual", async () => {
     const mock = mockApple({ history: await history(), rateLimitOnce: 4 });
     h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
     await withHook(h);
@@ -733,8 +733,9 @@ describe("importing history: round 2", () => {
     const deps = depsOf(h, mock.fetch);
     await queueAppleHistoryImport(deps, await app(h), "api");
     await processAppleHistoryImports(deps, h.now());
-    // While the run waits for Apple, the app posts a subscription RevenueDot never saw, which ended 40 days ago.
-    const old = transaction({ transactionId: "8500000001", purchaseDate: NOW - 70 * DAY, originalPurchaseDate: NOW - 70 * DAY, expiresDate: NOW - 40 * DAY, signedDate: NOW - 70 * DAY });
+    // While the run waits for Apple, the app posts a subscription RevenueDot never saw, which ended 2 days ago. (One
+    // that ended long before it was first seen is history: services/purchases.ts FIRST_SEEN_HISTORY_MS.)
+    const old = transaction({ transactionId: "8500000001", purchaseDate: NOW - 32 * DAY, originalPurchaseDate: NOW - 32 * DAY, expiresDate: NOW - 2 * DAY, signedDate: NOW - 32 * DAY });
     expect((await h.postReceipt("user7", await signJws(old, pki))).status).toBe(200);
     h.setNow(NOW + 5 * 60_000);
     await replayAll(h, deps);

@@ -11,6 +11,11 @@ export interface ImportResult {
   object: "import_result";
   customers: { id: string; status: "created" | "updated" | "merged"; subscriptions: number; purchases: number; needs_token_refresh: number; notes: string[] }[];
 }
+/** A store subscription RevenueDot holds (GET /v2/projects/{id}/import/store_chains). */
+export interface StoreChain {
+  id: string; store: string; product_identifier: string; store_key: string; original_transaction_id: string | null; store_transaction_id: string | null;
+  access_ends_at: number | null; customer_id: string; app_user_ids: string[]; owner_seen_in_app: boolean;
+}
 export interface ImportStatus { customers: number; subscriptions: number; needs_token_refresh: number; needs_token_refresh_by_app: Record<string, number> }
 
 export class RevenueDotClient {
@@ -66,6 +71,8 @@ export class RevenueDotClient {
   }
   setPublicKey(appId: string, key: string) { return this.post(`/import/apps/${encodeURIComponent(appId)}/public_key`, { public_key: key }); }
   importStatus() { return this.get<ImportStatus>("/import/status"); }
+  /** Production App Store and Google Play subscriptions with their owners; with `accessSince` (ms), only those with access since then. */
+  storeChains(accessSince: number | null) { return this.all<StoreChain>("/import/store_chains", accessSince === null ? "" : `access_since=${accessSince}`); }
   customer(id: string) { return this.get<{ id: string; active_entitlements: RcList<{ entitlement_id: string; expires_at: number | null }> }>(`/customers/${encodeURIComponent(id)}`); }
   subscriptions(id: string) { return this.all<RcSubscription>(`/customers/${encodeURIComponent(id)}/subscriptions`); }
   customersPage(after: string | null) {
