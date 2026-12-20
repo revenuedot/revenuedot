@@ -14,6 +14,47 @@ export async function findCustomer(db: DB, projectId: string, appUserId: string)
   return row?.c ?? null;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The app user id an App Store `appAccountToken` names. The RevenueCat SDK sets the token from a UUID app user id, which
+ * apps usually spell in upper case (Swift's `UUID().uuidString`), and Apple reports it in lower case: a stored spelling in
+ * another case is the same customer, and the app's spelling wins. When both spellings hold separate customers and the
+ * token's own spelling holds one that only store data made (no other alias, never seen in an app), it is merged into
+ * the app's (a store notification or import made it before the two were matched); `merge: false` only reads, and
+ * `onMerge` runs after a merge (the caller records SUBSCRIBER_ALIAS).
+ */
+export async function appUserIdForToken(db: DB, projectId: string, token: string, o: { merge?: boolean; onMerge?: (intoCustomerId: string) => Promise<unknown> } = {}): Promise<string> {
+  if (!UUID.test(token)) return token;
+  const spellings = [...new Set([token, token.toUpperCase(), token.toLowerCase()])];
+  const rows = await db.select({ appUserId: customerAliases.appUserId, c: customers }).from(customerAliases)
+    .innerJoin(customers, eq(customers.id, customerAliases.customerId))
+    .where(and(eq(customerAliases.projectId, projectId), inArray(customerAliases.appUserId, spellings)));
+  if (!rows.length) return token;
+  const app = rows.find((r) => r.appUserId !== token) ?? rows[0]!;
+  const own = rows.find((r) => r.appUserId === token && r.c.id !== app.c.id);
+  if (o.merge !== false && own && !own.c.lastSeenSdkVersion && !own.c.lastSeenAppVersion && !own.c.lastSeenPlatform) {
+    const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, own.c.id));
+    if (aliases.every((x) => x.a === token) && await mergeCustomers(db, own.c.id, app.c.id)) await o.onMerge?.(app.c.id);
+  }
+  return app.appUserId;
+}
+
+/**
+ * The app user id events name for a customer: `prefer` when it is one of the customer's non-anonymous ids (the id a store
+ * or import named), else its original id unless anonymous, else its oldest non-anonymous id that is not a lower-case
+ * copy of another of its ids (the token's spelling a merge brought in: appUserIdForToken), else the original.
+ */
+export async function eventAppUserId(db: DB, customer: CustomerRow, prefer?: string | null): Promise<string> {
+  const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, customer.id))
+    .orderBy(customerAliases.createdAt, customerAliases.appUserId);
+  const ids = aliases.map((x) => x.a);
+  if (prefer && !isAnonymous(prefer) && ids.includes(prefer)) return prefer;
+  if (!isAnonymous(customer.originalAppUserId) && ids.includes(customer.originalAppUserId)) return customer.originalAppUserId;
+  const lowerCopy = (a: string) => a === a.toLowerCase() && ids.some((b) => b !== a && b.toLowerCase() === a);
+  return ids.find((a) => !isAnonymous(a) && !lowerCopy(a)) ?? ids.find((a) => !isAnonymous(a)) ?? customer.originalAppUserId;
+}
+
 /** Returns the customer for an app user id, creating it (first seen now) if it does not exist. */
 export async function getOrCreateCustomer(db: DB, projectId: string, appUserId: string, now: Date): Promise<{ customer: CustomerRow; created: boolean }> {
   const found = await findCustomer(db, projectId, appUserId);
@@ -156,10 +197,18 @@ export async function loadState(db: DB, customer: CustomerRow, opts: { recoveryB
  * Moves everything from `from` into `into` (aliases, purchases, attributes that `into` lacks, in-app currency, support
  * tickets, refund requests, win-back emails, experiment enrollments) and deletes `from`.
  */
-export async function mergeCustomers(db: DB, fromId: string, intoId: string) {
-  if (fromId === intoId) return;
-  // One transaction: a merge that stops halfway would leave balances added to `into` that a retry adds again.
-  await db.transaction(async (tx) => mergeInto(tx as unknown as DB, fromId, intoId));
+export async function mergeCustomers(db: DB, fromId: string, intoId: string): Promise<boolean> {
+  if (fromId === intoId) return false;
+  // One transaction: a merge that stops halfway would leave balances added to `into` that a retry adds again. `from` is
+  // locked first, so two merges of it at once run one after the other and the second finds it gone. NO KEY UPDATE, not
+  // UPDATE: other requests writing rows that reference `from` (their foreign key check takes KEY SHARE) are not blocked
+  // until the final delete, as before, so a receipt and a notification racing a merge cannot deadlock on it.
+  return db.transaction(async (tx) => {
+    const [from] = await tx.select({ id: customers.id }).from(customers).where(eq(customers.id, fromId)).for("no key update");
+    if (!from) return false;
+    await mergeInto(tx as unknown as DB, fromId, intoId);
+    return true;
+  });
 }
 
 async function mergeInto(db: DB, fromId: string, intoId: string) {

@@ -1,7 +1,7 @@
 import { and, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { expirationReasonOf } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
-import { subRowToDomain } from "../repo/customers.js";
+import { eventAppUserId, subRowToDomain } from "../repo/customers.js";
 import { recordEvent } from "./events.js";
 import { notMoving } from "./archive/moving.js";
 
@@ -35,8 +35,7 @@ export async function recordExpiration(db: DB, s: typeof subscriptions.$inferSel
   const [current] = await db.select({ customerId: subscriptions.customerId }).from(subscriptions).where(eq(subscriptions.id, s.id));
   const [customer] = await db.select().from(customers).where(eq(customers.id, current?.customerId ?? s.customerId));
   if (!customer) return;
-  const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, customer.id));
-  const appUserId = aliases.find((a) => !a.a.startsWith("$RCAnonymousID:"))?.a ?? customer.originalAppUserId;
+  const appUserId = await eventAppUserId(db, customer);
   const d = subRowToDomain(s);
   if (!s.refundedAt) {
     await recordEvent(db, {

@@ -930,8 +930,8 @@ async function applyFromStoreOnce(db: DB, opts: FromStoreOptions): Promise<boole
     // A replay creates the customer as of Apple's date, so it never counts as seen in the app today (Active Customers).
     ({ customer: owner, created } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint ?? `$RCAnonymousID:${crypto.randomUUID().replace(/-/g, "")}`, opts.customerSince ?? (opts.quiet && opts.at ? opts.at : now)));
   }
-  const aliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, owner.id));
-  const appUserId = aliases.find((a) => !isAnonymous(a.a))?.a ?? owner.originalAppUserId;
+  const { eventAppUserId } = await import("../repo/customers.js");
+  const appUserId = await eventAppUserId(db, owner, opts.appUserIdHint);
   await applyPurchases(db, owner, [p], { projectId, appId, appUserId, now, fromDevice: false, customerCreated: created, presentedOfferingId: opts.presentedOfferingId ?? null, fetch: opts.fetch, quiet: opts.quiet, at: opts.at, historyApplied: opts.historyApplied, pendingMark: opts.pendingMark });
   return true;
 }

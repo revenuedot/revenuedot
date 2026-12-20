@@ -14,6 +14,8 @@ import { fromTransaction, type AppleTransaction, type MapOptions } from "./map.j
 import { logRejected, tooManyRejected } from "../rejected.js";
 import { withStoreSecretsOrNone } from "../../services/store-secrets.js";
 import { outboundUrlProblem } from "../../services/outbound.js";
+import { appUserIdForToken } from "../../repo/customers.js";
+import { recordSubscriberAlias } from "../../services/events.js";
 
 const { apps, storeNotifications, subscriptions, nonSubscriptions, appleHistoryImports, refundRequests } = schema;
 
@@ -199,7 +201,10 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
     projectId: app.projectId, appId: app.id, purchase, now, historyApplied: o.historyApplied,
     createIfUnknown: replay || o.createIfUnknown ? true : app.credentials?.track_new_purchases === true
       || (!existing && tx.environment === "Production" && await historyImportOpen(deps.db, app.id)),
-    appUserIdHint: tx.appAccountToken ?? null, fetch: deps.fetch,
+    appUserIdHint: tx.appAccountToken ? await appUserIdForToken(deps.db, app.projectId, tx.appAccountToken, {
+      // The twin's id now names the app's customer: SUBSCRIBER_ALIAS, delivered only for news.
+      onMerge: (into) => recordSubscriberAlias(deps.db, { projectId: app.projectId, appId: app.id, customerId: into, appUserId: tx.appAccountToken!, sandbox: tx.environment !== "Production", now, deliver: !replay }),
+    }) : null, fetch: deps.fetch,
     ...(replay ? { quiet: true, at: replay.at } : {}),
   });
   return existing ? "known" : applied ? "created" : "unknown";

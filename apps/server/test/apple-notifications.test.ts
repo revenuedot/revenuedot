@@ -8,6 +8,8 @@ import {
 } from "./apple-fixtures.js";
 import { fromTransaction, type AppleRenewalInfo, type AppleTransaction } from "../src/stores/apple/map.js";
 import { recordPastSale } from "../src/services/purchases.js";
+import { recordDueExpirations } from "../src/services/tick.js";
+import { eventAppUserId, getOrCreateCustomer, mergeCustomers } from "../src/repo/customers.js";
 
 let pki: Pki;
 let h: AppleHarness | undefined;
@@ -71,6 +73,74 @@ describe("App Store Server Notifications V2", () => {
     await h.customerInfo("3f1c2a52-6f4e-4a8e-9f0e-0b8a5b1a7c11");
     const events = await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: "3f1c2a52-6f4e-4a8e-9f0e-0b8a5b1a7c11" }));
     expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["INITIAL_PURCHASE", "3f1c2a52-6f4e-4a8e-9f0e-0b8a5b1a7c11"]]);
+  });
+
+  describe("an appAccountToken in another case than the app user id", () => {
+    const UPPER = "3F1C2A52-6F4E-4A8E-9F0E-0B8A5B1A7C11", lower = UPPER.toLowerCase();
+    const aliasesOf = async () => (await h!.db.select().from(schema.customerAliases)).map((a) => [a.appUserId, a.customerId]);
+
+    it("finds the app's upper-case user id: Apple reports the token in lower case", async () => {
+      h = await appleHarness();
+      await h.customerInfo(UPPER);
+      const events = await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["INITIAL_PURCHASE", UPPER]]);
+      expect((await aliasesOf()).map(([a]) => a)).toEqual([UPPER]);
+    });
+
+    it("merges a customer the token made before the app's id was known into the app's one", async () => {
+      h = await appleHarness({ credentials: { track_new_purchases: true } });
+      await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      expect((await aliasesOf()).map(([a]) => a)).toEqual([lower]);
+      await h.customerInfo(UPPER);
+      h.setNow(T0 + 30 * DAY);
+      const events = await send("DID_RENEW", undefined, transaction({ transactionId: "2000000002", originalTransactionId: "2000000001", purchaseDate: T0 + 30 * DAY, expiresDate: T0 + 60 * DAY, signedDate: T0 + 30 * DAY, appAccountToken: lower }));
+      expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["SUBSCRIBER_ALIAS", lower], ["RENEWAL", UPPER]]);
+      const rows = await aliasesOf();
+      expect(new Set(rows.map(([, c]) => c)).size).toBe(1);
+      expect(rows.map(([a]) => a).sort()).toEqual([UPPER, lower].sort());
+      expect((await h.customerInfo(UPPER)).subscriber.subscriptions.pro_monthly).toBeTruthy();
+      // The merge is in the customer's history, and later events keep naming the app's id (the twin's alias is older).
+      const all = await h.db.select().from(schema.events);
+      expect(all.filter((e) => e.type === "SUBSCRIBER_ALIAS").map((e) => (e.payload as any).event.app_user_id)).toEqual([lower]);
+      h.setNow(T0 + 61 * DAY);
+      await recordDueExpirations(h.db, h.now());
+      expect((await h.newEvents()).filter((e) => e.type === "EXPIRATION").map((e) => e.app_user_id)).toEqual([UPPER]);
+    });
+
+    it("names the app's id in events: never an anonymous hint, never the twin's lower-case copy", async () => {
+      h = await appleHarness();
+      const { customer } = await getOrCreateCustomer(h.db, "proj1", "$RCAnonymousID:0a1b2c3d4e5f60718293a4b5c6d7e8f9", new Date(T0));
+      // A web checkout started anonymously and redeemed as alice: the store's hint is the anonymous id.
+      await h.db.insert(schema.customerAliases).values({ projectId: "proj1", appUserId: "alice", customerId: customer.id, createdAt: new Date(T0 + DAY) });
+      expect(await eventAppUserId(h.db, customer, "$RCAnonymousID:0a1b2c3d4e5f60718293a4b5c6d7e8f9")).toBe("alice");
+      // The token's lower-case spelling came first (store data), then the app logged in with the upper-case id.
+      const { customer: c2 } = await getOrCreateCustomer(h.db, "proj1", "$RCAnonymousID:ffffffffffffffffffffffffffffffff", new Date(T0));
+      await h.db.insert(schema.customerAliases).values([
+        { projectId: "proj1", appUserId: lower, customerId: c2.id, createdAt: new Date(T0 + DAY) },
+        { projectId: "proj1", appUserId: UPPER, customerId: c2.id, createdAt: new Date(T0 + 2 * DAY) },
+      ]);
+      expect(await eventAppUserId(h.db, c2)).toBe(UPPER);
+      expect(await eventAppUserId(h.db, c2, UPPER)).toBe(UPPER);
+    });
+
+    it("merges a twin once when two lookups of its token run at once", async () => {
+      h = await appleHarness({ credentials: { track_new_purchases: true } });
+      await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      await h.customerInfo(UPPER);
+      const [twin] = await h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.appUserId, lower));
+      const [app] = await h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.appUserId, UPPER));
+      expect((await Promise.all([mergeCustomers(h.db, twin!.customerId, app!.customerId), mergeCustomers(h.db, twin!.customerId, app!.customerId)])).sort()).toEqual([false, true]);
+    });
+
+    it("keeps two customers an app has used apart", async () => {
+      h = await appleHarness({ credentials: { track_new_purchases: true } });
+      // Both ids opened by the app (the SDK's headers mark a customer seen in an app).
+      const fromApp = (id: string) => h!.request(`/v1/subscribers/${id}`, { headers: { Authorization: "Bearer appl_testkey123", "X-Platform": "iOS", "X-Client-Version": "1.0", "X-Version": "5.91.0" } });
+      await fromApp(lower);
+      await fromApp(UPPER);
+      await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      expect(new Set((await aliasesOf()).map(([, c]) => c)).size).toBe(2);
+    });
   });
 
   it("a notification the device already reported records nothing new", async () => {

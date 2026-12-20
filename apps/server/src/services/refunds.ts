@@ -3,7 +3,7 @@ import { newId, productKeysFor } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { notMoving } from "./archive/moving.js";
 import type { AppRecord } from "../context.js";
-import { findCustomer, type CustomerRow } from "../repo/customers.js";
+import { appUserIdForToken, findCustomer, type CustomerRow } from "../repo/customers.js";
 import { appleApiFor } from "../stores/apple/index.js";
 import { AppleApiClientError, type AppleEnv } from "../stores/apple/api.js";
 import { billingPlanOf, type AppleTransaction } from "../stores/apple/map.js";
@@ -225,7 +225,7 @@ async function customerFor(db: DB, projectId: string, store: string, tx: { trans
     const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, id)).limit(1);
     if (c) return c;
   }
-  return tx.appAccountToken ? findCustomer(db, projectId, tx.appAccountToken) : null;
+  return tx.appAccountToken ? findCustomer(db, projectId, await appUserIdForToken(db, projectId, tx.appAccountToken, { merge: false })) : null;
 }
 
 /** Customer facts for the payload, in the request's environment (sandbox requests count sandbox purchases). */
