@@ -1,6 +1,6 @@
 import { and, eq, inArray, lte, ne, not, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import {
-  BIGQUERY_SCOPE, bigQueryCreateTable, buildIntegration, responseError, retryableStatus, type EventContext, type IntegrationKind, type OutRequest,
+  BIGQUERY_SCOPE, bigQueryCreateTable, buildIntegration, integrationSpec, looksMasked, responseError, retryableStatus, secretForms, type EventContext, type IntegrationKind, type OutRequest,
 } from "@revenuedot/core/integrations";
 import { schema, type DB, type DeliveryAttempt } from "@revenuedot/db";
 import { notMoving } from "../archive/moving.js";
@@ -182,6 +182,16 @@ export async function attemptIntegration(db: DB, deliveryId: string, rt: Integra
       return;
     }
     redact = [...plan.redact, ...Object.values(secrets), ...(ctx.accessToken ? [ctx.accessToken] : [])];
+    // A secret saved masked ("••••••••", before the API refused them on 2026-12-20) fails at once instead of looking
+    // delivered: some partners (Singular) answer "ok" to any key. Paste the real key, then replay the failed deliveries.
+    const sends = (v: string) => plan.redact.includes(v)
+      || plan.requests.some((r) => secretForms(v).some((f) => r.url.includes(f) || r.body.includes(f) || Object.values(r.headers).some((h) => h.includes(f))));
+    const masked = Object.keys(secrets).find((k) => looksMasked(secrets[k]!) && sends(secrets[k]!));
+    if (masked) {
+      const spec = integrationSpec(kind);
+      const label = spec?.fields.find((f) => f.key === masked)?.label ?? masked;
+      return await fail(`The saved ${label} looks masked (it has a run of bullet or asterisk characters), so ${spec?.name ?? kind} cannot use it. Paste the real value in the integration's settings, then replay the failed deliveries.`, { retry: false, sentAs: plan.name });
+    }
     const lines: string[] = [], bodies: string[] = [];
     const timeout = rt.timeoutMs ?? 20_000;
     let last: { status: number | null; body: string; error: string | null } = { status: null, body: "", error: null };

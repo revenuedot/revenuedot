@@ -13,7 +13,7 @@
 Essential (this change)
 - One fan-out: an event queues to webhooks and to every enabled integration whose filters match (environment, app, event types) and that sends that kind of event.
 - Credentials sealed at rest, never returned by the API (only "configured" and the last four characters).
-- A secret with a run of mask characters (3+ bullets such as `••••`, `●●●`, `∙∙∙`, or 4+ asterisks) is refused on save with a 400 on `settings.<key>`: it was copied from a dashboard that hides the key and would fail every delivery (2026-12-20: two Mixpanel integrations saved with a masked token failed every event for hours). Data export credentials get the same check.
+- A secret with a run of mask characters (3+ bullets such as `••••`, `●●●`, `∙∙∙`, or 4+ asterisks) is refused on save with a 400 on `settings.<key>`: it was copied from a dashboard that hides the key and would fail every delivery (2026-12-20: two Mixpanel integrations saved with a masked token failed every event for hours). Data export credentials get the same check. A secret saved masked before that check fails each delivery that would send it, without sending and without retry, with an error naming the field (partners such as Singular answer "ok" to any key, so it would otherwise look delivered); paste the real key, then replay.
 - The webhook retry schedule (2.5, 5, 10, 20, 40 minutes), a delivery log with the scrubbed request and the partner's answer, manual retry, bulk replay, and a test event.
 - Exports: every 4, 6, 8 or 12 hours, daily or weekly, incremental or full, CSV (gzip or plain) or Parquet, to S3, R2, GCS (service account or HMAC key), Azure Blob Storage or email, with a column picker per table, run now, run history and a bucket check.
 

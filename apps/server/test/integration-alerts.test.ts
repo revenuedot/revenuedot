@@ -152,10 +152,17 @@ describe("integration failing: a setup that fails from the start", () => {
     await events(1);
     expect((await run(bad)).alerts.opened).toBe(1);
     expect(mails()).toEqual(["admin@example.com: Integration Attribution feed (Appstack) is failing"]);
-    // A name change is a save with no settings: it does not restart the count.
+  });
+
+  it("any save restarts the count: a rename after failures from before it opens nothing", async () => {
+    const { browser, P, integ, s, events, run } = await project();
+    await events(5);
+    expect((await run(bad)).alerts.opened).toBe(0); // 5 in a row, but it delivered since it was set up
+    s.advance(60_000);
     expect((await browser.call("POST", `${P}/integrations/partners/${integ.id}`, { name: "Attribution feed 2" })).status).toBe(200);
     const [renamed] = await s.db.select().from(schema.integrations).where(eq(schema.integrations.id, integ.id));
-    expect(renamed!.failedDeliveriesInRow).toBe(3);
+    expect([renamed!.failedDeliveriesInRow, renamed!.consecutiveFailures]).toEqual([0, 5]);
+    expect((await run(bad)).alerts.opened).toBe(0);
   });
 });
 

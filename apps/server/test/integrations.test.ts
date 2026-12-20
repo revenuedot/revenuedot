@@ -146,6 +146,29 @@ describe("integration API: masked and malformed credentials", () => {
     await h.db.update(schema.integrations).set({ secrets: await seal({ project_token: "legacy" }, await secretKeyFrom(KEY)) }).where(eq(schema.integrations.id, mp.body.id));
     expect((await call("POST", `/integrations/partners/${mp.body.id}`, { enabled: false, settings: { region: "eu" } })).status).toBe(200);
   });
+
+  it("a delivery that would send a secret saved masked before this check fails at once, without sending; an unused masked secret does not matter", async () => {
+    const call = api();
+    const mp = (await call("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: MP } })).body;
+    const sg = (await call("POST", "/integrations/partners", { type: "singular", settings: { sdk_key: "singular-real-key", api_version: "v1" } })).body;
+    const { seal, secretKeyFrom } = await import("../src/services/secrets.js");
+    const key = await secretKeyFrom(KEY);
+    // Mixpanel: a masked sandbox token is never used for a production event. Singular: the production key is masked.
+    await h.db.update(schema.integrations).set({ secrets: await seal({ project_token: MP, sandbox_project_token: "••••••••••••abcd" }, key) }).where(eq(schema.integrations.id, mp.id));
+    await h.db.update(schema.integrations).set({ secrets: await seal({ sdk_key: "••••••••" }, key) }).where(eq(schema.integrations.id, sg.id));
+    const { customer } = await getOrCreateCustomer(h.db, "proj1", "u_masked", h.now());
+    await setAttributes(h.db, customer.id, { $idfa: { value: "242AEBF6-E797-45E5-A49F-A27761723642" }, $idfv: { value: "31A53CD9-E704-4244-AC00-000000000000" } }, h.now());
+    await purchase("u_masked");
+    const { f, seen } = fake((r) => new Response(r.url.includes("singular") ? '{"status":"ok"}' : '{"error":null,"status":1}', { status: 200 }));
+    await run(f);
+    expect(seen.some((r) => r.url.includes("singular"))).toBe(false);
+    expect(seen.some((r) => r.url.includes("mixpanel"))).toBe(true);
+    const [d] = (await call("GET", `/integrations/partners/${sg.id}/deliveries`)).body.items;
+    expect(d).toMatchObject({ status: "failed", attempts: 1 });
+    expect(d.last_error).toBe("The saved SDK key looks masked (it has a run of bullet or asterisk characters), so Singular cannot use it. Paste the real value in the integration's settings, then replay the failed deliveries.");
+    expect((await call("GET", `/integrations/partners/${sg.id}`)).body.status).toMatchObject({ consecutive_failures: 1, failed_deliveries_in_row: 1 });
+    expect((await call("GET", `/integrations/partners/${mp.id}/deliveries`)).body.items[0].status).toBe("delivered");
+  });
 });
 
 describe("delivery", () => {

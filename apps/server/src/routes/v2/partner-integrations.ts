@@ -228,8 +228,9 @@ export function partnerIntegrationRoutes(r: V2Router, deps: Deps) {
       ...(b.name !== undefined ? { name: b.name } : {}), ...(b.enabled !== undefined ? { enabled: b.enabled } : {}),
       ...(b.environment !== undefined ? { environment: b.environment ?? "both" } : {}), ...(b.app_id !== undefined ? { appId: b.app_id } : {}),
       ...(et !== undefined ? { eventTypes: et } : {}), ...(b.event_names !== undefined ? { eventNames: cleanNames(b.event_names) } : {}),
-      // Saved settings are a fix to try: deliveries that failed before them no longer count toward an alert (services/alerts.ts).
-      ...(b.enabled === true ? { consecutiveFailures: 0, failedDeliveriesInRow: 0 } : Object.keys(b.settings ?? {}).length ? { failedDeliveriesInRow: 0 } : {}),
+      // A save starts the failed-in-a-row count again (deliveries that failed before it no longer count toward an alert,
+      // services/alerts.ts); turning the integration on also clears the dashboard's failing count.
+      failedDeliveriesInRow: 0, ...(b.enabled === true ? { consecutiveFailures: 0 } : {}),
       settings, secrets: merged.sealed, secretHints: merged.hints, updatedAt: deps.now(),
     }).where(eq(schema.integrations.id, i.id)).returning();
     if (b.enabled === true) deps.kick?.();
