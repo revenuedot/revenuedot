@@ -2,7 +2,7 @@
 // This file: tests for Apple original-transaction lookups during the bulk customer import (rate limits, the other
 // environment, network failures, a fetch that must be called as a plain function, and re-runs that re-key a guessed chain).
 // Docs: https://revenuedot.app/docs/migrate
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { schema, type DB } from "@revenuedot/db";
 import { createApp } from "../src/app.js";
 import { defaultStores } from "../src/stores/index.js";
@@ -125,8 +125,17 @@ describe("AppStoreServerApi", () => {
       .rejects.toThrow("The App Store could not be reached (no answer within 60 s). Try again later.");
     // Other calls keep 15 s.
     await expect(api(slow).get("production", "/x")).rejects.toThrow("no answer within 15 s");
-    const apple = fakeApple(() => new Response(JSON.stringify({ notificationHistory: [], hasMore: false })));
-    await expect(api(apple.fetch).notificationHistory("production", { startDate: T0 - 180 * DAY, endDate: T0 })).resolves.toEqual({ notificationHistory: [], hasMore: false });
+    // The request's abort signal itself carries the timeout, not only the message.
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const apple = fakeApple(() => new Response(JSON.stringify({ notificationHistory: [], hasMore: false })));
+      await expect(api(apple.fetch).notificationHistory("production", { startDate: T0 - 180 * DAY, endDate: T0 })).resolves.toEqual({ notificationHistory: [], hasMore: false });
+      expect(timeout).toHaveBeenLastCalledWith(60_000);
+      await api(apple.fetch).get("production", "/x");
+      expect(timeout).toHaveBeenLastCalledWith(15_000);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("reads Retry-After as Apple's UNIX milliseconds, as seconds, or as an HTTP date", () => {
