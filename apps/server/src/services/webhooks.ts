@@ -19,7 +19,14 @@ async function hmacHex(secret: string, data: string): Promise<string> {
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** `X-RevenueCat-Webhook-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`, re-signed on every attempt. */
+/**
+ * The signature headers every delivery carries, with the same value: `X-RevenueDot-Webhook-Signature` (read this one) and
+ * `X-RevenueCat-Webhook-Signature`, kept so handlers written before the RevenueDot name keep working.
+ */
+export const SIGNATURE_HEADER = "X-RevenueDot-Webhook-Signature";
+export const LEGACY_SIGNATURE_HEADER = "X-RevenueCat-Webhook-Signature";
+
+/** `t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`, re-signed on every attempt. */
 export async function signatureHeader(secret: string, body: string, now: Date): Promise<string> {
   const t = Math.floor(now.getTime() / 1000);
   return `t=${t},v1=${await hmacHex(secret, `${t}.${body}`)}`;
@@ -91,7 +98,9 @@ export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetc
   const body = JSON.stringify(row.e.payload);
   const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "RevenueDot-Webhooks/1.0" };
   if (row.h.authorizationHeader) headers.authorization = row.h.authorizationHeader;
-  headers["X-RevenueCat-Webhook-Signature"] = await signatureHeader(row.h.signingSecret, body, now);
+  const signature = await signatureHeader(row.h.signingSecret, body, now);
+  headers[SIGNATURE_HEADER] = signature;
+  headers[LEGACY_SIGNATURE_HEADER] = signature;
   const started = Date.now();
   let status: number | null = null;
   let error: string | null = null;
@@ -115,7 +124,7 @@ export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetc
   if (error) error = scrubSecrets(error, secrets);
   const entry: DeliveryAttempt = {
     at: now.getTime(), status, ms, error: error?.slice(0, 500) ?? null,
-    response_body: responseBody === null ? null : scrubSecrets(responseBody, secrets), signature: headers["X-RevenueCat-Webhook-Signature"]!,
+    response_body: responseBody === null ? null : scrubSecrets(responseBody, secrets), signature,
   };
   const attempts = row.d.attempts + 1;
   const ok = status === 200;
@@ -287,7 +296,8 @@ export function webhookRequest(w: { url: string; authorizationHeader: string | n
   const headers = [
     { name: "Content-Type", value: "application/json" }, { name: "User-Agent", value: "RevenueDot-Webhooks/1.0" },
     ...(w.authorizationHeader ? [{ name: "Authorization", value: maskAuthorization(w.authorizationHeader) }] : []),
-    { name: "X-RevenueCat-Webhook-Signature", value: lastSignature ?? "t=<unix seconds>,v1=<HMAC-SHA256 of t.body>" },
+    { name: SIGNATURE_HEADER, value: lastSignature ?? "t=<unix seconds>,v1=<HMAC-SHA256 of t.body>" },
+    { name: LEGACY_SIGNATURE_HEADER, value: lastSignature ?? "t=<unix seconds>,v1=<HMAC-SHA256 of t.body>" },
   ];
   const curlHeaders = headers.map((h) => (h.name === "Authorization" ? { name: h.name, value: "<your Authorization header value>" } : h));
   return { method: "POST", url: w.url, headers, body, curl: curlFor("POST", w.url, curlHeaders, body) };

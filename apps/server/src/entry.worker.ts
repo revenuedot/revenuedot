@@ -15,6 +15,8 @@ import { archiveStoreFor, baseDeps, googleOAuthFor, stripeConnectFor, mailerFor,
 import { billingConfigFromEnv } from "./services/billing/stripe.js";
 import { journeyConfig } from "./services/journeys.js";
 import { CRON_URL, isCronRequest, relayCron, serveCron } from "./cron-relay.js";
+import { healthResponse, heartbeatUrl, pingHeartbeat } from "./health.js";
+import { sql } from "drizzle-orm";
 export { AssistantAgent } from "./assistant-agent.worker.js";
 export type { Env } from "./worker-deps.js";
 
@@ -83,6 +85,14 @@ export default {
       return serveCron(() => runCron(env), (p) => ctx.waitUntil(p));
     }
     const url = new URL(req.url);
+    // Uptime monitors: /healthz answers without the database, /readyz runs `select 1` on Postgres through Hyperdrive
+    // (query caching is off, so it reaches the database), on every host.
+    if (url.pathname === "/healthz" || url.pathname === "/readyz") {
+      const conn = url.pathname === "/readyz" ? connectPostgres(env.HYPERDRIVE.connectionString) : null;
+      try {
+        return (await healthResponse(url.pathname, { draining: () => false, ping: () => conn!.db.execute(sql`select 1`) }))!;
+      } finally { if (conn) ctx.waitUntil(conn.close()); }
+    }
     // api.revenuedot.app is all API; on the dashboard host (app.revenuedot.app, localhost) only the API paths are, the rest is
     // the dashboard. Any other host routed here (the pay host, custom domains for hosted pages) is served by the app.
     const dashboard = await maybeServeCloudDashboard(req, env);
@@ -117,17 +127,27 @@ export default {
   },
 };
 
-/** The cron's work: the tick, then the scheduled jobs in a request scope on the same connection. */
+/**
+ * The cron's work: the tick, then the scheduled jobs in a request scope on the same connection. Then the heartbeat
+ * (REVENUEDOT_HEARTBEAT_URL, health.ts): pinged when both finished, `/fail` when either failed, so a stopped or failing cron
+ * pages someone.
+ */
 async function runCron(env: Env) {
   // A larger pool than a request's: App Store history imports replay several chains of several apps at once.
   const conn = connectPostgres(env.HYPERDRIVE.connectionString, { max: 16 });
   const s: RequestScope = { db: conn.db, pending: [] };
+  let ok = false;
   try {
-    await runTick(env, conn.db, "cron");
+    const ticked = await runTick(env, conn.db, "cron");
     await scope.run(s, async () => {
       const r = await runScheduledJobs(appFor(env, await extensionsFor(env)).deps, new Date());
       if (r.benchmarks?.computed || r.benchmarks?.aggregated || r.insights?.project || r.appleHistory?.runs || r.appleReconcile?.checked) console.log("scheduled", JSON.stringify(r));
     });
     for (let i = 0; i < s.pending.length; i++) await s.pending[i];
-  } finally { await conn.close(); }
+    // runTick logs and swallows its own failure, returning nothing.
+    ok = ticked !== undefined;
+  } finally {
+    await conn.close();
+    await pingHeartbeat(heartbeatUrl(env.REVENUEDOT_HEARTBEAT_URL), ok);
+  }
 }

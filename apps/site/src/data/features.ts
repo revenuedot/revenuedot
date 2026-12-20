@@ -1247,7 +1247,7 @@ struct SettingsView: View {
     },
     points: [
       { title: "Every lifecycle event", text: "Purchases, renewals, cancellations, billing issues, product changes and transfers, each with the customer and the product." },
-      { title: "HMAC signature", text: "Verify X-RevenueCat-Webhook-Signature against the raw body. A timestamp stops replays." },
+      { title: "HMAC signature", text: "Verify X-RevenueDot-Webhook-Signature against the raw body. A timestamp stops replays." },
       { title: "Retries and a log", text: "Six attempts in all, each with its status, duration and error, and a Retry button." },
       { title: "Test events", text: "Send a TEST event, or make real events with Test Store scenarios such as renewal, cancel and refund." },
     ],
@@ -1273,6 +1273,7 @@ struct SettingsView: View {
 Content-Type: application/json
 User-Agent: RevenueDot-Webhooks/1.0
 Authorization: Bearer my-shared-token
+X-RevenueDot-Webhook-Signature: t=1790800914,v1=0a1552334e825926036f7efe21527800ea45caa63eca523c6120c6da9041ef99
 X-RevenueCat-Webhook-Signature: t=1790800914,v1=0a1552334e825926036f7efe21527800ea45caa63eca523c6120c6da9041ef99
 
 {"api_version":"1.0","event":{"id":"66339910-3BFF-49F4-B873-D1283D673DE2","type":"INITIAL_PURCHASE","app_user_id":"user_1","product_id":"pro_monthly","entitlement_ids":["pro"],"period_type":"NORMAL","environment":"SANDBOX","store":"TEST_STORE","price":9.99,"currency":"USD","presented_offering_id":"default"}}`,
@@ -1315,7 +1316,7 @@ export function verifySignature(rawBody, header, secret, { now = new Date(), tol
     faq: [
       {
         q: "How do I verify a RevenueDot webhook signature?",
-        a: "Read the raw request body, parse t and v1 from the X-RevenueCat-Webhook-Signature header, refuse the request if t is more than 5 minutes from your clock, then compute HMAC-SHA256 of t, a dot and the raw body with your whsec_ secret and compare it to v1 in constant time.",
+        a: "Read the raw request body, parse t and v1 from the X-RevenueDot-Webhook-Signature header (the same value is also sent as X-RevenueCat-Webhook-Signature), refuse the request if t is more than 5 minutes from your clock, then compute HMAC-SHA256 of t, a dot and the raw body with your whsec_ secret and compare it to v1 in constant time.",
       },
       {
         q: "Do RevenueCat webhook handlers work with RevenueDot?",

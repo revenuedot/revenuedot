@@ -116,7 +116,7 @@ function verify(rawBody, header, secret) {
   const fresh = Math.abs(Date.now() / 1000 - Number(t)) < 300;
   return fresh && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(v1));
 }
-// verify(req.body.toString(), req.get("X-RevenueCat-Webhook-Signature"), process.env.WEBHOOK_SECRET)`;
+// verify(req.body.toString(), req.get("X-RevenueDot-Webhook-Signature"), process.env.WEBHOOK_SECRET)`;
 
   return (
     <form className="stack" onSubmit={submit} noValidate>
@@ -190,7 +190,7 @@ function verify(rawBody, header, secret) {
           footer={<button type="button" className="btn btn-dark" onClick={() => nav(`/projects/${pid}/integrations/webhooks/${secret.id}`)}>I have copied it</button>}>
           <div className="banner warn">This is the only time the secret is shown. Store it with your server's secrets.</div>
           <CodeBlock label="Signing secret" code={secret.secret} />
-          <p className="section-sub">Every request carries <span className="mono">X-RevenueCat-Webhook-Signature: t=…,v1=…</span>, an HMAC-SHA256 of <span className="mono">t.body</span> with this secret. Handlers written for RevenueCat's signature work unchanged. To check it yourself:</p>
+          <p className="section-sub">Every request carries <span className="mono">X-RevenueDot-Webhook-Signature: t=…,v1=…</span>, an HMAC-SHA256 of <span className="mono">t.body</span> with this secret. The same value is also sent as <span className="mono">X-RevenueCat-Webhook-Signature</span>, so existing handlers work unchanged. To check it yourself:</p>
           <CodeBlock label="Node.js" code={verify} />
         </Dialog>
       )}
@@ -361,7 +361,7 @@ export function WebhookDetail() {
               ["Environment", envLabel(w.environment)],
               ["Apps", w.app_id ? apps.data?.find((a) => a.id === w.app_id)?.name ?? w.app_id : "All apps"],
               ["Events", w.event_types.length ? <span className="hrow">{w.event_types.map((t) => <Tag key={t} tone={EVENT_TONE[label(t)] ?? "muted"}>{label(t)}</Tag>)}</span> : "All events"],
-              ["Signature", <>Each request is signed with <span className="mono">X-RevenueCat-Webhook-Signature</span> using the secret shown when the webhook was created.</>],
+              ["Signature", <>Each request is signed with <span className="mono">X-RevenueDot-Webhook-Signature</span> (also sent as <span className="mono">X-RevenueCat-Webhook-Signature</span>) using the secret shown when the webhook was created.</>],
               ["Created", fmt.dateTime(w.created_at)],
               ["Webhook ID", <span className="mono">{w.id}</span>],
             ]} />

@@ -564,7 +564,7 @@ export interface DeliveryAttempt {
   error: string | null;
   /** The first 4,096 characters of the answer, with the delivery's secrets and bearer tokens replaced. */
   response_body: string | null;
-  /** Webhooks: the X-RevenueCat-Webhook-Signature header of this attempt (it is re-signed every time). */
+  /** Webhooks: the X-RevenueDot-Webhook-Signature header of this attempt (also sent as X-RevenueCat-Webhook-Signature; re-signed every time). */
   signature?: string | null;
   /** Integrations: method and URL of each request, credentials removed. */
   request?: string | null;

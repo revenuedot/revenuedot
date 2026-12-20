@@ -4,7 +4,7 @@
 //   node scripts/smoke-cloud.mjs http://localhost:5173                 full run: signs up, creates data, runs the cron
 //   node scripts/smoke-cloud.mjs https://api.revenuedot.app --read-only [--app https://app.revenuedot.app] [--public-key <base64>]
 // The full run creates an account, a project, a Test Store app, a product, a secret key and a test purchase, so point
-// it only at a development database. --read-only makes no writes: banner, signing key, bad-key 401 and the dashboard.
+// it only at a development database. --read-only makes no writes: banner, readiness (Postgres), signing key, bad-key 401 and the dashboard.
 // --scheduled-worker <name> runs the scheduled handler through `cf dev`'s local explorer (full run on localhost only).
 import { webcrypto as crypto } from "node:crypto";
 
@@ -75,6 +75,14 @@ await check("GET / on the API host returns the JSON banner", async () => {
   }
   assert(r.status === 200 && /<script type="module"/i.test(r.raw), `expected the dashboard at / on ${base}, got ${r.status}`);
   return "not an api.* host: / is the dashboard";
+});
+
+await check("GET /readyz reaches Postgres and GET /healthz answers", async () => {
+  const ready = await req("GET", "/readyz");
+  assert(ready.status === 200 && ready.body?.status === "ok", `readyz ${ready.status} ${ready.raw.slice(0, 120)}`);
+  const live = await req("GET", "/healthz");
+  assert(live.status === 200 && live.body?.status === "ok", `healthz ${live.status}`);
+  return "ok";
 });
 
 await check("GET /.well-known/revenuedot-signing-key returns the public key", async () => {
