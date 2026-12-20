@@ -128,7 +128,7 @@ async function askKey(prompt: Prompt, question: string, io: CliIO, check?: (k: s
   return undefined;
 }
 
-/** Runs the CLI; returns the exit code (0 ok, 1 failed or differences found, 2 usage error, 130 cancelled at a prompt). */
+/** Runs the CLI; returns the exit code (0 ok, 1 failed, differences found or a customer list cut short, 2 usage error, 130 cancelled at a prompt). */
 export async function main(argv: string[], io: CliIO = defaultIO()): Promise<number> {
   let parsed;
   try {

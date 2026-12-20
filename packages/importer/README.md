@@ -69,7 +69,7 @@ Both matter: they are how RevenueDot recognises the imported subscription when t
 npx revenuedot import verify --rc-project proj... --to http://localhost:8787
 ```
 
-It first lists every customer id on both sides, so each customer is checked once even while RevenueCat's list order changes, and it names customers missing in RevenueDot and customers only RevenueDot has. For every customer it compares the active entitlements, their expiry dates and the number of subscriptions that give access. It prints the totals and every difference, and exits with code 1 when there is one. Purchases made since the import show up as differences: run the import again, then verify again.
+It first lists every customer id on both sides, so each customer is checked once even while RevenueCat's list order changes, and it names customers missing in RevenueDot and customers only RevenueDot has. For every customer it compares the active entitlements, their expiry dates and the number of subscriptions that give access. It prints the totals and every difference, and exits with code 1 when there is one, or when a customer list was cut short (the report then starts with "Incomplete" and lists the reason under Warnings). Purchases made since the import show up as differences: run the import again, then verify again.
 
 To re-import only the customers that differ, save the report as JSON and pass it to `--ids`. It imports the customers that are missing or whose access differs, and leaves customers only RevenueDot has alone:
 
@@ -151,7 +151,7 @@ Until a subscription has its token it is marked `needs_token_refresh`. The custo
 
 Keys: the CLI asks for any missing key in a terminal. Without a terminal, set `REVENUECAT_API_KEY` (RevenueCat secret key, v2) and `REVENUEDOT_API_KEY` (RevenueDot secret key of the target project). The flags `--rc-key` and `--to-key` also work, but leave the key in your shell history.
 
-Exit codes: 0 success, 1 failure (or differences, for `verify`), 2 wrong usage (such as a missing key without a terminal), 130 cancelled with Ctrl+C at a key prompt.
+Exit codes: 0 success, 1 failure (or, for `verify`, differences or a customer list cut short), 2 wrong usage (such as a missing key without a terminal), 130 cancelled with Ctrl+C at a key prompt.
 
 ## Import from another system
 
