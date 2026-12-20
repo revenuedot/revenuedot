@@ -126,8 +126,10 @@ Cloud:
 `apps/server/test/apple-history.test.ts`: replay creates chains with their sales quietly and dated at Apple's time; a
 second run changes nothing; a newer state stored live is never rolled back; Apple's rate limit is waited out and the run
 carries on; the first saved key queues a run, the API returns the open one and reports progress; the reconcile reads a
-silent chain once per period and leaves alone chains Apple reported on, sandbox chains and apps mid-replay; it reads a
-chain an import wrote after its period ended, quietly, with its missing sales, and once only.
+silent chain once per period and leaves alone chains Apple reported on, sandbox chains and apps mid-replay.
+`apps/server/test/apple-transactions.test.ts` ("App Store reconcile of chains an import wrote after their period ended"): it
+reads such a chain quietly, with its missing sales, once only, and again after a failed read; a refund made before the
+import is history, a recent one news; a renewal billed within Apple's retry window is news.
 `packages/importer/test/apple-history.test.ts`: the CLI.
 `apps/server/test/apple-transactions.test.ts`: an annual subscriber outside the 180 days is created on the named
 customer with every sale, quietly, and a second run a minute later changes nothing; a renewal billed within Apple's

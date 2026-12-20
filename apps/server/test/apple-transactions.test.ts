@@ -363,6 +363,34 @@ describe("App Store reconcile of chains an import wrote after their period ended
     expect(appleReads(mock.calls)).toBe(reads);
   });
 
+  it("reads a chain again when recording a missed period failed, so no sale is lost", async () => {
+    const m1 = transaction({ transactionId: "8150000001", purchaseDate: NOW - 50 * DAY, originalPurchaseDate: NOW - 50 * DAY, expiresDate: NOW - 20 * DAY, signedDate: NOW - 50 * DAY });
+    const m2 = transaction({ transactionId: "8150000002", originalTransactionId: "8150000001", purchaseDate: NOW - 20 * DAY, originalPurchaseDate: NOW - 50 * DAY, expiresDate: NOW + 10 * DAY, signedDate: NOW - 20 * DAY });
+    // m0: a period before the imported one, which the import never had.
+    const m0 = transaction({ transactionId: "8150000000", originalTransactionId: "8150000001", purchaseDate: NOW - 80 * DAY, originalPurchaseDate: NOW - 50 * DAY, expiresDate: NOW - 50 * DAY, signedDate: NOW - 80 * DAY });
+    const mock = mockApple([{ txs: [m0, m1, m2], status: { "8150000001": { status: 1 } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW - HOUR);
+    await rcImport(h, "user-x", m1);
+    // The first insert into the sales ledger fails once (the database went away mid-read).
+    let failOnce = true;
+    const db = new Proxy(h.db, { get(target, prop, recv) {
+      if (prop === "insert") return (table: unknown) => {
+        if (table === schema.transactions && failOnce) { failOnce = false; throw new Error("connection lost"); }
+        return target.insert(table as typeof schema.transactions);
+      };
+      const v = Reflect.get(target, prop, recv);
+      return typeof v === "function" ? v.bind(target) : v;
+    } });
+    const deps = { ...depsOf(h, mock.fetch), db } as Deps;
+    h.setNow(NOW);
+    await expect(reconcileAppleSubscriptions(deps, h.now())).rejects.toThrow("connection lost");
+    expect(await reconcileAppleSubscriptions(deps, h.now())).toEqual({ checked: 1, changed: 1 });
+    const ids = (await txns(h)).map((x) => x.storeTransactionId);
+    expect(ids).toEqual(expect.arrayContaining(["8150000000", "8150000001", "8150000002"]));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("records a change Apple made to the imported period before the import as history, and a recent refund as news", async () => {
     // Apple refunded c1 20 days before the import and d1 2 days ago; the import has neither refund.
     const c1 = transaction({ transactionId: "8200000001", purchaseDate: NOW - 40 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW - 10 * DAY, signedDate: NOW - 40 * DAY });
