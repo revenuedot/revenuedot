@@ -493,6 +493,31 @@ describe("importing history: what review found", () => {
     });
   }
 
+  it("settles a failed run's leftovers against the run's end date: a period that ended after it is announced", async () => {
+    const p1 = transaction({ transactionId: "9500000001", purchaseDate: NOW - 30 * DAY + HOUR, originalPurchaseDate: NOW - 30 * DAY + HOUR, expiresDate: NOW + HOUR, signedDate: NOW - 30 * DAY + HOUR });
+    const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", p1, NOW - 30 * DAY + HOUR), ...(await history()).slice(0, 3)], rateLimitOnce: 2 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    // The run fails before it could settle anything (as when its settle runs out of time).
+    await h.db.update(schema.appleHistoryImports).set({ status: "failed", finishedAt: h.now() });
+    h.setNow(NOW + 2 * HOUR);
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const chain = (await subs(h)).find((x) => x.storeKey === "9500000001")!;
+    expect(chain.expiredEventAt?.getTime()).not.toBe(0);
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "9500000001");
+    expect(exp).toHaveLength(1);
+    expect((await h.db.select().from(schema.webhookDeliveries)).some((d) => d.eventId === exp[0]!.id)).toBe(true);
+    // Chain A's replayed period ended long before the run: settled quietly, at its end.
+    const a = (await subs(h)).find((x) => x.storeKey === "3000000001")!;
+    expect(a.expiredEventAt).toEqual(new Date(T0 + 30 * DAY));
+    const aExp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "3000000001");
+    expect((await h.db.select().from(schema.webhookDeliveries)).some((d) => d.eventId === aExp[0]?.id)).toBe(false);
+  });
+
   it("records a comeback's lapse once when the receipt and Apple's notification arrive together", async () => {
     const p1 = transaction({ transactionId: "9400000001", purchaseDate: NOW - 30 * DAY + HOUR, originalPurchaseDate: NOW - 30 * DAY + HOUR, expiresDate: NOW + HOUR, signedDate: NOW - 30 * DAY + HOUR });
     const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", p1, NOW - 30 * DAY + HOUR), ...(await history()).slice(0, 3)], rateLimitOnce: 2 });

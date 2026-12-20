@@ -1,4 +1,4 @@
-import { and, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { expirationReasonOf } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { subRowToDomain } from "../repo/customers.js";
@@ -71,19 +71,28 @@ export async function settleReplayedChains(db: DB, appId: string | null, before:
 }
 
 /**
- * Pending marks no run will settle (the app was deleted or the project moved mid-run, or a failed run's settle threw):
- * settled by the tick, quietly, once no import of that app is open.
+ * Pending marks no run will settle (a failed run's settle ran out of time or threw, the app was deleted or the project
+ * moved mid-run): settled by the tick once no import of that app is open, by the same rule as the run's own settle,
+ * against the app's last run's end date (now when the app has none): a period that ended before it is settled quietly,
+ * any other goes back to the sweep.
  */
 export async function settleOrphanedPending(db: DB, limit = 100): Promise<number> {
   const orphans = await db.select({ id: S.id }).from(S).where(and(eq(S.expiredEventAt, REPLAY_PENDING), notReplaying(S.appId), notMoving(S.projectId))).limit(limit);
   if (!orphans.length) return 0;
   let n = 0;
+  const H = schema.appleHistoryImports;
+  const cutoffs = new Map<string, Date | null>();
   for (const o of orphans) {
     const [s] = await db.select().from(S).where(and(eq(S.id, o.id), eq(S.expiredEventAt, REPLAY_PENDING)));
     if (!s) continue;
     const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
     const now = new Date();
-    const history = !!end && !s.refundedAt && end <= now;
+    if (s.appId && !cutoffs.has(s.appId)) {
+      const [last] = await db.select({ endDate: H.endDate }).from(H).where(eq(H.appId, s.appId)).orderBy(desc(H.createdAt)).limit(1);
+      cutoffs.set(s.appId, last?.endDate ?? null);
+    }
+    const before = (s.appId ? cutoffs.get(s.appId) : null) ?? now;
+    const history = !!end && !s.refundedAt && end <= before;
     await db.transaction(async (tx) => {
       const [claimed] = await tx.update(S).set({ expiredEventAt: history ? end : null }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, REPLAY_PENDING))).returning({ id: S.id });
       if (claimed && history) await recordExpiration(tx as unknown as DB, s, now, { deliver: false, at: end! });
