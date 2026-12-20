@@ -73,6 +73,24 @@ export async function settleReplayedChains(db: DB, appId: string | null, before:
 }
 
 /**
+ * Settles one chain a quiet write left pending, at once (an import that read the chain's current state from the store,
+ * so no later notification of it is coming): a period that ended by `before` gets its EXPIRATION, dated at its end and
+ * delivered nowhere; any other goes back to the sweep. Returns whether an EXPIRATION was recorded.
+ */
+export async function settlePendingChain(db: DB, subscriptionId: string, before: Date): Promise<boolean> {
+  const [s] = await db.select().from(S).where(and(eq(S.id, subscriptionId), eq(S.expiredEventAt, REPLAY_PENDING)));
+  if (!s) return false;
+  const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
+  const history = !!end && !s.refundedAt && end <= before;
+  let recorded = false;
+  await db.transaction(async (tx) => {
+    const [claimed] = await tx.update(S).set({ expiredEventAt: history ? end : null }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, REPLAY_PENDING))).returning({ id: S.id });
+    if (claimed && history) { await recordExpiration(tx as unknown as DB, s, before, { deliver: false, at: end! }); recorded = true; }
+  });
+  return recorded;
+}
+
+/**
  * Pending marks no run will settle (a failed run's settle ran out of time or threw, the app was deleted or the project
  * moved mid-run): settled by the tick once no import of that app is open, by the same rule as the run's own settle,
  * against the app's last run's end date (now when the app has none): a period that ended before it is settled quietly,

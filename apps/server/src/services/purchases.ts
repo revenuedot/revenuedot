@@ -770,7 +770,17 @@ export { findCustomer };
  * (RevenueCat's "track new purchases from server-to-server notifications").
  * Returns false when the purchase is unknown and was not created.
  */
-type FromStoreOptions = { projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null; quiet?: boolean; at?: Date; historyApplied?: boolean };
+type FromStoreOptions = {
+  projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null; quiet?: boolean; at?: Date; historyApplied?: boolean;
+  /**
+   * The hint is the purchase's real owner by another system's record (an import): an anonymous owner no app ever used (a
+   * replay of store history made it) is merged into the hinted customer even when the hint is an anonymous id too.
+   */
+  adoptUnusedOwner?: boolean;
+};
+
+/** A customer no SDK has ever been seen as: made by a replay of store history or a server-side purchase. */
+const neverSeenInApp = (c: CustomerRow) => !c.lastSeenSdkVersion && !c.lastSeenAppVersion && !c.lastSeenPlatform;
 
 /** A write refused because a row it points at is gone (Postgres foreign_key_violation). */
 const missingReference = (e: unknown) => {
@@ -808,10 +818,12 @@ async function applyFromStoreOnce(db: DB, opts: FromStoreOptions): Promise<boole
   if (!owner && opts.appUserIdHint) owner = (await findCustomer(db, projectId, opts.appUserIdHint)) ?? undefined;
   // A purchase first recorded without its app user id (Stripe sends customer.subscription.created before the Checkout
   // Session's metadata arrives) belongs to the customer the store now names: an anonymous owner is merged into it, as a receipt would.
-  if (owner && ownerId && opts.appUserIdHint && !isAnonymous(opts.appUserIdHint) && (await isOnlyAnonymous(db, owner.id))) {
+  if (owner && ownerId && opts.appUserIdHint && (!isAnonymous(opts.appUserIdHint) || (opts.adoptUnusedOwner && neverSeenInApp(owner))) && (await isOnlyAnonymous(db, owner.id))) {
     const { getOrCreateCustomer } = await import("../repo/customers.js");
-    const { customer: target } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint, now);
+    // Made as of Apple's date when quiet, like a customer a replay creates, so it never counts as seen in the app today.
+    const { customer: target, created: made } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint, opts.quiet && opts.at ? opts.at : now);
     if (target.id !== owner.id) {
+      created = made;
       await mergeCustomers(db, owner.id, target.id);
       await recordSubscriberAlias(db, { projectId, appId, customerId: target.id, appUserId: opts.appUserIdHint, sandbox: p.isSandbox, now, deliver: !opts.quiet });
       owner = target;

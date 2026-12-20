@@ -292,6 +292,51 @@ export async function readAppleSubscription(api: AppStoreServerApi, app: AppRow,
 }
 
 /**
+ * One purchase as the App Store has it now, found from any of its transaction ids (prd/apple-history/PRD.md, "Import by
+ * transaction id"): a subscription chain's latest period with its renewal state (Get Transaction History, then Get All
+ * Subscription Statuses), or a one-time purchase, plus the chain's earlier transactions, oldest first, for the sales
+ * ledger. Only that purchase: the customer's other purchases in the history are left out. null when Apple does not know
+ * the transaction in `env`.
+ */
+export async function applePurchaseForTransaction(api: AppStoreServerApi, app: AppRow, transactionId: string, env: AppleEnv, now: Date): Promise<{ purchase: VerifiedPurchase; earlier: AppleTransaction[]; appAccountToken: string | null } | null> {
+  const signed = await api.history(env, transactionId);
+  if (!signed?.length) return null;
+  const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "apple" as const };
+  const txs: AppleTransaction[] = [];
+  for (const s of signed) txs.push(await verifyTransactionJws(s, opts));
+  const named = txs.find((t) => t.transactionId === transactionId) ?? txs.find((t) => t.originalTransactionId === transactionId);
+  if (!named) return null;
+  const store = appleStoreOf(app);
+  if (named.type !== AUTO_RENEWABLE) {
+    const [one] = latestPerChain(txs.filter((t) => t.transactionId === named.transactionId));
+    return { purchase: fromTransaction(one!, { store, detectedAt: now }), earlier: [], appAccountToken: one!.appAccountToken || null };
+  }
+  const chain = txs.filter((t) => t.type === AUTO_RENEWABLE && t.originalTransactionId === named.originalTransactionId);
+  let renewal: AppleRenewalInfo | null = null;
+  let status: number | undefined;
+  const statuses = await api.subscriptionStatuses(env, named.originalTransactionId);
+  for (const group of statuses?.data ?? []) {
+    for (const last of group.lastTransactions ?? []) {
+      if (last.originalTransactionId !== named.originalTransactionId) continue;
+      chain.push(await verifyTransactionJws(last.signedTransactionInfo, opts));
+      renewal = last.signedRenewalInfo ? await verifyRenewalJws(last.signedRenewalInfo, opts) : null;
+      status = last.status;
+    }
+  }
+  const [latest] = latestPerChain(chain);
+  // Status 3 is billing retry and 4 grace period; both mean the last renewal failed.
+  const purchase = fromTransaction(latest!, { store, renewal, detectedAt: now, billingIssue: status === 3 || status === 4 ? true : undefined });
+  if (purchase.kind === "subscription") purchase.chainTransactionIds = [...new Set(chain.map((t) => t.transactionId))];
+  const earlier = new Map<string, AppleTransaction>();
+  for (const t of chain) {
+    if (t.transactionId === latest!.transactionId) continue;
+    const cur = earlier.get(t.transactionId);
+    if (!cur || (t.signedDate ?? 0) > (cur.signedDate ?? 0)) earlier.set(t.transactionId, t);
+  }
+  return { purchase, earlier: [...earlier.values()].sort((a, b) => a.purchaseDate - b.purchaseDate), appAccountToken: latest!.appAccountToken || named.appAccountToken || null };
+}
+
+/**
  * The purchases on an App Store order, found with Look Up Order ID (production first, then the sandbox), with their full
  * state from the App Store Server API like a receipt post. Only the order's own subscription chains and one-time
  * purchases are returned. null when Apple does not know the order. Needs the app's In-App Purchase key.

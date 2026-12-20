@@ -2,18 +2,32 @@
 // This file: importing an App Store app's subscribers from Apple's notification history (extension).
 // Docs: https://revenuedot.app/docs/guides/app-store#import-subscribers-from-apple
 import { and, eq } from "drizzle-orm";
+import { z } from "zod";
 import { schema } from "@revenuedot/db";
-import type { Deps } from "../../context.js";
+import type { AppRecord, Deps } from "../../context.js";
 import { HistoryImportError, historyImportShape, historyImportsOf, queueAppleHistoryImport } from "../../services/apple-history.js";
-import { V2Error, listOf, notFound, scope, type V2Context, type V2Router } from "./common.js";
+import { MAX_ITEMS, TransactionImportError, importAppleTransactions } from "../../services/apple-transactions.js";
+import { withStoreSecrets } from "../../services/store-secrets.js";
+import { V2Error, body, listOf, notFound, scope, type V2Context, type V2Router } from "./common.js";
+
+const TransactionsBody = z.object({
+  /** Any transaction id of each purchase (a subscription's original or latest one), with the app user id that owns it, when known. */
+  transactions: z.array(z.object({
+    transaction_id: z.string().trim().regex(/^[0-9]{1,30}$/, "must be an App Store transaction id (digits)"),
+    app_user_id: z.string().trim().min(1).max(1500).nullable().optional(),
+  })).min(1).max(MAX_ITEMS),
+  environment: z.enum(["production", "sandbox"]).default("production"),
+});
 
 /**
  * Apple's notification history (prd/apple-history/PRD.md; extension, not part of RevenueCat's API):
  *   POST /v2/projects/{id}/apps/{app_id}/actions/import_apple_history   queue an import of the last 180 days (or return the open one)
  *   GET  /v2/projects/{id}/apps/{app_id}/apple_history_imports          the latest imports with their progress, newest first
+ *   POST /v2/projects/{id}/apps/{app_id}/actions/import_apple_transactions  read up to 25 purchases from Apple by transaction id and save them
  * An import replays every App Store Server Notification Apple sent in the window, so every subscriber who bought, renewed
  * or changed in it exists with Apple's state. It runs in the background (a page of 20 notifications at a time) and needs
- * the app's In-App Purchase key; saving that key for the first time queues one.
+ * the app's In-App Purchase key; saving that key for the first time queues one. Subscribers older than Apple's 180 days
+ * with no notification since are imported by transaction id instead (services/apple-transactions.ts), quietly too.
  */
 export function appleHistoryRoutes(r: V2Router, deps: Deps) {
   const { db } = deps;
@@ -41,5 +55,22 @@ export function appleHistoryRoutes(r: V2Router, deps: Deps) {
   r.get(`${A}/apple_history_imports`, scope("project_configuration:apps:read"), async (c) => {
     const app = await findApp(c);
     return c.json(listOf(c, (await historyImportsOf(db, app.id)).map(historyImportShape), null));
+  });
+
+  r.post(`${A}/actions/import_apple_transactions`, scope("project_configuration:apps:read_write"), async (c) => {
+    const app = await findApp(c);
+    const b = await body(c, TransactionsBody);
+    try {
+      const items = await importAppleTransactions(deps, await withStoreSecrets(deps, app) as AppRecord, b.transactions, { environment: b.environment });
+      const counts = { created: 0, updated: 0, unchanged: 0, not_found: 0, failed: 0 };
+      for (const it of items) counts[it.status]++;
+      return c.json({ object: "apple_transaction_import", app_id: app.id, environment: b.environment, counts, items });
+    } catch (e) {
+      if (e instanceof TransactionImportError) {
+        if (e.kind === "busy") throw new V2Error(409, "resource_locked_error", e.message, undefined, true);
+        throw new V2Error(e.kind === "credentials" ? 422 : 400, e.kind === "credentials" ? "unprocessable_entity_error" : "parameter_error", e.message, e.kind === "credentials" ? "app_store.subscription_private_key" : "app_id");
+      }
+      throw e;
+    }
   });
 }

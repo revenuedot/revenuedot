@@ -1,0 +1,208 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { asc, eq } from "drizzle-orm";
+import { schema } from "@revenuedot/db";
+import type { Deps } from "../src/context.js";
+import { createSecretKey } from "../src/services/auth.js";
+import { importAppleTransactions } from "../src/services/apple-transactions.js";
+import { HISTORY_SOURCE } from "../src/services/purchases.js";
+import { withStoreSecrets } from "../src/services/store-secrets.js";
+import { tick } from "../src/services/tick.js";
+import { defaultStores } from "../src/stores/index.js";
+import { createAppleStore, setAppleRootsForTesting } from "../src/stores/apple/index.js";
+import type { FetchFn } from "../src/stores/apple/api.js";
+import type { AppleRenewalInfo, AppleTransaction } from "../src/stores/apple/map.js";
+import { APP_ID, DAY, T0, appleHarness, makeP8, makePki, renewalInfo, signJws, transaction, type AppleHarness, type Pki } from "./apple-fixtures.js";
+import { TEST_ENCRYPTION_KEY } from "./store-secret-helpers.js";
+
+let pki: Pki;
+let p8: string;
+let h: AppleHarness | undefined;
+beforeAll(async () => { pki = await makePki(); p8 = await makeP8(); setAppleRootsForTesting([pki.rootPem]); });
+afterAll(() => setAppleRootsForTesting(null));
+afterEach(async () => { await h?.close(); h = undefined; });
+
+const creds = () => ({ subscription_key_id: "KEY123", subscription_key_issuer: "issuer-1", subscription_private_key: p8 });
+const NOW = T0 + 100 * DAY;
+
+/** An annual subscriber since 400 days before T0, last billed 35 days before T0 (outside Apple's 180 days at NOW). */
+const y1 = transaction({ transactionId: "7000000001", productId: "pro_annual", originalPurchaseDate: T0 - 400 * DAY, purchaseDate: T0 - 400 * DAY, expiresDate: T0 - 35 * DAY, price: 39990, signedDate: T0 - 400 * DAY });
+const y2 = transaction({ transactionId: "7000000002", originalTransactionId: "7000000001", productId: "pro_annual", originalPurchaseDate: T0 - 400 * DAY, purchaseDate: T0 - 35 * DAY, expiresDate: T0 + 330 * DAY, price: 39990, signedDate: T0 - 35 * DAY });
+/** Another, long-ended chain of the same Apple account: not asked for, so not imported. */
+const z1 = transaction({ transactionId: "7100000001", productId: "pro_monthly", purchaseDate: T0 - 500 * DAY, originalPurchaseDate: T0 - 500 * DAY, expiresDate: T0 - 470 * DAY, signedDate: T0 - 500 * DAY });
+
+interface Account { txs: AppleTransaction[]; status?: Record<string, { status: number; renewal?: AppleRenewalInfo | null; last?: AppleTransaction }> }
+
+/** A mock App Store Server API: each account's history (any of its transaction ids finds it, 2 per page) and statuses. */
+function mockApple(accounts: Account[], o: { rateLimit?: string[] } = {}) {
+  const calls: string[] = [];
+  const fetchFn: FetchFn = async (url) => {
+    const u = new URL(url);
+    calls.push(u.pathname + u.search);
+    const id = decodeURIComponent(u.pathname.split("/").pop()!);
+    if (o.rateLimit?.includes(id)) return new Response("{}", { status: 429, headers: { "retry-after": "60" } });
+    const acct = accounts.find((a) => a.txs.some((t) => t.transactionId === id || t.originalTransactionId === id));
+    if (!acct) return new Response(JSON.stringify({ errorCode: 4040010, errorMessage: "Transaction id not found." }), { status: 404 });
+    if (u.pathname.startsWith("/inApps/v2/history/")) {
+      const start = Number(u.searchParams.get("revision") ?? 0);
+      const signed = await Promise.all(acct.txs.slice(start, start + 2).map((t) => signJws(t, pki)));
+      return Response.json({ signedTransactions: signed, hasMore: start + 2 < acct.txs.length, revision: String(start + 2) });
+    }
+    if (u.pathname.startsWith("/inApps/v1/subscriptions/")) {
+      const lastTransactions = await Promise.all(Object.entries(acct.status ?? {}).map(async ([original, s]) => {
+        const last = s.last ?? acct.txs.filter((t) => t.originalTransactionId === original).sort((a, b) => b.purchaseDate - a.purchaseDate)[0]!;
+        // Apple signs the status at the time of the request.
+        return { originalTransactionId: original, status: s.status, signedTransactionInfo: await signJws({ ...last, signedDate: NOW }, pki),
+          ...(s.renewal === null ? {} : { signedRenewalInfo: await signJws({ ...(s.renewal ?? renewalInfo({ originalTransactionId: original, productId: last.productId, autoRenewProductId: last.productId })), signedDate: NOW }, pki) }) };
+      }));
+      return Response.json({ data: [{ subscriptionGroupIdentifier: "g1", lastTransactions }] });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  return { fetch: fetchFn, calls };
+}
+
+const depsOf = (harness: AppleHarness, fetchFn: FetchFn): Deps => ({
+  db: harness.db, now: harness.now, stores: { ...defaultStores(), app_store: createAppleStore({ fetch: fetchFn, now: harness.now }) },
+  encryptionKey: TEST_ENCRYPTION_KEY, fetch: fetchFn as unknown as typeof fetch,
+}) as Deps;
+
+const appRow = async (harness: AppleHarness, deps: Deps) => withStoreSecrets(deps, (await harness.db.select().from(schema.apps).where(eq(schema.apps.id, APP_ID)))[0]!);
+const subs = (harness: AppleHarness) => harness.db.select().from(schema.subscriptions).orderBy(asc(schema.subscriptions.storeKey));
+const txns = (harness: AppleHarness) => harness.db.select().from(schema.transactions).orderBy(asc(schema.transactions.purchasedAt));
+const aliasesOf = async (harness: AppleHarness, customerId: string) =>
+  (await harness.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.customerId, customerId))).map((a) => a.appUserId).sort();
+async function withHook(harness: AppleHarness) {
+  await harness.db.insert(schema.webhooks).values({ id: "wh1", projectId: "proj1", name: "Hook", url: "https://hooks.example.com/rd", signingSecret: "whsec_x", environment: "both" });
+}
+
+describe("importing App Store purchases by transaction id", () => {
+  it("creates a subscriber Apple's 180 days miss, on the named customer, with every sale, quietly; a second run changes nothing", async () => {
+    const mock = mockApple([{ txs: [z1, y1, y2], status: { "7000000001": { status: 1 } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const app = await appRow(h, deps);
+
+    const [r] = await importAppleTransactions(deps, app, [{ transaction_id: "7000000002", app_user_id: "user-42" }]);
+    expect(r).toMatchObject({ status: "created", original_transaction_id: "7000000001", product_identifier: "pro_annual", app_user_id: "user-42", active: true, expires_at: T0 + 330 * DAY, sales_added: 1 });
+
+    const s = await subs(h);
+    expect(s).toHaveLength(1);
+    expect(s[0]).toMatchObject({ storeKey: "7000000001", storeTransactionId: "7000000002", expiredEventAt: null, customerId: r!.customer_id });
+    expect(s[0]!.expiresDate?.getTime()).toBe(T0 + 330 * DAY);
+    expect(await aliasesOf(h, r!.customer_id!)).toEqual(["user-42"]);
+    // The first year's sale and the renewal, as history; the other chain of the account is not touched.
+    expect((await txns(h)).map((t) => [t.storeTransactionId, t.kind, t.source, t.revenueUsd])).toEqual([
+      ["7000000001", "purchase", HISTORY_SOURCE, 39.99],
+      ["7000000002", "renewal", HISTORY_SOURCE, 39.99],
+    ]);
+    const [c] = await h.db.select().from(schema.customers);
+    expect(c!.firstSeen.getTime()).toBe(T0 - 400 * DAY);
+    expect(c!.lastSeen.getTime()).toBeLessThan(NOW);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+    const events = (await h.db.select().from(schema.events)).length;
+
+    const [again] = await importAppleTransactions(deps, app, [{ transaction_id: "7000000001", app_user_id: "user-42" }]);
+    expect(again).toMatchObject({ status: "unchanged", sales_added: 0, customer_id: r!.customer_id });
+    expect(await txns(h)).toHaveLength(2);
+    expect((await h.db.select().from(schema.events)).length).toBe(events);
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+  });
+
+  it("moves a chain off an anonymous customer no app used onto the named one, and keeps a real customer's chain", async () => {
+    const other = transaction({ transactionId: "7200000002", originalTransactionId: "7200000001", productId: "pro_annual", originalPurchaseDate: T0 - 300 * DAY, purchaseDate: T0 - 20 * DAY, expiresDate: T0 + 345 * DAY, signedDate: T0 - 20 * DAY });
+    const mock = mockApple([
+      { txs: [y1, y2], status: { "7000000001": { status: 1 } } },
+      { txs: [other], status: { "7200000001": { status: 1 } } },
+    ]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const app = await appRow(h, deps);
+    // Without an app user id (as the history replay does): a new anonymous customer.
+    const [first] = await importAppleTransactions(deps, app, [{ transaction_id: "7000000002" }, { transaction_id: "7200000002" }]);
+    expect(first!.app_user_id).toMatch(/^\$RCAnonymousID:/);
+
+    // RevenueCat's anonymous id for the subscriber: the unused anonymous customer is merged into it.
+    const [moved] = await importAppleTransactions(deps, app, [{ transaction_id: "7000000002", app_user_id: "$RCAnonymousID:rc1" }]);
+    expect(moved).toMatchObject({ status: "updated", app_user_id: "$RCAnonymousID:rc1" });
+    expect(await aliasesOf(h, moved!.customer_id!)).toContain("$RCAnonymousID:rc1");
+    expect(await h.db.select().from(schema.customers)).toHaveLength(2);
+
+    // A customer an app has used keeps its chain, whatever another system says.
+    const owner = (await subs(h)).find((x) => x.storeKey === "7200000001")!.customerId;
+    await h.db.update(schema.customers).set({ lastSeenSdkVersion: "5.10.0", lastSeenPlatform: "iOS" }).where(eq(schema.customers.id, owner));
+    const [kept] = await importAppleTransactions(deps, app, [{ transaction_id: "7200000001", app_user_id: "$RCAnonymousID:rc2" }]);
+    expect(kept).toMatchObject({ status: "unchanged", customer_id: owner });
+    expect(await aliasesOf(h, owner)).not.toContain("$RCAnonymousID:rc2");
+  });
+
+  it("records an ended chain's expiration quietly and saves a grace period with its billing issue", async () => {
+    const e1 = transaction({ transactionId: "7300000001", productId: "pro_monthly", purchaseDate: T0 + 20 * DAY, originalPurchaseDate: T0 + 20 * DAY, expiresDate: T0 + 50 * DAY, signedDate: T0 + 20 * DAY });
+    const g1 = transaction({ transactionId: "7400000001", productId: "pro_annual", purchaseDate: NOW - 367 * DAY, originalPurchaseDate: NOW - 367 * DAY, expiresDate: NOW - 2 * DAY, signedDate: NOW - 367 * DAY });
+    const mock = mockApple([
+      { txs: [e1], status: { "7300000001": { status: 2, renewal: renewalInfo({ originalTransactionId: "7300000001", autoRenewStatus: 0, expirationIntent: 1 }) } } },
+      { txs: [g1], status: { "7400000001": { status: 4, renewal: renewalInfo({ originalTransactionId: "7400000001", productId: "pro_annual", autoRenewProductId: "pro_annual", isInBillingRetryPeriod: true, gracePeriodExpiresDate: NOW + 5 * DAY }) } } },
+    ]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const res = await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "7300000001", app_user_id: "u-ended" }, { transaction_id: "7400000001", app_user_id: "u-grace" }]);
+    expect(res.map((r) => [r.status, r.active, r.expires_at])).toEqual([["created", false, T0 + 50 * DAY], ["created", true, NOW + 5 * DAY]]);
+    const [ended, grace] = await subs(h);
+    expect(ended!.expiredEventAt?.getTime()).toBe(T0 + 50 * DAY);
+    expect(grace!.expiredEventAt).toBeNull();
+    expect(grace!.gracePeriodExpiresDate?.getTime()).toBe(NOW + 5 * DAY);
+    expect(grace!.billingIssuesDetectedAt).not.toBeNull();
+    const ev = await h.db.select().from(schema.events);
+    expect(ev.filter((e) => e.type === "EXPIRATION").map((e) => (e.payload as any).event.original_transaction_id)).toEqual(["7300000001"]);
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+  });
+
+  it("reports unknown ids, and stops at Apple's rate limit with the rest marked to try again", async () => {
+    const mock = mockApple([{ txs: [y1, y2], status: { "7000000001": { status: 1 } } }], { rateLimit: ["7500000001"] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const app = await appRow(h, deps);
+    const [unknown] = await importAppleTransactions(deps, app, [{ transaction_id: "7999999999" }]);
+    expect(unknown).toMatchObject({ status: "not_found", retryable: false });
+    const res = await importAppleTransactions(deps, app, [{ transaction_id: "7500000001", app_user_id: "a" }, { transaction_id: "7000000002", app_user_id: "a" }]);
+    expect(res.map((r) => [r.transaction_id, r.status, r.retryable])).toEqual([["7500000001", "failed", true], ["7000000002", "failed", true]]);
+    expect(await subs(h)).toEqual([]);
+  });
+});
+
+describe("POST /v2/projects/{id}/apps/{app_id}/actions/import_apple_transactions", () => {
+  const post = async (harness: AppleHarness, body: unknown) => {
+    const { key } = await createSecretKey(harness.db, "proj1", "import");
+    return harness.request(`/v2/projects/proj1/apps/${APP_ID}/actions/import_apple_transactions`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  };
+
+  it("imports and counts, refuses bad ids, and waits for a running history import", async () => {
+    const mock = mockApple([{ txs: [y1, y2], status: { "7000000001": { status: 1 } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const ok = await post(h, { transactions: [{ transaction_id: "7000000002", app_user_id: "user-42" }, { transaction_id: "7999999999" }] });
+    expect(ok.status).toBe(200);
+    const body = await ok.json() as any;
+    expect(body).toMatchObject({ object: "apple_transaction_import", app_id: APP_ID, environment: "production", counts: { created: 1, not_found: 1, updated: 0, unchanged: 0, failed: 0 } });
+    expect(body.items[0]).toMatchObject({ transaction_id: "7000000002", app_user_id: "user-42", status: "created" });
+
+    expect((await post(h, { transactions: [{ transaction_id: "abc" }] })).status).toBe(400);
+    expect((await post(h, { transactions: [] })).status).toBe(400);
+
+    await h.db.insert(schema.appleHistoryImports).values({ id: "ahi_1", projectId: "proj1", appId: APP_ID, trigger: "api", startDate: new Date(NOW - 180 * DAY), endDate: new Date(NOW), nextAttemptAt: new Date(NOW) });
+    expect((await post(h, { transactions: [{ transaction_id: "7000000002" }] })).status).toBe(409);
+  });
+
+  it("needs the app's In-App Purchase key", async () => {
+    h = await appleHarness({ credentials: {} });
+    const res = await post(h, { transactions: [{ transaction_id: "7000000002" }] });
+    expect(res.status).toBe(422);
+  });
+});

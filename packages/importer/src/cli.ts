@@ -14,6 +14,7 @@ import { generatePassword, resetPassword, type Query } from "./admin.js";
 import { PromptCancelled, terminalPrompt, type Prompt } from "./prompt.js";
 import { exportCommand, moveCommand } from "./move/command.js";
 import { appleHistoryCommand } from "./apple-history.js";
+import { appleTransactionsCommand, itemsFromRevenueCat, parseRevenueCatExport, parseTransactions, type TxItem } from "./apple-transactions.js";
 
 const HELP = `revenuedot: move a project from RevenueCat to RevenueDot, between RevenueDot servers, or export it.
 
@@ -26,6 +27,8 @@ Usage
   npx revenuedot import verify --rc-project proj... --to https://your-server
   npx revenuedot import plan --to https://your-server [--rc-project proj...]
   npx revenuedot import apple --to https://your-server [--app app...] [--wait]
+  npx revenuedot import apple --to https://your-server --app app... --transactions ids.csv
+  npx revenuedot import apple --to https://your-server --app app... --rc-project proj... --rc-export active.csv
   npx revenuedot admin reset-password <email> [--password <new password>]   (self-host; needs DATABASE_URL)
 
   The CLI asks for the secret keys it needs and hides what you type or paste.
@@ -47,6 +50,11 @@ Options
   --emit-events           Record lifecycle events and send webhooks for imported purchases (default: none)
   --app <id>              import apple: only this App Store app (default: every App Store app of the key's project)
   --wait                  import apple: print progress until the import is done
+  --transactions <file>   import apple: read these purchases from Apple by transaction id instead: a CSV with columns
+                          transaction_id and app_user_id (optional), a JSON array, or one id per line
+  --rc-export <csv>       import apple: the customers of a RevenueCat customer export (Customers > Active subscribers >
+                          Export all, the CSV in the zip); their App Store purchases that give access are looked up with
+                          the RevenueCat key and read from Apple, each on its RevenueCat app user id
   --json                  Print the report as JSON
   --password <password>   admin reset-password: the new password (default: a generated one, printed once)
   --database-url <url>    admin: the server's Postgres (or DATABASE_URL), e.g. postgres://revenuedot:...@localhost:5432/revenuedot
@@ -74,6 +82,9 @@ Import from Apple (no RevenueCat needed)
   import apple replays the last 180 days of App Store Server Notifications Apple keeps for each App Store app, so every
   subscriber who bought, renewed or changed in that time exists with Apple's state. It needs the app's In-App Purchase
   key on the server and REVENUEDOT_API_KEY. Running it again changes nothing.
+  Apple keeps only 180 days, so a yearly subscriber last billed earlier is not in it: --transactions (or --rc-export)
+  reads such purchases from Apple by transaction id and saves them, with every sale, on the customer you name. Quiet
+  like the history import: no webhooks or integrations. Running it again changes nothing.
 
 Docs: https://revenuedot.app/docs/migrate`;
 
@@ -117,7 +128,7 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
         json: { type: "boolean" }, help: { type: "boolean", short: "h" }, password: { type: "string" }, "database-url": { type: "string" },
         from: { type: "string" }, "from-key": { type: "string" }, "from-archive": { type: "string" }, "to-token": { type: "string" },
         finish: { type: "boolean" }, replace: { type: "boolean" }, out: { type: "string" }, "include-secrets": { type: "boolean" },
-        app: { type: "string" }, wait: { type: "boolean" },
+        app: { type: "string" }, wait: { type: "boolean" }, transactions: { type: "string" }, "rc-export": { type: "string" },
       },
     });
   } catch (e) {
@@ -317,20 +328,50 @@ function idOf(x: unknown): string {
 
 const unique = (ids: string[]) => [...new Set(ids)];
 
-/** `import apple`: needs only the RevenueDot server and a secret key of the project (asked for on a terminal). */
-async function appleImport(v: { to?: string; "to-key"?: string; "to-project"?: string; app?: string; wait?: boolean; json?: boolean }, io: CliIO): Promise<number> {
+/**
+ * `import apple`: needs only the RevenueDot server and a secret key of the project (asked for on a terminal). With
+ * --transactions or --rc-export it imports those purchases by transaction id (--rc-export also needs --rc-project and the
+ * RevenueCat key); else it starts the import of Apple's notification history.
+ */
+async function appleImport(v: { to?: string; "to-key"?: string; "to-project"?: string; app?: string; wait?: boolean; json?: boolean; transactions?: string; "rc-export"?: string; "rc-key"?: string; "rc-project"?: string; "rc-url"?: string; concurrency?: string }, io: CliIO): Promise<number> {
   const to = v.to ?? io.env.REVENUEDOT_URL;
   let toKey = v["to-key"] ?? io.env.REVENUEDOT_API_KEY;
+  let rcKey = v["rc-key"] ?? io.env.REVENUECAT_API_KEY;
+  const rcProject = v["rc-project"] ?? io.env.REVENUECAT_PROJECT_ID;
   if (!to) { io.err(`Missing --to.\n\n${HELP}`); return 2; }
+  if (v.transactions && v["rc-export"]) { io.err("Use --transactions or --rc-export, not both."); return 2; }
+  if (v["rc-export"] && !rcProject) { io.err(`Missing --rc-project (the RevenueCat project of --rc-export).\n\n${HELP}`); return 2; }
+  if (rcKey && !rcKeyOk(rcKey)) { io.err(`--rc-key ${RC_KEY_ERROR}`); return 2; }
+  let items: TxItem[] | undefined;
+  let exportIds: string[] | undefined;
+  try {
+    if (v.transactions) items = parseTransactions(readFileSync(v.transactions, "utf8"));
+    if (v["rc-export"]) exportIds = parseRevenueCatExport(readFileSync(v["rc-export"], "utf8"));
+  } catch (e) {
+    io.err(e instanceof Error ? e.message : String(e));
+    return 2;
+  }
   try {
     if (!toKey && io.prompt) toKey = await askKey(io.prompt, "RevenueDot secret API key for the project: ", io);
+    if (exportIds && !rcKey && io.prompt) rcKey = await askKey(io.prompt, "RevenueCat secret API key (v2, sk_...): ", io, (k) => rcKeyOk(k) ? null : `The key ${RC_KEY_ERROR}`);
   } catch (e) {
     if (e instanceof PromptCancelled) return 130;
     throw e;
   }
   if (!toKey) { io.err(`Missing --to-key (or REVENUEDOT_API_KEY).\n\n${HELP}`); return 2; }
+  if (exportIds && !rcKey) { io.err(`Missing --rc-key (or REVENUECAT_API_KEY).\n\n${HELP}`); return 2; }
   const rd = new RevenueDotClient({ url: to, apiKey: toKey, projectId: v["to-project"] ?? null, http: io.targetHttp ?? io.http });
   try {
+    if (exportIds) {
+      const rc = new RevenueCatClient({ apiKey: rcKey!, projectId: rcProject!, baseUrl: v["rc-url"], http: io.http });
+      if (!v.json) io.err(`Looking up the App Store purchases of ${exportIds.length} customers in RevenueCat`);
+      const concurrency = Number(v.concurrency ?? 4);
+      items = await itemsFromRevenueCat(rc, exportIds, { concurrency: Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 4, progress: (n) => { if (!v.json) io.err(`  ${n} of ${exportIds!.length} customers`); } });
+    }
+    if (items) {
+      if (!items.length) { io.out("No App Store purchases to import."); return 0; }
+      return await appleTransactionsCommand(rd, { app: v.app, items, json: v.json, sleep: io.sleep }, io);
+    }
     return await appleHistoryCommand(rd, { app: v.app, wait: v.wait, json: v.json, sleep: io.sleep }, io);
   } catch (e) {
     io.err(e instanceof HttpError ? e.message : e instanceof Error ? e.message : String(e));
