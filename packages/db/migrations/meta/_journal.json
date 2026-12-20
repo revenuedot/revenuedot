@@ -386,6 +386,13 @@
       "when": 1797762698922,
       "tag": "0057_nonsub_ownership",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797767755167,
+      "tag": "0058_family_ledger_zero",
+      "breakpoints": true
     }
   ]
 }
