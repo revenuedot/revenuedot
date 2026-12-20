@@ -110,18 +110,20 @@ export async function processAppleHistoryImports(deps: Deps, now: Date, opts: { 
   const started = Date.now();
   const budget = opts.budgetMs ?? 20_000;
   const out: HistoryWork = { runs: 0, pages: 0, notifications: 0, settled: 0 };
-  const due = await deps.db.select({ id: H.id }).from(H)
+  const due = await deps.db.select({ id: H.id, appId: H.appId }).from(H)
     .where(and(inArray(H.status, ACTIVE), lte(H.nextAttemptAt, now), notMoving(H.projectId))).orderBy(asc(H.nextAttemptAt)).limit(opts.limit ?? 3);
-  for (const r of due) {
+  // Runs of different apps go side by side, each within the budget; an app's own runs (two queued at once) one at a time.
+  const perApp = [...new Map(due.map((r) => [r.appId, r] as const)).values()];
+  await Promise.all(perApp.map(async (r) => {
     const left = budget - (Date.now() - started);
-    if (left <= 1000) break;
+    if (left <= 1000) return;
     try {
       const w = await workRun(deps, r.id, now, left);
       if (w) { out.runs++; out.pages += w.pages; out.notifications += w.notifications; out.settled += w.settled; }
     } catch (e) {
       console.error(`apple history import ${r.id} failed`, e);
     }
-  }
+  }));
   return out;
 }
 
@@ -132,8 +134,10 @@ export async function processAppleHistoryImports(deps: Deps, now: Date, opts: { 
 export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: number) {
   const started = Date.now();
   const { db } = deps;
+  // Never beside another run of the same app that a tick holds (overlapping cron runs, two queued at once).
+  const sibling = sql`NOT EXISTS (SELECT 1 FROM "apple_history_imports" o WHERE o."app_id" = ${H.appId} AND o."id" <> ${H.id} AND o."status" = 'running' AND o."next_attempt_at" > ${now.toISOString()}::timestamptz)`;
   const [run] = await db.update(H).set({ status: "running", nextAttemptAt: new Date(now.getTime() + LEASE_MS), startedAt: sql`coalesce(${H.startedAt}, ${now.toISOString()}::timestamptz)` })
-    .where(and(eq(H.id, runId), inArray(H.status, ACTIVE), lte(H.nextAttemptAt, now))).returning();
+    .where(and(eq(H.id, runId), inArray(H.status, ACTIVE), lte(H.nextAttemptAt, now), sibling)).returning();
   if (!run) return null;
   const work = { pages: 0, notifications: 0, settled: 0 };
   const save = (set: RunUpdate) => db.update(H).set(set).where(eq(H.id, run.id));
@@ -164,19 +168,23 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
         let lastError: string | null = null;
         let maxSigned = cursor?.getTime() ?? 0;
         // Oldest first within the page too: Apple sorts by send time, which a retried notification can put out of order.
-        const decoded = items.map((it) => ({ jws: it.signedPayload, signed: signedDateOf(it.signedPayload), retrying: stillRetrying(it.sendAttempts, realNow) })).sort((a, b) => a.signed - b.signed);
-        for (const it of decoded) {
-          try {
-            // One Apple has not delivered yet (still retrying) is news: applied as if it had just arrived, announced as usual.
-            // Apple's own retry then finds it applied and announces nothing twice.
-            count(await replayAppleNotification(deps, app, it.jws, it.retrying ? { live: true } : {}));
-          } catch (e) {
-            if (!(e instanceof NotificationError)) throw e;
-            counts.failed++;
-            lastError = e.message;
+        const decoded = items.map((it) => ({ jws: it.signedPayload, signed: signedDateOf(it.signedPayload), keys: laneKeysOf(it.signedPayload), retrying: stillRetrying(it.sendAttempts, realNow) })).sort((a, b) => a.signed - b.signed);
+        // Different subscription chains are independent: they replay side by side (each query waits on a round trip to
+        // Postgres), while notifications of one chain, or of one customer (appAccountToken), stay in order in one lane.
+        await pool(lanes(decoded), deps.appleHistoryConcurrency ?? CONCURRENCY, async (chain) => {
+          for (const it of chain) {
+            try {
+              // One Apple has not delivered yet (still retrying) is news: applied as if it had just arrived, announced as usual.
+              // Apple's own retry then finds it applied and announces nothing twice.
+              count(await replayAppleNotification(deps, app, it.jws, it.retrying ? { live: true } : {}));
+            } catch (e) {
+              if (!(e instanceof NotificationError)) throw e;
+              counts.failed++;
+              lastError = e.message;
+            }
           }
-          if (it.signed > maxSigned) maxSigned = it.signed;
-        }
+        });
+        for (const it of decoded) if (it.signed > maxSigned) maxSigned = it.signed;
         work.pages++;
         work.notifications += items.length;
         cursor = maxSigned ? new Date(Math.min(maxSigned, endMs)) : cursor;
@@ -248,6 +256,54 @@ export function stillRetrying(attempts: { attemptDate?: number; sendAttemptResul
   if (next === undefined) return false;
   const last = Math.max(...attempts.map((a) => a.attemptDate ?? 0));
   return last > 0 && nowMs < last + next * 3_600_000 + RETRY_SLACK_MS;
+}
+
+/** Chains of a page replayed at once (the cron's Postgres client has a pool to match: entry.worker.ts). */
+const CONCURRENCY = 6;
+
+/** Runs `work` over `items`, at most `limit` at a time; the first error stops new work and is thrown once all settle. */
+async function pool<T>(items: T[], limit: number, work: (item: T) => Promise<void>) {
+  let next = 0;
+  let failure: unknown = null;
+  const lane = async () => {
+    while (failure === null && next < items.length) {
+      const item = items[next++]!;
+      try { await work(item); } catch (e) { failure ??= e; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, lane));
+  if (failure !== null) throw failure;
+}
+
+const payloadOf = (jws: string | undefined): Record<string, unknown> | null => {
+  try {
+    const part = (jws ?? "").split(".")[1] ?? "";
+    return JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as Record<string, unknown>;
+  } catch { return null; }
+};
+
+/**
+ * What a notification must not race with, read without verifying (grouping only): its subscription chain (the
+ * transaction's original id) and, when set, the customer its appAccountToken names.
+ */
+function laneKeysOf(jws: string): string[] {
+  const data = (payloadOf(jws)?.data ?? null) as { signedTransactionInfo?: string } | null;
+  const tx = payloadOf(data?.signedTransactionInfo);
+  const id = tx?.originalTransactionId ?? tx?.transactionId;
+  const keys = [typeof id === "string" && id ? `tx:${id}` : `jws:${jws}`];
+  if (typeof tx?.appAccountToken === "string" && tx.appAccountToken) keys.push(`token:${tx.appAccountToken}`);
+  return keys;
+}
+
+/** Splits a page (oldest first) into lanes: items sharing any key share a lane, in page order. */
+function lanes<T extends { keys: string[] }>(items: T[]): T[][] {
+  const parent = new Map<string, string>();
+  const find = (k: string): string => { let r = k; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(k, r); return r; };
+  for (const it of items) for (const k of it.keys) if (!parent.has(k)) parent.set(k, k);
+  for (const it of items) for (const k of it.keys.slice(1)) parent.set(find(k), find(it.keys[0]!));
+  const out = new Map<string, T[]>();
+  for (const it of items) { const r = find(it.keys[0]!); out.set(r, [...(out.get(r) ?? []), it]); }
+  return [...out.values()];
 }
 
 const signedDateOf = (jws: string): number => {

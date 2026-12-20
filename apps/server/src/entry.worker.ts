@@ -106,7 +106,8 @@ export default {
    * app's own dependencies and so run in a request scope on this connection.
    */
   async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    const conn = connectPostgres(env.HYPERDRIVE.connectionString);
+    // A larger pool than a request's: App Store history imports replay several chains of several apps at once.
+    const conn = connectPostgres(env.HYPERDRIVE.connectionString, { max: 16 });
     const s: RequestScope = { db: conn.db, pending: [] };
     ctx.waitUntil((async () => {
       try {

@@ -25,7 +25,7 @@ const creds = (over: Record<string, unknown> = {}) => ({ subscription_key_id: "K
 
 /** A mock App Store Server API: notification history (2 per page, filtered by signed date) and subscription statuses. */
 type Item = string | { jws: string; sendAttempts: { attemptDate: number; sendAttemptResult: string }[] };
-function mockApple(o: { history?: Item[]; statuses?: Record<string, unknown>; rateLimitOnce?: number; delayMs?: number; failCalls?: number[] } = {}) {
+function mockApple(o: { history?: Item[]; statuses?: Record<string, unknown>; rateLimitOnce?: number; delayMs?: number; failCalls?: number[]; pageSize?: number } = {}) {
   const calls: { method: string; path: string; body?: any }[] = [];
   let limited = false;
   let historyCalls = 0;
@@ -45,9 +45,10 @@ function mockApple(o: { history?: Item[]; statuses?: Record<string, unknown>; ra
         limited = true;
         return new Response("{}", { status: 429, headers: { "retry-after": "120" } });
       }
-      const page = all.slice(from, from + 2);
-      const more = from + 2 < all.length;
-      return Response.json({ notificationHistory: page.map((i) => ({ signedPayload: jwsOf(i), sendAttempts: typeof i === "string" ? [{ attemptDate: signedOf(i), sendAttemptResult: "SUCCESS" }] : i.sendAttempts })), hasMore: more, ...(more ? { paginationToken: String(from + 2) } : {}) });
+      const size = o.pageSize ?? 2;
+      const page = all.slice(from, from + size);
+      const more = from + size < all.length;
+      return Response.json({ notificationHistory: page.map((i) => ({ signedPayload: jwsOf(i), sendAttempts: typeof i === "string" ? [{ attemptDate: signedOf(i), sendAttemptResult: "SUCCESS" }] : i.sendAttempts })), hasMore: more, ...(more ? { paginationToken: String(from + size) } : {}) });
     }
     if (u.pathname.startsWith("/inApps/v1/subscriptions/")) {
       const s = o.statuses?.[decodeURIComponent(u.pathname.split("/").pop()!)];
@@ -165,6 +166,67 @@ describe("importing an App Store app's notification history", () => {
     await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
     expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
     expect((await h.db.select().from(schema.events)).length).toBe(ev.length);
+  });
+
+  it("keeps each chain's notifications in order when a page replays chains side by side", async () => {
+    // One page of 20: chain A's purchase and renewals among other chains' purchases.
+    const others = await Promise.all(Array.from({ length: 12 }, (_, i) => {
+      const t = transaction({ transactionId: `99000000${10 + i}`, purchaseDate: T0 + i * HOUR, originalPurchaseDate: T0 + i * HOUR, expiresDate: NOW + 30 * DAY, signedDate: T0 + i * HOUR });
+      return note("SUBSCRIBED", "INITIAL_BUY", t, T0 + i * HOUR);
+    }));
+    const mock = mockApple({ history: [...(await history()), ...others], pageSize: 20 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    expect((await runs(h))[0]).toMatchObject({ status: "done", created: 15, failed: 0 });
+    expect((await subs(h)).find((x) => x.storeKey === "3000000001")).toMatchObject({ storeTransactionId: "3000000003", expiredEventAt: null });
+    expect((await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "3000000001")).toEqual([]);
+    expect((await txns(h)).filter((x) => x.storeTransactionId.startsWith("30")).map((x) => x.kind)).toEqual(["purchase", "renewal", "renewal"]);
+  });
+
+  it("replays chains of one customer (appAccountToken) in one lane, so the customer is first seen at the earliest purchase", async () => {
+    const token = "7f3c2a52-6f4e-4a8e-9f0e-0b8a5b1a7c22";
+    const old = transaction({ transactionId: "9910000009", originalTransactionId: "9910000001", originalPurchaseDate: T0 - 300 * DAY, purchaseDate: T0 + DAY, expiresDate: T0 + 31 * DAY, signedDate: T0 + DAY, appAccountToken: token });
+    const fresh = transaction({ transactionId: "9920000001", purchaseDate: T0 + DAY + HOUR, originalPurchaseDate: T0 + DAY + HOUR, expiresDate: NOW + 30 * DAY, signedDate: T0 + DAY + HOUR, productId: "pro_annual", appAccountToken: token });
+    const mock = mockApple({ history: [await note("DID_RENEW", undefined, old, T0 + DAY), await note("SUBSCRIBED", "INITIAL_BUY", fresh, T0 + DAY + HOUR)], pageSize: 20 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    const cs = await h.db.select().from(schema.customers);
+    expect(cs).toHaveLength(1);
+    expect(cs[0]!.firstSeen).toEqual(new Date(T0 - 300 * DAY));
+  });
+
+  it("replays an app's runs one at a time when two were queued", async () => {
+    const mock = mockApple({ history: await history() });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    // A second open run, as two queue requests at the same moment could leave.
+    await h.db.insert(schema.appleHistoryImports).values({ id: "ahi_twin", projectId: "proj1", appId: APP_ID, trigger: "api", startDate: new Date(NOW - 179 * DAY), endDate: new Date(NOW), nextAttemptAt: new Date(NOW), createdAt: new Date(NOW) });
+    await replayAll(h, deps);
+    expect((await runs(h)).map((r) => r.status)).toEqual(["done", "done"]);
+    // One customer per chain: nothing was created twice.
+    expect(await h.db.select().from(schema.customers)).toHaveLength(3);
+  });
+
+  it("never claims a run while a tick holds another run of the same app", async () => {
+    const mock = mockApple({ history: await history() });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const { run } = await queueAppleHistoryImport(deps, await app(h), "api");
+    // An overlapping cron run holds the first run; the next one only finds its twin due.
+    await h.db.update(schema.appleHistoryImports).set({ status: "running", nextAttemptAt: new Date(NOW + 2 * 60_000) }).where(eq(schema.appleHistoryImports.id, run.id));
+    await h.db.insert(schema.appleHistoryImports).values({ id: "ahi_twin2", projectId: "proj1", appId: APP_ID, trigger: "api", startDate: new Date(NOW - 179 * DAY), endDate: new Date(NOW), nextAttemptAt: new Date(NOW), createdAt: new Date(NOW) });
+    expect((await processAppleHistoryImports(deps, h.now())).runs).toBe(0);
+    expect((await h.db.select().from(schema.appleHistoryImports).where(eq(schema.appleHistoryImports.id, "ahi_twin2")))[0]!.status).toBe("queued");
   });
 
   it("running it again changes nothing", async () => {
