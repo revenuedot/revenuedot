@@ -141,7 +141,4 @@ export async function productEntitlementMappingJSON(db: DB, projectId: string, a
   return { product_entitlement_mapping: out };
 }
 
-export async function appByPublicKey(db: DB, key: string) {
-  const [row] = await db.select().from(apps).where(eq(apps.publicKey, key)).limit(1);
-  return row ?? null;
-}
+export { appByPublicKey } from "../services/auth.js";

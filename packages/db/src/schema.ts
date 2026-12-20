@@ -59,6 +59,12 @@ export const apps = pgTable("apps", {
   type: text("type").notNull(),
   bundleId: text("bundle_id"),
   publicKey: text("public_key").notNull(),
+  /**
+   * Earlier SDK keys that still authenticate, newest first: the key an app had before a new one was issued
+   * (POST /v2/projects/{id}/apps/{app}/public_api_keys) or before an imported key replaced it. Builds already in users'
+   * hands keep working while new builds ship `publicKey`.
+   */
+  legacyPublicKeys: text("legacy_public_keys").array().notNull().default(sql`'{}'::text[]`),
   /** Store settings that are not secret: key ids, issuer ids, bundle ids, options. Every secret lives sealed in `secrets`. */
   credentials: jsonb("credentials").$type<Record<string, unknown>>().notNull().default({}),
   /**
@@ -80,7 +86,7 @@ export const apps = pgTable("apps", {
   /** App Store apps: Apple Retention Messaging configuration (messages, defaults, real-time rules); see services/retention.ts. */
   retentionMessaging: jsonb("retention_messaging").$type<Record<string, unknown>>(),
   createdAt: created(),
-}, (t) => [uniqueIndex("apps_public_key").on(t.publicKey), index("apps_project").on(t.projectId)]);
+}, (t) => [uniqueIndex("apps_public_key").on(t.publicKey), index("apps_project").on(t.projectId), index("apps_legacy_public_keys").using("gin", t.legacyPublicKeys)]);
 
 /** Secret API keys (sk_...) for the REST API. Only the hash is stored. */
 export const apiKeys = pgTable("api_keys", {

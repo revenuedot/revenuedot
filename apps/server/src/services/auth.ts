@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { schema, type DB } from "@revenuedot/db";
 import type { AppRecord } from "../context.js";
 
@@ -58,8 +58,30 @@ export async function resolveKey(db: DB, key: string, now: Date = new Date()): P
     if (!row) return null;
     return { kind: "secret", projectId: row.projectId, app: null, keyId: row.id, permissions: row.permissions };
   }
-  const [app] = await db.select().from(schema.apps).where(eq(schema.apps.publicKey, key)).limit(1);
+  const app = await appByPublicKey(db, key);
   return app ? { kind: "public", projectId: app.projectId, app } : null;
+}
+
+/** How many earlier SDK keys an app keeps working. */
+export const MAX_LEGACY_PUBLIC_KEYS = 20;
+
+/** The legacy keys after `next` becomes an app's key: the key it replaces first, `next` itself never listed. */
+export function legacyKeysAfter(app: Pick<AppRecord, "publicKey" | "legacyPublicKeys">, next: string): string[] {
+  return [...new Set([app.publicKey, ...(app.legacyPublicKeys ?? [])])].filter((k) => k && k !== next).slice(0, MAX_LEGACY_PUBLIC_KEYS);
+}
+
+/** A legacy key's id, stable while other keys come and go: its app and the key's last eight characters (keys are public). */
+export const legacyKeyId = (appId: string, key: string) => `pk_${appId}_${key.slice(-8)}`;
+
+/** Rows whose current or an earlier (legacy) SDK key is `key`; one indexed query either way. */
+export const publicKeyMatches = (key: string) =>
+  or(eq(schema.apps.publicKey, key), sql`${schema.apps.legacyPublicKeys} @> ARRAY[${key}]::text[]`)!;
+
+/** The app an SDK key belongs to: its current key, or a legacy key that builds already shipped still send. */
+export async function appByPublicKey(db: DB, key: string): Promise<AppRecord | null> {
+  const [app] = await db.select().from(schema.apps).where(publicKeyMatches(key))
+    .orderBy(desc(sql`${schema.apps.publicKey} = ${key}`)).limit(1);
+  return app ?? null;
 }
 
 const platformToType: Record<string, string[]> = {

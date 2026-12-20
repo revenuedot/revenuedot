@@ -118,6 +118,7 @@ export function fromTransaction(tx: AppleTransaction, o: MapOptions): VerifiedPu
     return {
       kind: "non_subscription", store: o.store, productIdentifier: tx.productId, storeTransactionId: tx.transactionId, isSandbox,
       isConsumable: tx.type === "Consumable", purchaseDate, refundedAt: date(tx.revocationDate), price, countryCode,
+      ...(tx.inAppOwnershipType === "FAMILY_SHARED" ? { ownershipType: "FAMILY_SHARED" as const } : {}),
       storeVersion: signedAt(tx.signedDate),
     };
   }

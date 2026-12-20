@@ -3,9 +3,9 @@ import type { AppRow, ReceiptInput, StoreAdapter, VerifiedPurchase } from "../ty
 import { Codes, RCError } from "../../errors.js";
 import { base64ToBytes } from "./asn1.js";
 import { AppStoreServerApi, AppleApiClientError, appleCredentials, type AppleCredentials, type AppleEnv, type FetchFn } from "./api.js";
-import { JwsError, looksLikeJws, pemToDer, verifyAppleJws } from "./jws.js";
+import { JwsError, looksLikeJws, pemsToDer, verifyAppleJws } from "./jws.js";
 import { AUTO_RENEWABLE, alpha2, fromTransaction, latestPerChain, type AppleRenewalInfo, type AppleTransaction } from "./map.js";
-import { parseAppReceipt, type AppReceipt } from "./receipt.js";
+import { parseAppReceipt, receiptSignedBy, type AppReceipt } from "./receipt.js";
 
 export { setAppleRootsForTesting } from "./jws.js";
 
@@ -19,6 +19,8 @@ interface Ctx {
   bundleId: string | null;
   creds: AppleCredentials | null;
   allowUnsignedReceipts: boolean;
+  /** `credentials.allow_xcode_storekit1_receipts`: accept Xcode StoreKit 1 test receipts (development only). */
+  allowXcodeStoreKit1: boolean;
   xcodeRoots: Uint8Array[];
   fetchFn: FetchFn;
   now: () => Date;
@@ -32,11 +34,15 @@ export const appleStoreOf = (app: Pick<AppRow, "type">): Store => (app.type === 
 export const expectedBundleId = (app: AppRow): string | null =>
   (typeof app.credentials?.bundle_id === "string" && app.credentials.bundle_id) || app.bundleId || null;
 
-/** The StoreKit test certificate exported from Xcode (`credentials.xcode_certificate`, PEM or base64 DER). */
+/**
+ * The StoreKit test certificates exported from Xcode (`credentials.xcode_certificate`: one or more PEM certificates, or
+ * one base64 DER). StoreKit 2 transactions are signed by the simulator's "StoreKit Testing in Xcode" certificate (the
+ * x5c root of a test transaction's JWS); StoreKit 1 receipts by Xcode's "StoreKit" certificate (the one in the receipt).
+ */
 export function xcodeRootsOf(app: AppRow): Uint8Array[] {
   const c = app.credentials?.xcode_certificate;
   if (typeof c !== "string" || !c.trim()) return [];
-  try { return [pemToDer(c)]; } catch { return []; }
+  return pemsToDer(c);
 }
 
 export async function verifyTransactionJws(jws: string, o: { bundleId: string | null; xcodeRoots: Uint8Array[]; now: Date; source: Source }): Promise<AppleTransaction> {
@@ -166,6 +172,19 @@ async function verifyAppReceipt(ctx: Ctx, bytes: Uint8Array, input: ReceiptInput
   let receipt: AppReceipt;
   try { receipt = parseAppReceipt(bytes); } catch { throw invalid("The receipt is not a valid App Store receipt."); }
   if (ctx.bundleId && receipt.bundleId !== ctx.bundleId) throw invalid(`The receipt is for bundle id ${receipt.bundleId}, not ${ctx.bundleId}.`);
+  if (receipt.environment === "Xcode") {
+    // StoreKit testing in Xcode: no App Store record exists, so the receipt itself is the source. Xcode signs StoreKit 1
+    // receipts with one certificate that ships inside every copy of Xcode, so anyone with Xcode can make one for any
+    // bundle id: they are accepted only on an explicit development opt-in, and only when the PKCS#7 signature verifies
+    // against a certificate saved on the app. Purchases from them are sandbox.
+    if (!ctx.allowXcodeStoreKit1) {
+      throw invalid("Xcode StoreKit 1 receipts can be made by anyone with Xcode, so they are refused unless the app allows them (allow_xcode_storekit1_receipts, development only).");
+    }
+    if (!(await receiptSignedBy(bytes, ctx.xcodeRoots, ctx.now()))) {
+      throw invalid("Xcode receipts are signed by the StoreKit test certificate, not the App Store. Save that certificate as the app's xcode_certificate to accept them (sandbox only).");
+    }
+    return fromReceipt(ctx, receipt, input, catalog);
+  }
   if (receipt.environment !== null && receipt.environment !== "Production" && receipt.environment !== "ProductionSandbox") {
     throw invalid(`${receipt.environment} receipts are not signed by the App Store.`);
   }
@@ -243,7 +262,11 @@ export function createAppleStore(opts: AppleStoreOptions = {}): AppleStore {
     async verify(app, input, catalog) {
       const token = input.fetchToken?.trim();
       if (!token) throw invalid("fetch_token is required.");
-      const ctx: Ctx = { store: appleStoreOf(app), bundleId: expectedBundleId(app), creds: appleCredentials(app), allowUnsignedReceipts: (app.credentials as Record<string, unknown>)?.allow_unsigned_receipts === true, xcodeRoots: xcodeRootsOf(app), fetchFn, now };
+      const cr = (app.credentials ?? {}) as Record<string, unknown>;
+      const ctx: Ctx = {
+        store: appleStoreOf(app), bundleId: expectedBundleId(app), creds: appleCredentials(app), allowUnsignedReceipts: cr.allow_unsigned_receipts === true,
+        allowXcodeStoreKit1: cr.allow_xcode_storekit1_receipts === true, xcodeRoots: xcodeRootsOf(app), fetchFn, now,
+      };
       if (looksLikeJws(token)) return verifySignedTransaction(ctx, token);
       let bytes: Uint8Array;
       try { bytes = base64ToBytes(token); } catch { throw invalid("The receipt is not a valid App Store receipt."); }
@@ -346,7 +369,7 @@ export async function applePurchaseForTransaction(api: AppStoreServerApi, app: A
 export async function purchasesForAppleOrder(app: AppRow, orderId: string, o: { fetchFn: FetchFn; now: () => Date }): Promise<VerifiedPurchase[] | null> {
   const creds = appleCredentials(app);
   if (!creds) throw new RCError(500, Codes.INVALID_APPLE_SUBSCRIPTION_KEY, "Looking up an App Store order needs the app's In-App Purchase key.");
-  const ctx: Ctx = { store: appleStoreOf(app), bundleId: expectedBundleId(app), creds, allowUnsignedReceipts: false, xcodeRoots: xcodeRootsOf(app), fetchFn: o.fetchFn, now: o.now };
+  const ctx: Ctx = { store: appleStoreOf(app), bundleId: expectedBundleId(app), creds, allowUnsignedReceipts: false, allowXcodeStoreKit1: false, xcodeRoots: xcodeRootsOf(app), fetchFn: o.fetchFn, now: o.now };
   const api = new AppStoreServerApi(creds, o.fetchFn, o.now);
   for (const env of ["production", "sandbox"] as const) {
     let body: { status?: number; signedTransactions?: string[] } | null;

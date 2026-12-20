@@ -1,4 +1,5 @@
-import { Asn1Error, TAG, child, int, octets, oid, parseAsn1, text, type Asn1 } from "./asn1.js";
+import { Asn1Error, TAG, bytesEqual, child, int, octets, oid, parseAsn1, text, type Asn1 } from "./asn1.js";
+import { JwsError, parseCert, rawSignature, type Cert } from "./jws.js";
 
 /** One in-app purchase record of a StoreKit 1 app receipt. */
 export interface ReceiptInApp {
@@ -86,4 +87,85 @@ export function parseAppReceipt(der: Uint8Array): AppReceipt {
   }
   if (!r.bundleId) throw new Asn1Error("The receipt has no bundle id");
   return r;
+}
+
+const OID_RSA = "1.2.840.113549.1.1.1";
+const OID_EC = "1.2.840.10045.2.1";
+const OID_MESSAGE_DIGEST = "1.2.840.113549.1.9.4";
+const DIGESTS: Record<string, string> = {
+  "1.3.14.3.2.26": "SHA-1", "2.16.840.1.101.3.4.2.1": "SHA-256", "2.16.840.1.101.3.4.2.2": "SHA-384", "2.16.840.1.101.3.4.2.3": "SHA-512",
+};
+const CURVE_SIZES: Record<string, number> = { "P-256": 32, "P-384": 48, "P-521": 66 };
+/** Xcode signs with one signer; a few more are tolerated, never an unbounded number of signature checks. */
+const MAX_SIGNERS = 4;
+const copy = (b: Uint8Array) => new Uint8Array(b);
+
+async function verifyWith(cert: Cert, hash: string, signature: Uint8Array, data: Uint8Array): Promise<boolean> {
+  if (cert.keyAlg === OID_RSA) {
+    const key = await crypto.subtle.importKey("spki", copy(cert.spki), { name: "RSASSA-PKCS1-v1_5", hash }, false, ["verify"]);
+    return crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, copy(signature), copy(data));
+  }
+  if (cert.keyAlg === OID_EC && cert.curve) {
+    const key = await crypto.subtle.importKey("spki", copy(cert.spki), { name: "ECDSA", namedCurve: cert.curve.name }, false, ["verify"]);
+    return crypto.subtle.verify({ name: "ECDSA", hash }, key, copy(rawSignature(signature, CURVE_SIZES[cert.curve.name]!)), copy(data));
+  }
+  return false;
+}
+
+/**
+ * Whether a StoreKit 1 receipt's PKCS#7 signature was made by one of the `trusted` certificates (DER), valid at `now`.
+ * Xcode's StoreKit testing signs local receipts with its own self-signed certificate, so only a certificate the
+ * operator saved on the app (`credentials.xcode_certificate`) can make such a receipt trusted; the certificates the
+ * receipt carries are never trusted by themselves. Signed attributes, when present, must hold the content's digest.
+ */
+export async function receiptSignedBy(der: Uint8Array, trusted: Uint8Array[], now: Date): Promise<boolean> {
+  const certs: Cert[] = trusted.flatMap((d) => { try { return [parseCert(d)]; } catch { return []; } });
+  if (!certs.length) return false;
+  try {
+    const ci = parseAsn1(der);
+    if (ci.tag !== TAG.SEQUENCE || oid(child(ci, 0)) !== OID_SIGNED_DATA) return false;
+    const sd = child(child(ci, 1), 0);
+    const encap = sd.children.find((c, i) => i > 0 && c.tag === TAG.SEQUENCE && c.children[0]?.tag === TAG.OID);
+    const contentNode = encap?.children[1];
+    if (!contentNode) return false;
+    const content = octets(child(contentNode, 0));
+    const signerInfos = sd.children[sd.children.length - 1];
+    if (!signerInfos || signerInfos.tag !== TAG.SET || signerInfos.cls !== 0 || signerInfos.children.length > MAX_SIGNERS) return false;
+    const digests = new Map<string, Uint8Array>();
+    const digestOf = async (hash: string) => {
+      let d = digests.get(hash);
+      if (!d) { d = new Uint8Array(await crypto.subtle.digest(hash, copy(content))); digests.set(hash, d); }
+      return d;
+    };
+    for (const si of signerInfos.children) {
+      // SignerInfo: version, sid, digestAlgorithm, [0] signedAttrs?, signatureAlgorithm, signature, [1] unsignedAttrs?
+      const sid = child(si, 1);
+      const hash = DIGESTS[oid(child(child(si, 2), 0))];
+      if (!hash) continue;
+      const attrs: Asn1 | undefined = si.children[3]?.cls === 2 && si.children[3].tag === 0 ? si.children[3] : undefined;
+      const signature = child(si, attrs ? 5 : 4);
+      if (signature.tag !== TAG.OCTET_STRING) continue;
+      let data = content;
+      if (attrs) {
+        const md = attrs.children.find((a) => oid(child(a, 0)) === OID_MESSAGE_DIGEST);
+        const want = md ? octets(child(child(md, 1), 0)) : null;
+        if (!want || !bytesEqual(want, await digestOf(hash))) continue;
+        // The signature covers the attributes DER-encoded as a SET, not with their [0] IMPLICIT tag.
+        data = copy(attrs.raw);
+        data[0] = 0x31;
+      }
+      // sid is IssuerAndSerialNumber; a SubjectKeyIdentifier sid ([0]) matches no saved certificate here.
+      if (sid.tag !== TAG.SEQUENCE) continue;
+      const issuer = child(sid, 0).raw, serial = child(sid, 1).value;
+      for (const cert of certs) {
+        if (!bytesEqual(cert.issuer, issuer) || !bytesEqual(cert.serial, serial)) continue;
+        if (now < cert.notBefore || now > cert.notAfter) continue;
+        if (await verifyWith(cert, hash, octets(signature), data)) return true;
+      }
+    }
+  } catch (e) {
+    if (e instanceof Asn1Error || e instanceof JwsError || e instanceof DOMException || e instanceof TypeError) return false;
+    throw e;
+  }
+  return false;
 }

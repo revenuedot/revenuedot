@@ -28,7 +28,7 @@ export interface StoreSettings {
   /** Unsigned or badly signed requests of the last 24 hours; they never change the notification status. */
   rejected_requests?: RejectedRequests;
   last_forward: { status: number; at: number } | null;
-  track_new_purchases: boolean; allow_unsigned_receipts: boolean;
+  track_new_purchases: boolean; allow_unsigned_receipts: boolean; allow_xcode_storekit1_receipts?: boolean;
   credentials: {
     subscription_key: { configured: boolean; key_id: string | null; issuer_id: string | null };
     app_store_connect_api_key: { configured: boolean; key_id: string | null; issuer_id: string | null; vendor_number: string | null };
