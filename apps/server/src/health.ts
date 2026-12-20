@@ -31,7 +31,33 @@ export async function healthResponse(path: string, state: { draining: () => bool
 export function heartbeatUrl(raw: string | undefined): string | null {
   const url = raw?.trim();
   if (!url) return null;
-  try { return new URL(url).protocol === "https:" ? url.replace(/\/+$/, "") : null; } catch { return null; }
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:") return null;
+    u.pathname = u.pathname.replace(/\/+$/, "");
+    return u.toString();
+  } catch { return null; }
+}
+
+/** `<url>/fail` with the path extended, so a query string (Healthchecks.io's `?create=1`) stays a query string. */
+export function failUrl(url: string): string {
+  const u = new URL(url);
+  u.pathname = `${u.pathname.replace(/\/+$/, "")}/fail`;
+  return u.toString();
+}
+
+/**
+ * A heartbeat that pings at most once per `everyMs` after runs that finished (the Node job also runs right after requests
+ * queue work, and services such as Healthchecks.io drop more than a few pings a minute). A failed run pings at once.
+ */
+export function throttledHeartbeat(url: string | null, everyMs = 55_000, fetchFn: typeof fetch = fetch, clock: () => number = Date.now) {
+  let last = -Infinity;
+  return (ok: boolean): Promise<void> => {
+    const t = clock();
+    if (!url || (ok && t - last < everyMs)) return Promise.resolve();
+    last = t;
+    return pingHeartbeat(url, ok, fetchFn);
+  };
 }
 
 export async function pingHeartbeat(url: string | null, ok: boolean, fetchFn: typeof fetch = fetch): Promise<void> {
@@ -39,7 +65,7 @@ export async function pingHeartbeat(url: string | null, ok: boolean, fetchFn: ty
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 5_000);
   try {
-    const res = await fetchFn(ok ? url : `${url}/fail`, { method: "GET", signal: ctl.signal });
+    const res = await fetchFn(ok ? url : failUrl(url), { method: "GET", signal: ctl.signal });
     await res.body?.cancel().catch(() => {});
     if (!res.ok) console.error(`heartbeat answered ${res.status}`);
   } catch (e) {

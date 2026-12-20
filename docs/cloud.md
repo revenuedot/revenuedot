@@ -173,13 +173,13 @@ team's escalation policy; SSL certificates are checked 14 days and the domain 30
 | RevenueDot API and database | `GET https://api.revenuedot.app/readyz` answers `{"status":"ok"}`: the Worker runs `select 1` on Postgres through Hyperdrive (query caching is off, so it reaches the database) and answers 503 `database_unavailable` after 2 seconds | 60 s from 4 regions, 60 s confirmation |
 | RevenueDot SDK offerings | `GET https://api.revenuedot.app/v1/offerings` with a live app's public SDK key answers its offerings (`"current_offering_id"`): the SDK's own offerings handler (key lookup, catalog, targeting). Without an app user id it writes no customer | 60 s, 60 s confirmation |
 | RevenueDot dashboard | `https://app.revenuedot.app/login` serves the single-page app (`<title>RevenueDot</title>`) | 180 s |
-| RevenueDot cron (heartbeat) | The every-minute cron (App Store notification imports and reconcile, expirations, webhook and integration deliveries, notification forward retries) pings the heartbeat after each run that finished, or `<url>/fail` after one whose tick or scheduled jobs threw | alerts after 6 minutes without a ping, or at once on `/fail` |
+| RevenueDot cron (heartbeat) | The every-minute cron pings the heartbeat after each run that finished. No ping for 6 minutes means the cron stopped (Cloudflare stopped calling it, or each run hangs or dies). `<url>/fail` is sent when the run itself failed: the database or the app could not be reached, or expirations, the voided-purchase scan, webhook deliveries or credential checks threw. Steps that catch their own errors (App Store history imports and reconcile, integration deliveries, notification forward retries) log them and do not page | alerts after 6 minutes without a ping, or at once on `/fail` |
 
 - **`/healthz` and `/readyz`** are answered on every host by both the Worker (`entry.worker.ts`) and the Node server
   (`health.ts`). `/healthz` never touches the database. The read-only smoke test after each deploy checks `/readyz`.
 - **Heartbeat URL:** the Worker secret `REVENUEDOT_HEARTBEAT_URL` (not declared in `cloudflare.config.ts`, so deploys keep
   it). Only an https URL is used; a ping waits at most 5 seconds and never fails the cron. Self-hosted servers take the same
-  variable: the replica holding the job lock pings after each run. To rotate it, copy the heartbeat's URL in Better Stack
+  variable: the replica holding the job lock pings at most once a minute (and at once after a failed run). To rotate it, copy the heartbeat's URL in Better Stack
   and `printf %s "$URL" | cf workers secrets put REVENUEDOT_HEARTBEAT_URL --worker revenuedot`.
 - **Proving an alert:** pause the heartbeat's pings (or point a monitor at a path that answers 404) and check that Better
   Stack opens an incident and notifies the owner, then resolve it. Done on 2026-12-20 for each check above.
