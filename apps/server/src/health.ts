@@ -25,8 +25,9 @@ export async function healthResponse(path: string, state: { draining: () => bool
 
 /**
  * `REVENUEDOT_HEARTBEAT_URL`: a heartbeat monitor's URL (Better Stack, Healthchecks.io and others), pinged with GET after
- * each background job run that finished, or `<url>/fail` after one that failed, so the monitor alerts when the job stops
- * running or keeps failing. Unset or not https: off. Never throws, never waits more than 5 seconds.
+ * background job runs that finished (the Worker's cron: every run; Node: at most once a minute), or `<url>/fail` after one
+ * that failed, so the monitor alerts when the job stops running or keeps failing. Unset or not https: off. Never throws,
+ * never waits more than 5 seconds.
  */
 export function heartbeatUrl(raw: string | undefined): string | null {
   const url = raw?.trim();

@@ -180,7 +180,8 @@ team's escalation policy; SSL certificates are checked 14 days and the domain 30
 - **Heartbeat URL:** the Worker secret `REVENUEDOT_HEARTBEAT_URL` (not declared in `cloudflare.config.ts`, so deploys keep
   it). Only an https URL is used; a ping waits at most 5 seconds and never fails the cron. Self-hosted servers take the same
   variable: the replica holding the job lock pings at most once a minute (and at once after a failed run). To rotate it, copy the heartbeat's URL in Better Stack
-  and `printf %s "$URL" | cf workers secrets put REVENUEDOT_HEARTBEAT_URL --worker revenuedot`.
+  and write it to a mode-600 temp file as JSON (`{"name":"REVENUEDOT_HEARTBEAT_URL","text":"<url>","type":"secret_text"}`), then
+  `pnpm exec cf workers secrets update REVENUEDOT_HEARTBEAT_URL --worker revenuedot --body @<file>` from `apps/server`, and delete the file.
 - **Proving an alert:** pause the heartbeat's pings (or point a monitor at a path that answers 404) and check that Better
   Stack opens an incident and notifies the owner, then resolve it. Done on 2026-12-20 for each check above.
 
