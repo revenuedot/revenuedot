@@ -57,7 +57,7 @@ interface Opts {
   noteKept?: boolean;
   /** RevenueCat ids of objects an earlier run created before it stopped in the catalog step (state file). */
   pending?: PendingCatalog | null;
-  /** Called after each object this run creates, so the state file can list it until the catalog step finishes. */
+  /** Called before each object this run creates, so the state file can list it until the catalog step finishes. */
   onCreated?: (kind: keyof PendingCatalog, rcId: string) => void | Promise<void>;
 }
 
@@ -79,10 +79,10 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   // Importer-added on a re-run: this run created it, or an earlier run created it and stopped before the catalog step finished
   // (the state file lists it as pending); what that run left out (attachments, packages, archiving) is finished now.
   const pending = (kind: keyof PendingCatalog, rcId: string) => keep && !!o.pending?.[kind]?.includes(rcId);
+  // Recorded before the request: a create whose answer is lost (and whose retry then meets "already exists") is still known.
   const created = async <T>(kind: keyof PendingCatalog, rcId: string, fn: () => Promise<T>): Promise<T | null> => {
-    const made = await write(fn);
-    if (made) await o.onCreated?.(kind, rcId);
-    return made;
+    if (!o.dryRun) await o.onCreated?.(kind, rcId);
+    return write(fn);
   };
 
   // Apps: matched by store and bundle id / package name. An app without one matches by name; for stores that have no

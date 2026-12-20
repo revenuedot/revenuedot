@@ -282,6 +282,29 @@ describe("revenuedot import", () => {
     expect(await offering("summer")).toMatchObject({ metadata: { season: "edited in RevenueDot" } });
   });
 
+  it("a create whose answer was lost is finished by the next run", async () => {
+    e = await setup();
+    await e.run();
+    const env = e;
+    const sale = env.rc.model.offerings.find((o) => o.id === "ofrng_sale")!;
+    env.rc.model.offerings.push({ ...sale, id: "ofrng_winter", lookup_key: "winter", display_name: "Winter", is_current: false, packages: [{ ...sale.packages[0]!, id: "pkge_winter_y" }] });
+    // RevenueDot saves the offering, but the answer never arrives; the retry then meets "already exists".
+    const base = bridge(env.h);
+    let dropped = false;
+    const lossy: typeof base = async (url, init) => {
+      const res = await base(url, init);
+      if (!dropped && init?.method === "POST" && new URL(url).pathname.endsWith("/offerings")) { dropped = true; throw new TypeError("fetch failed"); }
+      return res;
+    };
+    await expect(env.run({ targetHttp: { fetch: lossy, sleep: async () => {} }, publicKeys: false })).rejects.toThrow();
+    const winter = () => env.h.db.select().from(schema.offerings).where(eq(schema.offerings.lookupKey, "winter"));
+    const [made] = await winter();
+    expect(await env.h.db.select().from(schema.packages).where(eq(schema.packages.offeringId, made!.id))).toHaveLength(0);
+    await env.run({ publicKeys: false });
+    expect(await env.h.db.select().from(schema.packages).where(eq(schema.packages.offeringId, made!.id))).toHaveLength(1);
+    expect(loadState(env.statePath)!.catalogPending).toBeUndefined();
+  });
+
   it("stops when RevenueDot cannot say whether the project was imported, instead of treating it as new", async () => {
     e = await setup();
     await e.run();
