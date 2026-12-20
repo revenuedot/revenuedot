@@ -2,9 +2,9 @@
 // This file: copies apps, public SDK keys, products, entitlements, offerings and packages from RevenueCat to RevenueDot.
 // Docs: https://revenuedot.app/docs/migrate
 import { HttpError } from "./http.js";
-import type { RevenueCatClient, RcApp, RcProduct } from "./revenuecat.js";
+import type { RevenueCatClient, RcApp, RcPackage, RcProduct } from "./revenuecat.js";
 import type { RevenueDotClient } from "./revenuedot.js";
-import { addProblem, emptyCatalog, type CatalogMap, type Problem } from "./state.js";
+import { addProblem, emptyCatalog, type CatalogMap, type PendingCatalog, type Problem } from "./state.js";
 
 export interface CatalogCounts { created: number; matched: number; updated: number }
 export type CatalogReport = Record<"apps" | "publicKeys" | "products" | "entitlements" | "offerings" | "packages", CatalogCounts>;
@@ -43,14 +43,55 @@ export const credentialsConfigured = (a: RcApp) => {
   return false;
 };
 
-interface Opts { dryRun: boolean; publicKeys: boolean; log: (m: string) => void }
+interface Opts {
+  dryRun: boolean; publicKeys: boolean; log: (m: string) => void;
+  /**
+   * RevenueDot already holds an import of this project (a re-run): the catalog there is the user's now. What RevenueCat
+   * has that RevenueDot lacks is added; nothing RevenueDot already has is renamed, re-ordered, re-attached, archived or
+   * made current. Off for a first import, which makes RevenueDot's catalog match RevenueCat's.
+   */
+  keepExisting?: boolean;
+  /** The catalog map an earlier run saved (state file): an object it mapped that RevenueDot no longer has was deleted there, and stays deleted. */
+  previous?: CatalogMap | null;
+  /** Report each difference from RevenueCat that a re-run keeps (off for `import owners`, which only reads the catalog). */
+  noteKept?: boolean;
+  /** RevenueCat ids of objects an earlier run created before it stopped in the catalog step (state file). */
+  pending?: PendingCatalog | null;
+  /** Called before each object this run creates, so the state file can list it until the catalog step finishes. */
+  onCreated?: (kind: keyof PendingCatalog, rcId: string) => void | Promise<void>;
+  /** Called when RevenueDot refused such a create, so nothing was made and the state file stops listing it. */
+  onRefused?: (kind: keyof PendingCatalog, rcId: string) => void | Promise<void>;
+}
 
-/** Brings the catalog over. Existing RevenueDot objects are matched by their natural keys, so a re-run creates nothing twice. */
+/**
+ * Brings the catalog over. Existing RevenueDot objects are matched by their natural keys, so a re-run creates nothing twice,
+ * and with `keepExisting` it never undoes a change made in RevenueDot after the first import.
+ */
 export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, o: Opts): Promise<{ map: CatalogMap; report: CatalogReport; problems: Problem[] }> {
   const map = emptyCatalog();
   const report = emptyCatalogReport();
   const problems: Problem[] = [];
   const write = async <T>(fn: () => Promise<T>): Promise<T | null> => (o.dryRun ? null : fn());
+  const keep = !!o.keepExisting;
+  const kept = (message: string) => { if (o.noteKept !== false) addProblem(problems, { kind: "note", message }); };
+  // An id an earlier run mapped that RevenueDot no longer has: deleted in RevenueDot. Its id stays in the map, so the next
+  // run knows too; nothing is ever attached to it.
+  const deletedId = (prev: { id: string | null } | undefined, exists: (id: string) => boolean) => (keep && prev?.id && !exists(prev.id) ? prev.id : null);
+  const gone = new Set<string>();
+  // Importer-added on a re-run: this run created it, or an earlier run created it and stopped before the catalog step finished
+  // (the state file lists it as pending); what that run left out (attachments, packages, archiving) is finished now.
+  const pending = (kind: keyof PendingCatalog, rcId: string) => keep && !!o.pending?.[kind]?.includes(rcId);
+  // Recorded before the request: a create whose answer is lost (and whose retry then meets "already exists") is still known.
+  // A refusal (4xx other than 409) created nothing, so the record is dropped again.
+  const created = async <T>(kind: keyof PendingCatalog, rcId: string, fn: () => Promise<T>): Promise<T | null> => {
+    if (!o.dryRun) await o.onCreated?.(kind, rcId);
+    try {
+      return await write(fn);
+    } catch (e) {
+      if (e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 409) await o.onRefused?.(kind, rcId);
+      throw e;
+    }
+  };
 
   // Apps: matched by store and bundle id / package name. An app without one matches by name; for stores that have no
   // such id (Stripe, Paddle, Roku, Test Store), also the only app of that store.
@@ -70,8 +111,14 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
     const free = (x: RcApp) => { const id = appIdentifier(x); return !id || !claimed.has(`${x.type}:${id}`); };
     let hit = identifier ? sameType.find((x) => appIdentifier(x) === identifier)
       : sameType.find((x) => x.name === a.name && free(x)) ?? (sameType.length === 1 && !ID_FIELD[a.type] ? sameType[0] : undefined);
+    const deletedApp = hit ? null : deletedId(o.previous?.apps[a.id], (id) => ours.some((x) => x.id === id));
     if (hit) report.apps.matched++;
-    else if (ID_FIELD[a.type] && !identifier) {
+    else if (deletedApp) {
+      map.apps[a.id]!.id = deletedApp;
+      kept(`App "${a.name}" (${a.type}) was deleted in RevenueDot after an earlier import, so it stays deleted and its products and purchases are skipped.`);
+      skippedApps.add(a.id);
+      continue;
+    } else if (ID_FIELD[a.type] && !identifier) {
       // RevenueCat lets an app exist without its bundle id or package name (an app added and never set up); RevenueDot
       // needs it to create the app. Skip it rather than stop the whole import.
       addProblem(problems, { kind: "skipped", message: `App "${a.name}" (${a.type}) has no ${ID_FIELD[a.type]} in RevenueCat, so it was not created; its products and purchases are skipped. To bring them over, add the app in RevenueDot with the same name ("${a.name}") and its ${ID_FIELD[a.type]}, then run the import again.` });
@@ -112,60 +159,133 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
 
   // Products: matched by app and store identifier.
   const ourProducts = await rd.products();
+  const madeProducts = new Set<string>(); // RevenueDot ids of the importer-added products (see `pending`)
   for (const p of await rc.products()) {
     if (skippedApps.has(p.app_id)) continue;
     const app = map.apps[p.app_id];
     map.products[p.id] = { id: null, storeIdentifier: p.store_identifier, appId: app?.id ?? null, rcAppId: p.app_id, type: p.type };
     if (!app || !SUPPORTED_APPS.has(app.type)) continue;
     let hit = app.id ? ourProducts.find((x) => x.app_id === app.id && x.store_identifier === p.store_identifier) : undefined;
-    if (hit) report.products.matched++;
-    else {
+    const deleted = hit ? null : deletedId(o.previous?.products[p.id], (id) => ourProducts.some((x) => x.id === id));
+    if (hit) { report.products.matched++; if (pending("products", p.id)) madeProducts.add(hit.id); }
+    else if (deleted) {
+      map.products[p.id]!.id = deleted;
+      gone.add(deleted);
+      kept(`Product ${p.store_identifier} (${app.name}) was deleted in RevenueDot after an earlier import, so it stays deleted.`);
+      continue;
+    } else {
       const body: Record<string, unknown> = { store_identifier: p.store_identifier, app_id: app.id, type: p.type, display_name: p.display_name ?? null };
       if (p.type === "subscription" && p.subscription?.duration) body.subscription = { duration: p.subscription.duration };
-      hit = (app.id ? await write(() => rd.post<RcProduct>("/products", body)) : null) ?? undefined;
-      if (hit) ourProducts.push(hit);
+      hit = (app.id ? await created("products", p.id, () => rd.post<RcProduct>("/products", body)) : null) ?? undefined;
+      if (hit) { ourProducts.push(hit); madeProducts.add(hit.id); }
       report.products.created++;
     }
     map.products[p.id]!.id = hit?.id ?? null;
-    if (hit && p.state === "inactive" && hit.state !== "inactive") { await write(() => rd.post(`/products/${hit!.id}/actions/archive`, {})); report.products.updated++; }
+    if (hit && p.state === "inactive" && hit.state !== "inactive") {
+      if (!keep || madeProducts.has(hit.id)) { await write(() => rd.post(`/products/${hit!.id}/actions/archive`, {})); report.products.updated++; }
+      else kept(`Product ${p.store_identifier} (${app.name}) is archived in RevenueCat and active in RevenueDot; kept RevenueDot's.`);
+    }
   }
+  const attachable = (id: string | null | undefined): id is string => !!id && !gone.has(id);
 
-  // Entitlements: matched by lookup key; product attachments added (never removed).
+  // Entitlements: matched by lookup key; product attachments added (never removed). On a re-run an entitlement RevenueDot
+  // already has only gains the products this run created, so customers of a new product get access.
   const ourEnts = await rd.entitlements();
   for (const e of await rc.entitlements()) {
     let hit = ourEnts.find((x) => x.lookup_key === e.lookup_key);
+    let made = !!hit && pending("entitlements", e.id);
+    const deleted = hit ? null : deletedId(o.previous?.entitlements[e.id], (id) => ourEnts.some((x) => x.id === id));
     if (hit) report.entitlements.matched++;
-    else {
-      hit = (await write(() => rd.post<typeof ourEnts[number]>("/entitlements", { lookup_key: e.lookup_key, display_name: e.display_name }))) ?? undefined;
+    else if (deleted) {
+      map.entitlements[e.id] = { id: deleted, lookupKey: e.lookup_key };
+      kept(`Entitlement ${e.lookup_key} was deleted in RevenueDot after an earlier import, so it stays deleted.`);
+      continue;
+    } else {
+      hit = (await created("entitlements", e.id, () => rd.post<typeof ourEnts[number]>("/entitlements", { lookup_key: e.lookup_key, display_name: e.display_name }))) ?? undefined;
       report.entitlements.created++;
+      made = true;
     }
     map.entitlements[e.id] = { id: hit?.id ?? null, lookupKey: e.lookup_key };
-    const want = (await rc.entitlementProducts(e.id)).map((p) => map.products[p.id]?.id).filter((x): x is string => !!x);
+    const want = (await rc.entitlementProducts(e.id)).map((p) => map.products[p.id]?.id).filter(attachable);
     const have = new Set((hit?.products?.items ?? []).map((p) => p.id));
-    const missing = [...new Set(want)].filter((id) => !have.has(id));
+    const absent = [...new Set(want)].filter((id) => !have.has(id));
+    const missing = keep && !made ? absent.filter((id) => madeProducts.has(id)) : absent;
+    if (absent.length > missing.length) kept(`Entitlement ${e.lookup_key}: RevenueCat attaches ${absent.length - missing.length} product(s) RevenueDot's does not; kept RevenueDot's.`);
     for (let i = 0; i < missing.length && hit; i += 50) {
       await write(() => rd.post(`/entitlements/${hit!.id}/actions/attach_products`, { product_ids: missing.slice(i, i + 50) }));
     }
     if (missing.length) report.entitlements.updated++;
-    if (hit && e.state === "inactive" && hit.state !== "inactive") await write(() => rd.post(`/entitlements/${hit!.id}/actions/archive`, {}));
+    if (hit && e.state === "inactive" && hit.state !== "inactive") {
+      if (!keep || made) await write(() => rd.post(`/entitlements/${hit!.id}/actions/archive`, {}));
+      else kept(`Entitlement ${e.lookup_key} is archived in RevenueCat and active in RevenueDot; kept RevenueDot's.`);
+    }
   }
 
-  // Offerings and packages: matched by lookup key; metadata, positions and product attachments follow RevenueCat.
+  // Offerings and packages: matched by lookup key. A first import makes metadata, positions, product attachments and the
+  // current offering follow RevenueCat; a re-run adds new offerings (with their packages) and leaves the others as they are.
   const ourOfferings = await rd.offerings();
   const rcOfferings = await rc.offerings();
+  const packageProducts = async (pk: RcPackage) =>
+    pk.products?.next_page ? rc.packageProducts(pk.id) : pk.products?.items ?? rc.packageProducts(pk.id);
   for (const off of rcOfferings) {
     let hit = ourOfferings.find((x) => x.lookup_key === off.lookup_key);
+    let made = !!hit && pending("offerings", off.id);
+    const deleted = hit ? null : deletedId(o.previous?.offerings[off.id], (id) => ourOfferings.some((x) => x.id === id));
+    if (deleted) {
+      map.offerings[off.id] = { id: deleted, lookupKey: off.lookup_key };
+      gone.add(deleted);
+      kept(`Offering ${off.lookup_key} was deleted in RevenueDot after an earlier import, so it stays deleted.`);
+      continue;
+    }
+    const rcPackages = await rc.packages(off.id);
+    if (hit && keep && !made) {
+      report.offerings.matched++;
+      map.offerings[off.id] = { id: hit.id, lookupKey: off.lookup_key };
+      const ourPkgs = hit.packages?.items ?? [];
+      const differs: string[] = [];
+      if (hit.display_name !== off.display_name || JSON.stringify(hit.metadata ?? null) !== JSON.stringify(off.metadata ?? null)) differs.push("name or metadata");
+      for (const [i, pk] of rcPackages.entries()) {
+        const ph = ourPkgs.find((x) => x.lookup_key === pk.lookup_key);
+        map.packages[pk.id] = { id: ph?.id ?? o.previous?.packages[pk.id]?.id ?? null, lookupKey: pk.lookup_key };
+        if (!ph) { if (!differs.includes("packages")) differs.push("packages"); continue; }
+        report.packages.matched++;
+        if (ph.display_name !== pk.display_name || ph.position !== (pk.position ?? i)) { if (!differs.includes("package names or positions")) differs.push("package names or positions"); }
+        // A product this run added (for an app added since) joins the package when the package has none for its app yet.
+        const rcProducts = await packageProducts(pk);
+        const apps = new Set((ph.products?.items ?? []).map((x) => x.product.app_id));
+        const attach = rcProducts.flatMap((x) => {
+          const added = ourProducts.find((y) => y.id === map.products[x.product.id]?.id && madeProducts.has(y.id));
+          return added && !apps.has(added.app_id) ? [{ product_id: added.id, eligibility_criteria: x.eligibility_criteria }] : [];
+        });
+        const pair = (id: string | null | undefined, elig: string) => `${id ?? "(not in RevenueDot)"}:${elig}`;
+        const theirs = new Set(rcProducts.map((x) => pair(map.products[x.product.id]?.id, x.eligibility_criteria)));
+        const ours2 = new Set([...(ph.products?.items ?? []).map((x) => pair(x.product.id, x.eligibility_criteria)), ...attach.map((x) => pair(x.product_id, x.eligibility_criteria))]);
+        if (theirs.size !== ours2.size || [...theirs].some((x) => !ours2.has(x))) { if (!differs.includes("package products")) differs.push("package products"); }
+        if (attach.length) {
+          try {
+            await write(() => rd.post(`/packages/${ph.id}/actions/attach_products`, { products: attach }));
+            report.packages.updated++;
+          } catch (err) {
+            addProblem(problems, { kind: "note", message: `Package ${pk.lookup_key} in offering ${off.lookup_key}: could not attach products (${err instanceof Error ? err.message : err}).` });
+          }
+        }
+      }
+      if (off.state === "inactive" && hit.state !== "inactive") differs.push("archived state");
+      if (differs.length) kept(`Offering ${off.lookup_key}: its ${differs.join(", ")} differ from RevenueCat; kept RevenueDot's. A re-run never changes an offering RevenueDot already has.`);
+      continue;
+    }
     if (hit) {
       report.offerings.matched++;
       const changed = hit.display_name !== off.display_name || JSON.stringify(hit.metadata ?? null) !== JSON.stringify(off.metadata ?? null);
       if (changed) { await write(() => rd.post(`/offerings/${hit!.id}`, { display_name: off.display_name, metadata: off.metadata ?? null })); report.offerings.updated++; }
     } else {
-      hit = (await write(() => rd.post<typeof ourOfferings[number]>("/offerings", { lookup_key: off.lookup_key, display_name: off.display_name, metadata: off.metadata ?? null }))) ?? undefined;
+      hit = (await created("offerings", off.id, () => rd.post<typeof ourOfferings[number]>("/offerings", { lookup_key: off.lookup_key, display_name: off.display_name, metadata: off.metadata ?? null }))) ?? undefined;
       report.offerings.created++;
+      made = true;
     }
     map.offerings[off.id] = { id: hit?.id ?? null, lookupKey: off.lookup_key };
     const ourPkgs = hit?.packages?.items ?? [];
-    for (const [i, pk] of (await rc.packages(off.id)).entries()) {
+    for (const [i, pk] of rcPackages.entries()) {
       let ph = ourPkgs.find((x) => x.lookup_key === pk.lookup_key);
       const position = pk.position ?? i;
       if (ph) {
@@ -176,11 +296,11 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
         report.packages.created++;
       }
       map.packages[pk.id] = { id: ph?.id ?? null, lookupKey: pk.lookup_key };
-      const rcProducts = pk.products?.next_page ? await rc.packageProducts(pk.id) : pk.products?.items ?? await rc.packageProducts(pk.id);
+      const rcProducts = await packageProducts(pk);
       const have = new Map((ph?.products?.items ?? []).map((x) => [x.product.id, x.eligibility_criteria]));
       const attach = rcProducts.flatMap((x) => {
         const id = map.products[x.product.id]?.id;
-        return id && have.get(id) !== x.eligibility_criteria ? [{ product_id: id, eligibility_criteria: x.eligibility_criteria }] : [];
+        return attachable(id) && have.get(id) !== x.eligibility_criteria ? [{ product_id: id, eligibility_criteria: x.eligibility_criteria }] : [];
       });
       if (attach.length && ph) {
         try {
@@ -190,13 +310,19 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
         }
       }
     }
-    if (hit && off.state === "inactive" && hit.state !== "inactive" && !off.is_current) await write(() => rd.post(`/offerings/${hit!.id}/actions/archive`, {}));
+    if (hit && off.state === "inactive" && hit.state !== "inactive" && !off.is_current && (!keep || made)) await write(() => rd.post(`/offerings/${hit!.id}/actions/archive`, {}));
   }
+  // The current offering follows RevenueCat on a first import. On a re-run it is set only when RevenueDot has none yet:
+  // a current offering chosen in RevenueDot stays current.
   const current = rcOfferings.find((x) => x.is_current);
   const ourCurrent = current ? map.offerings[current.id]?.id : null;
-  if (current && ourCurrent && !ourOfferings.find((x) => x.id === ourCurrent)?.is_current) {
-    await write(() => rd.post(`/offerings/${ourCurrent}`, { is_current: true }));
-    report.offerings.updated++;
+  const rdCurrent = ourOfferings.find((x) => x.is_current);
+  if (current && rdCurrent?.lookup_key !== current.lookup_key) {
+    if (keep && rdCurrent) kept(`RevenueDot's current offering is ${rdCurrent.lookup_key}, RevenueCat's is ${current.lookup_key}; kept RevenueDot's.`);
+    else if (ourCurrent && !gone.has(ourCurrent)) {
+      await write(() => rd.post(`/offerings/${ourCurrent}`, { is_current: true }));
+      report.offerings.updated++;
+    }
   }
   return { map, report, problems };
 }

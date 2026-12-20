@@ -17,6 +17,9 @@ export interface CatalogMap {
   packages: Record<string, { id: string | null; lookupKey: string }>;
 }
 
+/** RevenueCat ids of catalog objects a run created; cleared when its catalog step finishes. */
+export interface PendingCatalog { products: string[]; entitlements: string[]; offerings: string[] }
+
 export interface ImportState {
   version: 1;
   source: { project: string };
@@ -24,6 +27,8 @@ export interface ImportState {
   startedAt: string;
   updatedAt: string;
   catalog: CatalogMap & { done: boolean };
+  /** Objects the running (or a stopped) catalog step created; the next run finishes their attachments and packages. */
+  catalogPending?: PendingCatalog;
   customers: {
     /** Full passes over the source's customer list; a re-run after a complete pass starts the next one. */
     pass: number;

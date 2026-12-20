@@ -152,13 +152,15 @@ describe("POST /v2/projects/{id}/import/customers", () => {
     expect(bad.body.type).toBe("parameter_error");
   });
 
-  it("status counts customers, subscriptions and Google chains still waiting for a purchase token", async () => {
+  it("status counts customers, subscriptions and Google chains still waiting for a purchase token, and says when the first import ran", async () => {
+    const before = await call("GET", "/v2/projects/{project_id}/import/status", {}, { ext: true });
+    expect(before.body).toMatchObject({ customers: 0, imported_at: null });
     await call("POST", IMPORT, {}, { ext: true, json: { customers: [
       testStoreCustomer(),
       { id: "droid", subscriptions: [{ app_id: "app_play", store: "play_store", product_identifier: "pro:monthly", starts_at: T, current_period_starts_at: T, current_period_ends_at: MONTH_LATER, status: "active", store_subscription_identifier: "GPA.1234-5678-9012-34567" }] },
     ] } });
     const status = await call("GET", "/v2/projects/{project_id}/import/status", {}, { ext: true });
-    expect(status.body).toEqual({ object: "import_status", customers: 2, subscriptions: 2, needs_token_refresh: 1, needs_token_refresh_by_app: { app_play: 1 } });
+    expect(status.body).toEqual({ object: "import_status", customers: 2, subscriptions: 2, needs_token_refresh: 1, needs_token_refresh_by_app: { app_play: 1 }, imported_at: expect.any(Number) });
   });
 
   it("App Store billing plans: product:monthly is split into product and plan, product:upFront is the bare product", async () => {

@@ -16,7 +16,11 @@ export interface StoreChain {
   id: string; store: string; product_identifier: string; store_key: string; original_transaction_id: string | null; store_transaction_id: string | null;
   access_ends_at: number | null; customer_id: string; app_user_ids: string[]; owner_seen_in_app: boolean;
 }
-export interface ImportStatus { customers: number; subscriptions: number; needs_token_refresh: number; needs_token_refresh_by_app: Record<string, number> }
+export interface ImportStatus {
+  customers: number; subscriptions: number; needs_token_refresh: number; needs_token_refresh_by_app: Record<string, number>;
+  /** When the first customers were imported into the project (ms); null before any. Servers before 2026-12-20 leave it out. */
+  imported_at?: number | null;
+}
 
 export class RevenueDotClient {
   readonly base: string;

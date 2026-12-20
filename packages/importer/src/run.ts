@@ -1,7 +1,7 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
 // This file: the import run (catalog, then customers) with its state file and final report.
 // Docs: https://revenuedot.app/docs/migrate
-import type { HttpOptions } from "./http.js";
+import { HttpError, type HttpOptions } from "./http.js";
 import { RevenueCatClient } from "./revenuecat.js";
 import { RevenueDotClient } from "./revenuedot.js";
 import { importCatalog, type CatalogReport } from "./catalog.js";
@@ -52,6 +52,8 @@ export interface ImportReport {
   requestedIds?: number | null;
   /** The catalog was only read, to match ids (`import owners`). */
   catalogReadOnly?: boolean;
+  /** RevenueDot already held an import of this project, so the catalog step only added what was new in RevenueCat. */
+  catalogKeptExisting?: boolean;
 }
 
 export async function runImport(o: ImportOptions): Promise<ImportReport> {
@@ -78,10 +80,36 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
   const save = () => { if (!dryRun && !o.ids) saveState(o.statePath, state!); };
   if (state.customers.after) log(`Resuming pass ${state.customers.pass} after customer ${state.customers.after} (${state.customers.imported} already imported).`);
 
-  // The catalog is cheap and always re-synced, so products or offerings added since the last run come along.
-  log(`Catalog: RevenueCat project ${o.rcProject} -> RevenueDot project ${project.id} (${project.name})${dryRun ? " [dry run]" : ""}`);
-  const catalog = await importCatalog(rc, rd, { dryRun: dryRun || !!o.catalogReadOnly, publicKeys: !o.catalogReadOnly && (o.publicKeys ?? true), log: o.catalogReadOnly ? () => {} : log });
+  // The catalog is cheap and always synced, so products or offerings added since the last run come along. Once an import
+  // has run into this project (RevenueDot says so, or this state file finished a catalog), the catalog in RevenueDot is the
+  // user's: a re-run only adds what is new in RevenueCat and never undoes a change made in RevenueDot.
+  // --restart and --ids still read what the last finished catalog mapped, so objects deleted in RevenueDot stay deleted.
+  const earlier = o.restart || o.ids ? earlierState(o.statePath, o.rcProject, target.project) : state;
+  const previous = earlier?.catalog.done ? earlier.catalog : null;
+  // Only a server without the status endpoint falls back to the state file; any other failure stops the run rather than
+  // risk treating an imported project as new.
+  const status = await rd.importStatus().catch((e) => { if (e instanceof HttpError && e.status === 404) return null; throw e; });
+  const keepExisting = typeof status?.imported_at === "number" || !!previous;
+  log(`Catalog: RevenueCat project ${o.rcProject} -> RevenueDot project ${project.id} (${project.name})${dryRun ? " [dry run]" : ""}${keepExisting && !o.catalogReadOnly ? "; already imported, so only what is new in RevenueCat is added" : ""}`);
+  // --restart starts the customers over but keeps the catalog map, so a run that stops early still knows what was deleted.
+  if (o.restart && previous && !o.ids) state.catalog = { ...previous };
+  const pendingBefore = earlier?.catalogPending ?? null;
+  const catalog = await importCatalog(rc, rd, {
+    dryRun: dryRun || !!o.catalogReadOnly, publicKeys: !o.catalogReadOnly && (o.publicKeys ?? true), log: o.catalogReadOnly ? () => {} : log,
+    keepExisting, previous, noteKept: !o.catalogReadOnly, pending: pendingBefore,
+    // Each object this run creates is saved as pending at once, so a run that stops in the catalog step is finished by the next.
+    onCreated: (kind, rcId) => {
+      const p = (state!.catalogPending ??= { products: [...(pendingBefore?.products ?? [])], entitlements: [...(pendingBefore?.entitlements ?? [])], offerings: [...(pendingBefore?.offerings ?? [])] });
+      if (!p[kind].includes(rcId)) p[kind].push(rcId);
+      save();
+    },
+    onRefused: (kind, rcId) => {
+      const p = state!.catalogPending;
+      if (p) { p[kind] = p[kind].filter((x) => x !== rcId); save(); }
+    },
+  });
   state.catalog = { ...catalog.map, done: true };
+  delete state.catalogPending;
   for (const p of catalog.problems) addProblem(state.problems, p);
   save();
   const c = catalog.report;
@@ -90,7 +118,15 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
   const { googleWithoutToken } = await importCustomers(rc, rd, catalog.map, state, {
     dryRun, concurrency: o.concurrency ?? 4, pageSize: o.pageSize, limit: o.limit, ids: o.ids, tokens: o.tokens, emitEvents: o.emitEvents, keepStored: o.keepStored, save, log, progress,
   });
-  return { dryRun, source: o.rcProject, target, catalog: catalog.report, customers: state.customers, googleWithoutToken, problems: state.problems, statePath: dryRun || o.ids ? null : o.statePath, requestedIds: o.ids ? new Set(o.ids).size : null, catalogReadOnly: !!o.catalogReadOnly };
+  return { dryRun, source: o.rcProject, target, catalog: catalog.report, customers: state.customers, googleWithoutToken, problems: state.problems, statePath: dryRun || o.ids ? null : o.statePath, requestedIds: o.ids ? new Set(o.ids).size : null, catalogReadOnly: !!o.catalogReadOnly, catalogKeptExisting: keepExisting };
+}
+
+/** The state file of an earlier run into the same projects, read only (`--ids` never writes it). */
+function earlierState(path: string, rcProject: string, rdProject: string): ImportState | null {
+  try {
+    const s = loadState(path);
+    return s && s.source.project === rcProject && s.target.project === rdProject ? s : null;
+  } catch { return null; }
 }
 
 export function formatReport(r: ImportReport): string {
@@ -102,6 +138,7 @@ export function formatReport(r: ImportReport): string {
   const line = (name: string, x: { created: number; matched: number; updated: number }) => `  ${name.padEnd(14)} ${x.created} ${verb}, ${x.matched} already there${x.updated ? `, ${x.updated} updated` : ""}`;
   if (r.catalogReadOnly) out.push(`  Only read, to match ids: ${r.catalog.products.matched} products and ${r.catalog.apps.matched} apps matched; nothing created or changed, SDK keys untouched`);
   else {
+    if (r.catalogKeptExisting) out.push("  Already imported before: only what is new in RevenueCat is added; nothing RevenueDot already has is changed");
     out.push(line("Apps", r.catalog.apps), line("Products", r.catalog.products), line("Entitlements", r.catalog.entitlements), line("Offerings", r.catalog.offerings), line("Packages", r.catalog.packages));
     out.push(`  ${"SDK keys".padEnd(14)} ${r.catalog.publicKeys.updated} kept (existing app builds keep working with RevenueDot)`);
   }
