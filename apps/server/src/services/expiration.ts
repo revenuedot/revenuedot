@@ -100,7 +100,7 @@ export async function settlePendingChain(db: DB, subscriptionId: string, before:
 /** Import marks a failed import left behind: settled as of the import's write (`updated_at`). */
 async function settleStaleImportMarks(db: DB, limit: number): Promise<number> {
   const stale = await db.select({ id: S.id, at: S.updatedAt }).from(S)
-    .where(and(eq(S.expiredEventAt, IMPORT_PENDING), sql`${S.updatedAt} < ${new Date(Date.now() - IMPORT_STALE_MS).toISOString()}::timestamptz`)).limit(limit);
+    .where(and(eq(S.expiredEventAt, IMPORT_PENDING), sql`${S.updatedAt} < ${new Date(Date.now() - IMPORT_STALE_MS).toISOString()}::timestamptz`, notMoving(S.projectId))).limit(limit);
   for (const s of stale) await settlePendingChain(db, s.id, s.at, IMPORT_PENDING);
   return stale.length;
 }
