@@ -81,12 +81,19 @@ Cloud:
    (105 missing). So another system's ids are read from Apple directly:
    `POST /v2/projects/{id}/apps/{app_id}/actions/import_apple_transactions` takes up to 25
    `{ transaction_id, app_user_id? }` (any transaction of the purchase) and, for each, reads Get Transaction History and
-   Get All Subscription Statuses, then applies the chain's latest period like the replay does: quietly (no webhooks,
-   integrations or first-sale emails; events at Apple's dates; sales marked `store_history`), and records each earlier
-   period's sale once (a real refund too; an upgrade's prorated refund is not itemized by Apple, so it is not). Apple's
-   current state is the newest, so it replaces what is stored. A chain that has ended by now gets its EXPIRATION,
-   delivered nowhere; one still running goes back to the expiry sweep. Only the named purchase is applied, not the
-   rest of the customer's history.
+   Get All Subscription Statuses, then applies the chain's latest period and records each earlier period's sale once
+   (a real refund too; an upgrade's prorated refund is not itemized by Apple, so it is not). Only the named purchase is
+   applied, not the rest of the customer's history. Stored detection times (`unsubscribe_detected_at`,
+   `billing_issues_detected_at`) are kept, as a notification keeps them.
+   - **History or news.** What Apple can no longer announce is history, applied like the replay: quietly (no webhooks,
+     integrations or first-sale emails; events at Apple's dates; sales marked `store_history`). A period billed within
+     Apple's retry window (7 days: Apple retries an undelivered notification 1, 12, 24, 48 and 72 hours apart), or a
+     change to the period RevenueDot already has (auto-renew, billing, refund), is news: applied live, as the
+     notification would be, so the notification that follows finds it applied and nothing is lost or announced twice.
+   - **Expiry.** A quiet write marks the period `IMPORT_PENDING` (epoch + 1 ms) and the import settles it right after:
+     a chain that has ended by now gets its EXPIRATION, delivered nowhere; one still running goes back to the expiry
+     sweep. The tick's settle of a replay's leftovers never takes an import's mark, except one a failed import left for
+     over 10 minutes (settled as of that write).
    - The customer: the chain's owner stays, unless it is an anonymous customer no app ever used (no SDK version, app
      version or platform seen: the replay made it), which is merged into `app_user_id`, even an anonymous one. A merge
      that creates the named customer dates it at Apple's time, so it never counts as seen today. An unknown purchase is
@@ -113,7 +120,9 @@ carries on; the first saved key queues a run, the API returns the open one and r
 silent chain once per period and leaves alone chains Apple reported on, sandbox chains and apps mid-replay.
 `packages/importer/test/apple-history.test.ts`: the CLI.
 `apps/server/test/apple-transactions.test.ts`: an annual subscriber outside the 180 days is created on the named
-customer with every sale, quietly, and a second run changes nothing; a chain moves off an unused anonymous customer and
+customer with every sale, quietly, and a second run a minute later changes nothing; a renewal billed within Apple's
+retry window is announced once (its notification adds nothing); a stored auto-renew-off date is kept; an import's mark
+is left to the import and a stale one settled after 10 minutes; a chain moves off an unused anonymous customer and
 stays with a customer an app used; an ended chain's expiration is quiet and a grace period keeps its billing issue;
 unknown ids and Apple's rate limit; the route's counts, 400, 409 and 422. `packages/importer/test/apple-transactions.test.ts`:
 the CLI's files, the RevenueCat lookup, batching and retries.

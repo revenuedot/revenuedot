@@ -296,9 +296,10 @@ export async function readAppleSubscription(api: AppStoreServerApi, app: AppRow,
  * transaction id"): a subscription chain's latest period with its renewal state (Get Transaction History, then Get All
  * Subscription Statuses), or a one-time purchase, plus the chain's earlier transactions, oldest first, for the sales
  * ledger. Only that purchase: the customer's other purchases in the history are left out. null when Apple does not know
- * the transaction in `env`.
+ * the transaction in `env`. `previousOf` gives the stored chain's detection times, which a status read keeps.
  */
-export async function applePurchaseForTransaction(api: AppStoreServerApi, app: AppRow, transactionId: string, env: AppleEnv, now: Date): Promise<{ purchase: VerifiedPurchase; earlier: AppleTransaction[]; appAccountToken: string | null } | null> {
+export async function applePurchaseForTransaction(api: AppStoreServerApi, app: AppRow, transactionId: string, env: AppleEnv, now: Date,
+  previousOf?: (originalTransactionId: string) => Promise<{ unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null } | null>): Promise<{ purchase: VerifiedPurchase; earlier: AppleTransaction[]; appAccountToken: string | null } | null> {
   const signed = await api.history(env, transactionId);
   if (!signed?.length) return null;
   const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "apple" as const };
@@ -325,7 +326,8 @@ export async function applePurchaseForTransaction(api: AppStoreServerApi, app: A
   }
   const [latest] = latestPerChain(chain);
   // Status 3 is billing retry and 4 grace period; both mean the last renewal failed.
-  const purchase = fromTransaction(latest!, { store, renewal, detectedAt: now, billingIssue: status === 3 || status === 4 ? true : undefined });
+  const previous = previousOf ? await previousOf(named.originalTransactionId) : null;
+  const purchase = fromTransaction(latest!, { store, renewal, detectedAt: now, previous, billingIssue: status === 3 || status === 4 ? true : undefined });
   if (purchase.kind === "subscription") purchase.chainTransactionIds = [...new Set(chain.map((t) => t.transactionId))];
   const earlier = new Map<string, AppleTransaction>();
   for (const t of chain) {

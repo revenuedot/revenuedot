@@ -5,13 +5,14 @@ import type { Deps } from "../src/context.js";
 import { createSecretKey } from "../src/services/auth.js";
 import { importAppleTransactions } from "../src/services/apple-transactions.js";
 import { HISTORY_SOURCE } from "../src/services/purchases.js";
+import { IMPORT_PENDING, settleOrphanedPending } from "../src/services/expiration.js";
 import { withStoreSecrets } from "../src/services/store-secrets.js";
 import { tick } from "../src/services/tick.js";
 import { defaultStores } from "../src/stores/index.js";
 import { createAppleStore, setAppleRootsForTesting } from "../src/stores/apple/index.js";
 import type { FetchFn } from "../src/stores/apple/api.js";
 import type { AppleRenewalInfo, AppleTransaction } from "../src/stores/apple/map.js";
-import { APP_ID, DAY, T0, appleHarness, makeP8, makePki, renewalInfo, signJws, transaction, type AppleHarness, type Pki } from "./apple-fixtures.js";
+import { APP_ID, DAY, T0, appleHarness, makeP8, makePki, notificationBody, renewalInfo, signJws, transaction, type AppleHarness, type Pki } from "./apple-fixtures.js";
 import { TEST_ENCRYPTION_KEY } from "./store-secret-helpers.js";
 
 let pki: Pki;
@@ -103,6 +104,8 @@ describe("importing App Store purchases by transaction id", () => {
     expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
     const events = (await h.db.select().from(schema.events)).length;
 
+    // A minute later Apple signs the same state anew: nothing changed.
+    h.setNow(NOW + 60_000);
     const [again] = await importAppleTransactions(deps, app, [{ transaction_id: "7000000001", app_user_id: "user-42" }]);
     expect(again).toMatchObject({ status: "unchanged", sales_added: 0, customer_id: r!.customer_id });
     expect(await txns(h)).toHaveLength(2);
@@ -174,6 +177,68 @@ describe("importing App Store purchases by transaction id", () => {
     const res = await importAppleTransactions(deps, app, [{ transaction_id: "7500000001", app_user_id: "a" }, { transaction_id: "7000000002", app_user_id: "a" }]);
     expect(res.map((r) => [r.transaction_id, r.status, r.retryable])).toEqual([["7500000001", "failed", true], ["7000000002", "failed", true]]);
     expect(await subs(h)).toEqual([]);
+  });
+});
+
+describe("what Apple may still announce is news", () => {
+  it("applies a renewal billed within Apple's retry window live, so its notification adds nothing", async () => {
+    const w2 = transaction({ transactionId: "7600000002", originalTransactionId: "7600000001", productId: "pro_annual", originalPurchaseDate: NOW - 365 * DAY - 3 * DAY, purchaseDate: NOW - 3 * DAY, expiresDate: NOW + 362 * DAY, signedDate: NOW - 3 * DAY });
+    const w1 = transaction({ transactionId: "7600000001", productId: "pro_annual", originalPurchaseDate: NOW - 368 * DAY, purchaseDate: NOW - 368 * DAY, expiresDate: NOW - 3 * DAY, signedDate: NOW - 368 * DAY });
+    const acct: Account = { txs: [w1], status: { "7600000001": { status: 1 } } };
+    const mock = mockApple([acct]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW - 4 * DAY);
+    const deps = depsOf(h, mock.fetch);
+    const app = await appRow(h, deps);
+    await importAppleTransactions(deps, app, [{ transaction_id: "7600000001", app_user_id: "u-w" }]);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+    // Apple renewed it 3 days ago and the notification has not been applied yet.
+    acct.txs.push(w2);
+    h.setNow(NOW);
+    const [r] = await importAppleTransactions(deps, app, [{ transaction_id: "7600000001", app_user_id: "u-w" }]);
+    expect(r).toMatchObject({ status: "updated", active: true, expires_at: NOW + 362 * DAY });
+    const renewal = (await h.db.select().from(schema.events)).find((e) => e.type === "RENEWAL");
+    expect(renewal).toBeTruthy();
+    expect((await h.db.select().from(schema.webhookDeliveries)).some((d) => d.eventId === renewal!.id)).toBe(true);
+    expect((await txns(h)).find((x) => x.storeTransactionId === "7600000002")!.source).not.toBe(HISTORY_SOURCE);
+    const deliveries = (await h.db.select().from(schema.webhookDeliveries)).length;
+    const body = await notificationBody(pki, "DID_RENEW", undefined, w2, renewalInfo({ originalTransactionId: "7600000001", productId: "pro_annual", autoRenewProductId: "pro_annual" }), { signedDate: NOW - 3 * DAY + 1000 });
+    expect((await h.notify(body)).status).toBe(200);
+    expect((await h.db.select().from(schema.webhookDeliveries)).length).toBe(deliveries);
+  });
+
+  it("keeps when the stored chain's auto-renew was turned off", async () => {
+    const off = renewalInfo({ originalTransactionId: "7000000001", productId: "pro_annual", autoRenewProductId: "pro_annual", autoRenewStatus: 0 });
+    const mock = mockApple([{ txs: [y1, y2], status: { "7000000001": { status: 1, renewal: off } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const app = await appRow(h, deps);
+    await importAppleTransactions(deps, app, [{ transaction_id: "7000000002", app_user_id: "user-42" }]);
+    const first = (await subs(h))[0]!.unsubscribeDetectedAt;
+    expect(first).not.toBeNull();
+    h.setNow(NOW + 5 * DAY);
+    const [again] = await importAppleTransactions(deps, app, [{ transaction_id: "7000000002", app_user_id: "user-42" }]);
+    expect(again!.status).toBe("unchanged");
+    expect((await subs(h))[0]!.unsubscribeDetectedAt).toEqual(first);
+  });
+
+  it("leaves an import's own mark to the import, and settles one a failed import left after 10 minutes", async () => {
+    const mock = mockApple([{ txs: [y1, y2], status: { "7000000001": { status: 1 } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "7000000002" }]);
+    const [row] = await subs(h);
+    // As if the import had stopped between its write and its settle.
+    await h.db.update(schema.subscriptions).set({ expiredEventAt: IMPORT_PENDING, updatedAt: new Date() }).where(eq(schema.subscriptions.id, row!.id));
+    await settleOrphanedPending(h.db);
+    expect((await subs(h))[0]!.expiredEventAt).toEqual(IMPORT_PENDING);
+    await h.db.update(schema.subscriptions).set({ updatedAt: new Date(Date.now() - 11 * 60_000) }).where(eq(schema.subscriptions.id, row!.id));
+    await settleOrphanedPending(h.db);
+    // Still running: back to the expiry sweep.
+    expect((await subs(h))[0]!.expiredEventAt).toBeNull();
   });
 });
 

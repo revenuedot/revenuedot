@@ -14,6 +14,13 @@ const S = subscriptions;
  */
 export const REPLAY_PENDING = new Date(0);
 export const isPending = (d: Date | null | undefined) => !!d && d.getTime() === REPLAY_PENDING.getTime();
+/**
+ * The mark an import by transaction id (services/apple-transactions.ts) gives a period it writes quietly, until it settles
+ * it right after: unlike REPLAY_PENDING, a tick's settle of a replay's leftovers leaves it alone, except one an import
+ * left behind (it failed mid-way) for over 10 minutes.
+ */
+export const IMPORT_PENDING = new Date(1);
+const IMPORT_STALE_MS = 10 * 60_000;
 
 /** No open import of notification history for the app. */
 const notReplaying = (appId: AnyColumn | SQL): SQL =>
@@ -77,17 +84,25 @@ export async function settleReplayedChains(db: DB, appId: string | null, before:
  * so no later notification of it is coming): a period that ended by `before` gets its EXPIRATION, dated at its end and
  * delivered nowhere; any other goes back to the sweep. Returns whether an EXPIRATION was recorded.
  */
-export async function settlePendingChain(db: DB, subscriptionId: string, before: Date): Promise<boolean> {
-  const [s] = await db.select().from(S).where(and(eq(S.id, subscriptionId), eq(S.expiredEventAt, REPLAY_PENDING)));
+export async function settlePendingChain(db: DB, subscriptionId: string, before: Date, mark: Date = IMPORT_PENDING): Promise<boolean> {
+  const [s] = await db.select().from(S).where(and(eq(S.id, subscriptionId), eq(S.expiredEventAt, mark)));
   if (!s) return false;
   const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
   const history = !!end && !s.refundedAt && end <= before;
   let recorded = false;
   await db.transaction(async (tx) => {
-    const [claimed] = await tx.update(S).set({ expiredEventAt: history ? end : null }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, REPLAY_PENDING))).returning({ id: S.id });
+    const [claimed] = await tx.update(S).set({ expiredEventAt: history ? end : null }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, mark))).returning({ id: S.id });
     if (claimed && history) { await recordExpiration(tx as unknown as DB, s, before, { deliver: false, at: end! }); recorded = true; }
   });
   return recorded;
+}
+
+/** Import marks a failed import left behind: settled as of the import's write (`updated_at`). */
+async function settleStaleImportMarks(db: DB, limit: number): Promise<number> {
+  const stale = await db.select({ id: S.id, at: S.updatedAt }).from(S)
+    .where(and(eq(S.expiredEventAt, IMPORT_PENDING), sql`${S.updatedAt} < ${new Date(Date.now() - IMPORT_STALE_MS).toISOString()}::timestamptz`)).limit(limit);
+  for (const s of stale) await settlePendingChain(db, s.id, s.at, IMPORT_PENDING);
+  return stale.length;
 }
 
 /**
@@ -97,8 +112,9 @@ export async function settlePendingChain(db: DB, subscriptionId: string, before:
  * any other goes back to the sweep.
  */
 export async function settleOrphanedPending(db: DB, limit = 100): Promise<number> {
+  const imports = await settleStaleImportMarks(db, limit);
   const orphans = await db.select({ id: S.id }).from(S).where(and(eq(S.expiredEventAt, REPLAY_PENDING), notReplaying(S.appId), notMoving(S.projectId))).limit(limit);
-  if (!orphans.length) return 0;
+  if (!orphans.length) return imports;
   let n = 0;
   const H = schema.appleHistoryImports;
   const cutoffs = new Map<string, Date | null>();
@@ -119,5 +135,5 @@ export async function settleOrphanedPending(db: DB, limit = 100): Promise<number
     });
     n++;
   }
-  return n;
+  return n + imports;
 }

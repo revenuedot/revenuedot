@@ -6,7 +6,7 @@ import { AppleApiClientError, AppleRateLimitError, type AppleEnv } from "../stor
 import { appleApiFor, applePurchaseForTransaction, appleStoreOf } from "../stores/apple/index.js";
 import { fromTransaction } from "../stores/apple/map.js";
 import type { VerifiedPurchase, VerifiedSubscription } from "../stores/types.js";
-import { settlePendingChain } from "./expiration.js";
+import { IMPORT_PENDING, settlePendingChain } from "./expiration.js";
 import { applyFromStore, recordPastRefund, recordPastSale } from "./purchases.js";
 
 /**
@@ -17,9 +17,11 @@ import { applyFromStore, recordPastRefund, recordPastSale } from "./purchases.js
  *
  * - Each id may be any transaction of the purchase: the chain's latest period and renewal state come from Get Transaction
  *   History and Get All Subscription Statuses; the chain's earlier periods go into the sales ledger once.
- * - Quiet, like the history replay: no webhooks, integrations or first-sale emails; events are dated at Apple's dates and
- *   sales are marked `store_history`. A chain that has ended by now gets its EXPIRATION, delivered nowhere; one still
- *   running is left to the expiry sweep, which announces its end when it comes.
+ * - History is quiet, like the history replay: no webhooks, integrations or first-sale emails; events are dated at
+ *   Apple's dates and sales are marked `store_history`. A chain that has ended by now gets its EXPIRATION, delivered
+ *   nowhere; one still running is left to the expiry sweep, which announces its end when it comes. What Apple may still
+ *   announce (a period billed within its 7-day retry window, or a change to the period RevenueDot already has) is news
+ *   and is applied live, as the notification would be.
  * - The customer: the chain's current owner stays, unless it is an anonymous customer no app ever used (the history
  *   replay made it), which is merged into `app_user_id`. An unknown purchase is created on `app_user_id` (created if
  *   new), else on the transaction's appAccountToken, else on a new anonymous customer.
@@ -109,65 +111,95 @@ export async function importAppleTransactions(deps: Deps, app: AppRecord, items:
   return [...seen.keys()].map((id) => results.get(id) ?? blank(id));
 }
 
+/**
+ * Apple retries an undelivered notification for about 6.5 days (1, 12, 24, 48 and 72 hours apart), so a period billed
+ * more recently may still be announced by one.
+ */
+const LIVE_WINDOW_MS = 7 * 86_400_000;
+
 async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, it: TransactionItem, env: AppleEnv): Promise<ItemResult> {
   const { db } = deps;
   const now = deps.now();
-  const found = await applePurchaseForTransaction(api, app, it.transaction_id, env, now);
+  const store = appleStoreOf(app);
+  // A status read keeps the stored detection times (the SDK's unsubscribeDetectedAt), as a notification does.
+  const previousOf = async (original: string) => {
+    const [row] = await db.select({ u: S.unsubscribeDetectedAt, b: S.billingIssuesDetectedAt }).from(S)
+      .where(and(eq(S.projectId, app.projectId), eq(S.store, store), eq(S.storeKey, original))).limit(1);
+    return row ? { unsubscribeDetectedAt: row.u, billingIssuesDetectedAt: row.b } : null;
+  };
+  const found = await applePurchaseForTransaction(api, app, it.transaction_id, env, now, previousOf);
   if (!found) return { ...blank(it.transaction_id), status: "not_found", error: `The App Store (${env}) has no transaction ${it.transaction_id}.` };
   const p = found.purchase;
   const before = await stored(db, app.projectId, p);
-  await applyFromStore(db, {
-    projectId: app.projectId, appId: app.id, purchase: p, now, createIfUnknown: true, quiet: true, at: p.purchaseDate,
-    appUserIdHint: it.app_user_id || found.appAccountToken || null, adoptUnusedOwner: !!it.app_user_id, fetch: deps.fetch,
-  });
-  const after = await stored(db, app.projectId, p);
-  if (!after) return { ...blank(it.transaction_id), status: "failed", error: "The purchase could not be saved." };
+  // History only for what Apple can no longer announce. A period billed within Apple's retry window, or a change to the
+  // period RevenueDot already has (auto-renew, billing, refund), is news: applied live, as a notification would be, so the
+  // notification that follows finds it applied and nothing is lost or announced twice.
+  const live = p.purchaseDate.getTime() > now.getTime() - LIVE_WINDOW_MS || (!!before && before.transactionId === p.storeTransactionId);
   let sales = 0;
-  if (p.kind === "subscription" && found.earlier.length) {
-    const store = appleStoreOf(app);
-    const ids = found.earlier.map((t) => t.transactionId);
-    const have = new Set((await db.select({ id: schema.transactions.storeTransactionId }).from(schema.transactions).where(and(
-      eq(schema.transactions.projectId, app.projectId), eq(schema.transactions.store, store), inArray(schema.transactions.storeTransactionId, ids),
-      inArray(schema.transactions.kind, ["purchase", "renewal", "trial"]),
-    ))).map((r) => r.id));
-    for (const t of found.earlier) {
-      if (!have.has(t.transactionId)) {
-        const past = fromTransaction(t, { store, detectedAt: now }) as VerifiedSubscription;
-        if (await recordPastSale(db, { projectId: app.projectId, customerId: after.customerId, appId: app.id, purchase: past, now, fetch: deps.fetch })) sales++;
+  try {
+    await applyFromStore(db, {
+      projectId: app.projectId, appId: app.id, purchase: p, now, createIfUnknown: true, fetch: deps.fetch,
+      appUserIdHint: it.app_user_id || found.appAccountToken || null, adoptUnusedOwner: !!it.app_user_id, customerSince: p.purchaseDate,
+      ...(live ? {} : { quiet: true, at: p.purchaseDate, pendingMark: IMPORT_PENDING }),
+    });
+    const owner = await stored(db, app.projectId, p);
+    if (!owner) return { ...blank(it.transaction_id), status: "failed", error: "The purchase could not be saved." };
+    if (p.kind === "subscription" && found.earlier.length) {
+      const ids = found.earlier.map((t) => t.transactionId);
+      const have = new Set((await db.select({ id: schema.transactions.storeTransactionId }).from(schema.transactions).where(and(
+        eq(schema.transactions.projectId, app.projectId), eq(schema.transactions.store, store), inArray(schema.transactions.storeTransactionId, ids),
+        inArray(schema.transactions.kind, ["purchase", "renewal", "trial"]),
+      ))).map((r) => r.id));
+      for (const t of found.earlier) {
+        if (!have.has(t.transactionId)) {
+          const past = fromTransaction(t, { store, detectedAt: now }) as VerifiedSubscription;
+          if (await recordPastSale(db, { projectId: app.projectId, customerId: owner.customerId, appId: app.id, purchase: past, now, fetch: deps.fetch })) sales++;
+        }
+        // An upgrade ends the old period early with a prorated refund Apple does not itemize: only a real refund leaves revenue.
+        if (t.revocationDate && !t.isUpgraded) await recordPastRefund(db, { projectId: app.projectId, store, storeTransactionId: t.transactionId, at: new Date(t.revocationDate), now, notCurrent: true });
       }
-      // An upgrade ends the old period early with a prorated refund Apple does not itemize: only a real refund leaves revenue.
-      if (t.revocationDate && !t.isUpgraded) await recordPastRefund(db, { projectId: app.projectId, store, storeTransactionId: t.transactionId, at: new Date(t.revocationDate), now, notCurrent: true });
+    }
+  } finally {
+    // The import's own mark is settled at once, also when a step after the write failed: an ended chain gets its quiet
+    // EXPIRATION, a running one goes back to the expiry sweep.
+    if (!live && p.kind === "subscription") {
+      try {
+        const row = await stored(db, app.projectId, p);
+        if (row) await settlePendingChain(db, row.id, now, IMPORT_PENDING);
+      } catch (e) { console.error(`apple transaction import ${it.transaction_id}: settling its mark failed`, e); }
     }
   }
-  if (p.kind === "subscription") await settlePendingChain(db, after.id, now);
   const final = (await stored(db, app.projectId, p))!;
-  const [owner] = await db.select({ id: schema.customers.id, original: schema.customers.originalAppUserId }).from(schema.customers).where(eq(schema.customers.id, final.customerId));
   const aliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, final.customerId));
+  const [owner] = await db.select({ original: schema.customers.originalAppUserId }).from(schema.customers).where(eq(schema.customers.id, final.customerId));
   const appUserId = it.app_user_id && aliases.some((a) => a.a === it.app_user_id) ? it.app_user_id : aliases.find((a) => !a.a.startsWith("$RCAnonymousID:"))?.a ?? owner?.original ?? null;
-  const end = final.end;
   return {
     transaction_id: it.transaction_id,
-    status: !before ? "created" : before.updatedAt.getTime() !== final.updatedAt.getTime() || before.customerId !== final.customerId || sales > 0 ? "updated" : "unchanged",
+    // Apple signs every status read anew, so a write always happens: what changed is the stored state, not updated_at.
+    status: !before ? "created" : before.state !== final.state || sales > 0 ? "updated" : "unchanged",
     original_transaction_id: p.kind === "subscription" ? p.storeKey : null, product_identifier: p.productIdentifier,
-    customer_id: final.customerId, app_user_id: appUserId, expires_at: end?.getTime() ?? null,
-    active: p.kind === "subscription" ? !final.refunded && (!end || end > now) : !final.refunded,
+    customer_id: final.customerId, app_user_id: appUserId, expires_at: final.end?.getTime() ?? null,
+    active: p.kind === "subscription" ? !final.refunded && (!final.end || final.end > now) : !final.refunded,
     sales_added: sales, error: null, retryable: false,
   };
 }
 
-/** The stored row of the purchase (a chain by any of its ids), with what the result reports. */
+const t = (d: Date | null | undefined) => d?.getTime() ?? null;
+
+/** The stored row of the purchase (a chain by any of its ids): its owner, access end and a digest of its state. */
 async function stored(db: Deps["db"], projectId: string, p: VerifiedPurchase) {
   if (p.kind === "subscription") {
     const ids = p.chainTransactionIds?.length ? p.chainTransactionIds : [p.storeTransactionId];
-    const [row] = await db.select({ id: S.id, customerId: S.customerId, updatedAt: S.updatedAt, expires: S.expiresDate, grace: S.gracePeriodExpiresDate, refundedAt: S.refundedAt })
-      .from(S).where(and(eq(S.projectId, projectId), eq(S.store, p.store), or(eq(S.storeKey, p.storeKey), eq(S.originalTransactionId, p.storeKey), inArray(S.storeTransactionId, ids))))
+    const [row] = await db.select().from(S)
+      .where(and(eq(S.projectId, projectId), eq(S.store, p.store), or(eq(S.storeKey, p.storeKey), eq(S.originalTransactionId, p.storeKey), inArray(S.storeTransactionId, ids))))
       .orderBy(sql`(${S.storeKey} = ${p.storeKey}) desc`).limit(1);
     if (!row) return null;
-    const end = row.grace && row.expires && row.grace > row.expires ? row.grace : row.expires;
-    return { id: row.id, customerId: row.customerId, updatedAt: row.updatedAt, end, refunded: !!row.refundedAt };
+    const end = row.gracePeriodExpiresDate && row.expiresDate && row.gracePeriodExpiresDate > row.expiresDate ? row.gracePeriodExpiresDate : row.expiresDate;
+    const state = JSON.stringify([row.customerId, row.storeKey, row.storeTransactionId, row.productIdentifier, row.periodType, row.ownershipType, row.autoRenewProductId,
+      t(row.expiresDate), t(row.gracePeriodExpiresDate), t(row.refundedAt), t(row.unsubscribeDetectedAt), t(row.billingIssuesDetectedAt), t(row.expiredEventAt)]);
+    return { id: row.id, customerId: row.customerId, transactionId: row.storeTransactionId, end, refunded: !!row.refundedAt, state };
   }
-  // One-time purchases have no updated_at: the store version Apple signed (and the refund) say whether it changed.
-  const [row] = await db.select({ id: N.id, customerId: N.customerId, version: N.storeVersion, refundedAt: N.refundedAt }).from(N)
-    .where(and(eq(N.projectId, projectId), eq(N.store, p.store), eq(N.storeTransactionId, p.storeTransactionId))).limit(1);
-  return row ? { id: row.id, customerId: row.customerId, updatedAt: new Date((row.version?.getTime() ?? 0) + (row.refundedAt ? 1 : 0)), end: null as Date | null, refunded: !!row.refundedAt } : null;
+  const [row] = await db.select().from(N).where(and(eq(N.projectId, projectId), eq(N.store, p.store), eq(N.storeTransactionId, p.storeTransactionId))).limit(1);
+  if (!row) return null;
+  return { id: row.id, customerId: row.customerId, transactionId: row.storeTransactionId, end: null as Date | null, refunded: !!row.refundedAt, state: JSON.stringify([row.customerId, row.productIdentifier, t(row.refundedAt)]) };
 }

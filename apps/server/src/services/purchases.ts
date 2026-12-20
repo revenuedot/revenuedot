@@ -45,6 +45,11 @@ export interface ApplyContext {
   /** With `quiet`: when the store reported this state (Apple's signedDate). Events are dated then; rows are still written now. */
   at?: Date;
   /**
+   * With `quiet`: the mark a written period gets instead of REPLAY_PENDING. An import by transaction id uses IMPORT_PENDING
+   * and settles it itself right after the write, so a tick's settle of a replay's leftovers never takes it first.
+   */
+  pendingMark?: Date;
+  /**
    * Every earlier notification of this chain has been applied (a history replay in order, or a live notification the
    * replay has already caught up past), so a gap before this period is a real lapse.
    */
@@ -145,7 +150,8 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   const runsPast = (t: Date) => p.expiresDate === null || p.expiresDate > t || (!!p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > t);
   const active = runsPast(ctx.now);
   const newPeriod = !!existing && p.purchaseDate > existing.purchaseDate;
-  const mark = ctx.quiet ? (newPeriod || !existing?.expiredEventAt ? REPLAY_PENDING : existing.expiredEventAt)
+  const pending = ctx.pendingMark ?? REPLAY_PENDING;
+  const mark = ctx.quiet ? (newPeriod || !existing?.expiredEventAt ? pending : existing.expiredEventAt)
     : active || isPending(existing?.expiredEventAt) ? null : existing?.expiredEventAt ?? null;
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, storeKey: p.storeKey,
@@ -230,7 +236,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
       storeVersion: sql`GREATEST(${subscriptions.storeVersion}, ${versionSql})`,
       // An ended chain keeps the stored EXPIRATION mark (a request that read the chain before it was set must not clear it);
       // a replay marks it pending when it has none, and a live write hands a pending one back to the sweep.
-      ...(ctx.quiet ? (newPeriod ? {} : { expiredEventAt: sql`coalesce(${subscriptions.expiredEventAt}, ${REPLAY_PENDING.toISOString()}::timestamptz)` })
+      ...(ctx.quiet ? (newPeriod ? {} : { expiredEventAt: sql`coalesce(${subscriptions.expiredEventAt}, ${pending.toISOString()}::timestamptz)` })
         : active ? {} : { expiredEventAt: sql`CASE WHEN ${subscriptions.expiredEventAt} = ${REPLAY_PENDING.toISOString()}::timestamptz THEN NULL ELSE ${subscriptions.expiredEventAt} END` }),
     };
     // Which stored state this request may replace: a newer period always; the same period (same transaction, or the
@@ -777,6 +783,10 @@ type FromStoreOptions = {
    * replay of store history made it) is merged into the hinted customer even when the hint is an anonymous id too.
    */
   adoptUnusedOwner?: boolean;
+  /** A customer created here is first and last seen then (an import: Apple's date), so it never counts as seen in the app today. */
+  customerSince?: Date;
+  /** With `quiet`: see ApplyContext.pendingMark. */
+  pendingMark?: Date;
 };
 
 /** A customer no SDK has ever been seen as: made by a replay of store history or a server-side purchase. */
@@ -821,11 +831,12 @@ async function applyFromStoreOnce(db: DB, opts: FromStoreOptions): Promise<boole
   if (owner && ownerId && opts.appUserIdHint && (!isAnonymous(opts.appUserIdHint) || (opts.adoptUnusedOwner && neverSeenInApp(owner))) && (await isOnlyAnonymous(db, owner.id))) {
     const { getOrCreateCustomer } = await import("../repo/customers.js");
     // Made as of Apple's date when quiet, like a customer a replay creates, so it never counts as seen in the app today.
-    const { customer: target, created: made } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint, opts.quiet && opts.at ? opts.at : now);
+    const { customer: target, created: made } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint, opts.customerSince ?? (opts.quiet && opts.at ? opts.at : now));
     if (target.id !== owner.id) {
       created = made;
       await mergeCustomers(db, owner.id, target.id);
-      await recordSubscriberAlias(db, { projectId, appId, customerId: target.id, appUserId: opts.appUserIdHint, sandbox: p.isSandbox, now, deliver: !opts.quiet });
+      // An import moving a purchase onto its owner by another system's record announces no alias.
+      await recordSubscriberAlias(db, { projectId, appId, customerId: target.id, appUserId: opts.appUserIdHint, sandbox: p.isSandbox, now, deliver: !opts.quiet && !opts.adoptUnusedOwner });
       owner = target;
     }
   }
@@ -833,10 +844,10 @@ async function applyFromStoreOnce(db: DB, opts: FromStoreOptions): Promise<boole
     if (!opts.createIfUnknown) return false;
     const { getOrCreateCustomer } = await import("../repo/customers.js");
     // A replay creates the customer as of Apple's date, so it never counts as seen in the app today (Active Customers).
-    ({ customer: owner, created } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint ?? `$RCAnonymousID:${crypto.randomUUID().replace(/-/g, "")}`, opts.quiet && opts.at ? opts.at : now));
+    ({ customer: owner, created } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint ?? `$RCAnonymousID:${crypto.randomUUID().replace(/-/g, "")}`, opts.customerSince ?? (opts.quiet && opts.at ? opts.at : now)));
   }
   const aliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, owner.id));
   const appUserId = aliases.find((a) => !isAnonymous(a.a))?.a ?? owner.originalAppUserId;
-  await applyPurchases(db, owner, [p], { projectId, appId, appUserId, now, fromDevice: false, customerCreated: created, presentedOfferingId: opts.presentedOfferingId ?? null, fetch: opts.fetch, quiet: opts.quiet, at: opts.at, historyApplied: opts.historyApplied });
+  await applyPurchases(db, owner, [p], { projectId, appId, appUserId, now, fromDevice: false, customerCreated: created, presentedOfferingId: opts.presentedOfferingId ?? null, fetch: opts.fetch, quiet: opts.quiet, at: opts.at, historyApplied: opts.historyApplied, pendingMark: opts.pendingMark });
   return true;
 }
