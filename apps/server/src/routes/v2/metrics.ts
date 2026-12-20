@@ -19,17 +19,19 @@ export const monthlyFactor = mrrFactor;
  * family-shared product bought while that copy ran ([original purchase, end)). The member made no payment, so these rows
  * count in no subscription, trial, MRR or revenue figure, as RevenueCat counts them. Rows booked before family copies were
  * written at $0 still carry the organizer's price; this leaves them out too. A purchase of the same product the customer
- * makes once the copy ended is theirs and counts.
+ * makes once the copy ended (or Apple revoked it) is theirs and counts.
  */
 export async function familyRows(db: DB, projectId: string, sandbox: boolean): Promise<(x: { customerId: string; store: string; productIdentifier: string; purchasedAt: Date }) => boolean> {
   const S = schema.subscriptions;
-  const rows = await db.select({ c: S.customerId, store: S.store, product: S.productIdentifier, from: S.originalPurchaseDate, to: S.expiresDate }).from(S)
+  const rows = await db.select({ c: S.customerId, store: S.store, product: S.productIdentifier, from: S.originalPurchaseDate, to: S.expiresDate, revoked: S.refundedAt }).from(S)
     .where(and(eq(S.projectId, projectId), eq(S.isSandbox, sandbox), eq(S.ownershipType, "FAMILY_SHARED")));
   if (!rows.length) return () => false;
   const byKey = new Map<string, { from: number; to: number }[]>();
   for (const r of rows) {
     const k = `${r.c}:${r.store}:${r.product}`;
-    byKey.set(k, [...(byKey.get(k) ?? []), { from: r.from.getTime(), to: r.to?.getTime() ?? Infinity }]);
+    // A copy Apple revoked (the member left the family) ends then, not at its period's end.
+    const to = Math.min(r.to?.getTime() ?? Infinity, r.revoked?.getTime() ?? Infinity);
+    byKey.set(k, [...(byKey.get(k) ?? []), { from: r.from.getTime(), to }]);
   }
   return (x) => (byKey.get(`${x.customerId}:${x.store}:${x.productIdentifier}`) ?? []).some((w) => x.purchasedAt.getTime() >= w.from && x.purchasedAt.getTime() < w.to);
 }
@@ -128,7 +130,9 @@ export function metricsRoutes(r: V2Router, deps: Deps) {
     const type = c.req.query("revenue_type") ?? "revenue";
     if (!["revenue", "revenue_net_of_taxes", "proceeds"].includes(type)) throw paramError("revenue_type must be revenue, revenue_net_of_taxes or proceeds.", "revenue_type");
     const T = schema.transactions;
-    const rows = await deps.db.select({ id: T.id, store: T.store, usd: T.revenueUsd, appId: T.appId, at: T.purchasedAt, kind: T.kind, country: T.countryCode, taxAmount: T.taxAmount, priceAmount: T.priceAmount }).from(T).where(and(
+    const family = await familyRows(deps.db, c.get("projectId"), false);
+    const rows = await deps.db.select({ id: T.id, store: T.store, usd: T.revenueUsd, appId: T.appId, at: T.purchasedAt, kind: T.kind, country: T.countryCode, taxAmount: T.taxAmount, priceAmount: T.priceAmount,
+      customerId: T.customerId, productIdentifier: T.productIdentifier, purchasedAt: T.purchasedAt }).from(T).where(and(
       eq(T.projectId, c.get("projectId")), eq(T.isSandbox, false),
       gte(T.purchasedAt, new Date(`${start}T00:00:00Z`)), lte(T.purchasedAt, new Date(`${end}T23:59:59.999Z`))));
     // Net of taxes takes out the tax inside each price (the store's figure, else the country estimate, core tax.ts);
@@ -136,6 +140,7 @@ export function metricsRoutes(r: V2Router, deps: Deps) {
     let total = 0;
     const cm = type === "proceeds" ? await commissionModel(deps.db, c.get("projectId")) : null;
     for (const x of rows) {
+      if (family(x)) continue;
       const tax = type === "revenue" ? 0 : taxShare({ store: x.store, country: x.country, taxAmount: x.taxAmount, priceAmount: x.priceAmount });
       total += x.usd * revenueFactor(type, tax, cm ? cm.rate({ ...x, isSandbox: false }) : 0);
     }

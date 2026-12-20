@@ -123,6 +123,25 @@ describe("metrics history", () => {
     expect(subs["2026-08-25"]).toBe(1);
     const rev = await history("metric=revenue&days=28");
     expect(rev.body.value).toBe(10);
+    const range = await call("GET", `${P}/metrics/revenue`, {}, { query: "start_date=2026-08-05&end_date=2026-09-01" });
+    expect(range.body.value).toBe(10);
+  });
+
+  it("ends a family copy's window when Apple revoked it, so the member's own purchase after that counts", async () => {
+    const { customer: c } = await getOrCreateCustomer(h.db, "proj1", "left_family", h.now());
+    const at = (d: string) => new Date(`${d}T00:00:00Z`);
+    await h.db.insert(schema.subscriptions).values([
+      { id: "rf", projectId: "proj1", customerId: c.id, appId: "app_ios", store: "app_store", storeKey: "k_rf", productIdentifier: "pro_annual", isSandbox: false,
+        purchaseDate: at("2026-01-01"), originalPurchaseDate: at("2026-01-01"), expiresDate: at("2027-01-01"), refundedAt: at("2026-08-15"), periodType: "normal", ownershipType: "FAMILY_SHARED", storeTransactionId: "t_rf" },
+      { id: "ro", projectId: "proj1", customerId: c.id, appId: "app_ios", store: "app_store", storeKey: "k_ro", productIdentifier: "pro_annual", isSandbox: false,
+        purchaseDate: at("2026-08-16"), originalPurchaseDate: at("2026-08-16"), expiresDate: at("2027-08-16"), periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "t_ro", priceUsd: 60, priceAmount: 60, priceCurrency: "USD" },
+    ]);
+    await h.db.insert(schema.transactions).values({ id: "ro", projectId: "proj1", customerId: c.id, appId: "app_ios", store: "app_store", storeTransactionId: "t_ro",
+      productIdentifier: "pro_annual", kind: "purchase", purchasedAt: at("2026-08-16"), expiresAt: at("2027-08-16"), revenueUsd: 60 });
+    const m = Object.fromEntries((await call("GET", `${P}/metrics/overview`)).body.metrics.map((x: any) => [x.id, x.value]));
+    expect(m).toMatchObject({ active_subscriptions: 1, mrr: 5, revenue: 60 });
+    const subs = Object.fromEntries((await history("metric=active_subscriptions&days=14")).body.values.map((v: any) => [v.date, v.value]));
+    expect(subs["2026-08-20"]).toBe(1);
   });
 
   it("validates metric, days and environment", async () => {
