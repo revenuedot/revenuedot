@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { schema } from "@revenuedot/db";
 import { createSecretKey, MAX_LEGACY_PUBLIC_KEYS, resolveKey } from "../src/services/auth.js";
+import { applyRows, ImportError } from "../src/services/archive/import.js";
 import { APP_ID, KEY, appleHarness, type AppleHarness } from "./apple-fixtures.js";
 
 let h: AppleHarness | undefined;
@@ -43,7 +44,7 @@ describe("POST /v2/projects/{id}/apps/{app}/public_api_keys", () => {
     expect((await sdk(h, "appl_unknown")).status).toBe(401);
 
     const list = await (await call(`/v2/projects/proj1/apps/${APP_ID}/public_api_keys`)).json() as { items: { key: string; legacy: boolean; id: string }[] };
-    expect(list.items.map((k) => [k.key, k.legacy, k.id])).toEqual([[issued.key, false, `pk_${APP_ID}`], [KEY, true, `pk_${APP_ID}_1`]]);
+    expect(list.items.map((k) => [k.key, k.legacy, k.id])).toEqual([[issued.key, false, `pk_${APP_ID}`], [KEY, true, `pk_${APP_ID}_${KEY.slice(-8)}`]]);
   });
 
   it("keeps at most the newest legacy keys", async () => {
@@ -88,11 +89,56 @@ describe("POST /v2/projects/{id}/import/apps/{app}/public_key with legacy keys",
     await h.db.insert(schema.apps).values({ id: "app_other", projectId: "proj1", name: "Other", type: "app_store", bundleId: "com.other", publicKey: "appl_other", legacyPublicKeys: ["appl_OldShipped"] });
     const res = await call(`/v2/projects/proj1/import/apps/${APP_ID}/public_key`, { method: "POST", body: JSON.stringify({ public_key: "appl_OldShipped" }) });
     expect(res.status).toBe(409);
-    // Re-importing an app's own legacy key makes it current again, without listing it twice.
+    // Re-sending an app's own legacy key (the importer's re-run) changes nothing: the current key stays current.
     const back = await call(`/v2/projects/proj1/import/apps/app_other/public_key`, { method: "POST", body: JSON.stringify({ public_key: "appl_OldShipped" }) });
     expect(back.status).toBe(200);
+    expect(await back.json()).toMatchObject({ key: "appl_OldShipped", legacy: true });
     const [row] = await h.db.select().from(schema.apps).where(eq(schema.apps.id, "app_other"));
-    expect(row!.publicKey).toBe("appl_OldShipped");
-    expect(row!.legacyPublicKeys).toEqual(["appl_other"]);
+    expect(row!.publicKey).toBe("appl_other");
+    expect(row!.legacyPublicKeys).toEqual(["appl_OldShipped"]);
+  });
+
+  it("keeps an issued key current when the importer runs again", async () => {
+    h = await appleHarness();
+    const call = await rest(h);
+    const imported = "appl_ShippedKey123";
+    expect((await call(`/v2/projects/proj1/import/apps/${APP_ID}/public_key`, { method: "POST", body: JSON.stringify({ public_key: imported }) })).status).toBe(200);
+    const issued = (await (await call(`/v2/projects/proj1/apps/${APP_ID}/public_api_keys`, { method: "POST" })).json() as { key: string }).key;
+    expect((await call(`/v2/projects/proj1/import/apps/${APP_ID}/public_key`, { method: "POST", body: JSON.stringify({ public_key: imported }) })).status).toBe(200);
+    const [row] = await h.db.select().from(schema.apps).where(eq(schema.apps.id, APP_ID));
+    expect(row!.publicKey).toBe(issued);
+    expect(row!.legacyPublicKeys).toEqual([imported, KEY]);
+  });
+});
+
+describe("one SDK key per app on the server", () => {
+  it("refuses any write that would give two apps the same current or legacy key", async () => {
+    h = await appleHarness();
+    await h.db.insert(schema.projects).values({ id: "proj2", name: "Other" });
+    await h.db.update(schema.apps).set({ legacyPublicKeys: ["appl_victimOld"] }).where(eq(schema.apps.id, APP_ID));
+    // Another project's app taking the legacy key as its current key, or as a legacy key, or the reverse.
+    await expect(h.db.insert(schema.apps).values({ id: "app_x", projectId: "proj2", name: "X", type: "app_store", bundleId: "com.x", publicKey: "appl_victimOld" })).rejects.toThrow();
+    await expect(h.db.insert(schema.apps).values({ id: "app_y", projectId: "proj2", name: "Y", type: "app_store", bundleId: "com.y", publicKey: "appl_y", legacyPublicKeys: ["appl_victimOld"] })).rejects.toThrow();
+    await expect(h.db.insert(schema.apps).values({ id: "app_z", projectId: "proj2", name: "Z", type: "app_store", bundleId: "com.z", publicKey: "appl_z", legacyPublicKeys: [KEY] })).rejects.toThrow();
+    await h.db.insert(schema.apps).values({ id: "app_ok", projectId: "proj2", name: "OK", type: "app_store", bundleId: "com.ok", publicKey: "appl_ok", legacyPublicKeys: ["appl_okOld"] });
+    expect((await resolveKey(h.db, "appl_victimOld"))?.app?.id).toBe(APP_ID);
+  });
+});
+
+describe("archive moves and legacy SDK keys", () => {
+  it("refuses an apps row that brings another project's current or legacy key", async () => {
+    h = await appleHarness();
+    await h.db.insert(schema.projects).values({ id: "proj2", name: "Mover" });
+    await h.db.update(schema.apps).set({ legacyPublicKeys: ["appl_victimOld"] }).where(eq(schema.apps.id, APP_ID));
+    const row = (key: string, legacy: string[]) => ({ id: "app_moved", project_id: "proj2", name: "Moved", type: "app_store", bundle_id: "com.moved", public_key: key, legacy_public_keys: legacy, credentials: {}, secret_hints: {}, created_at: new Date(0).toISOString() });
+    const apply = (r: ReturnType<typeof row>) => applyRows(h!.db, "proj2", "apps", Object.keys(r), [JSON.stringify(r)], { userId: "u1", now: new Date(0), from: null });
+    await expect(apply(row("appl_victimOld", []))).rejects.toBeInstanceOf(ImportError);
+    await expect(apply(row("appl_moved", ["appl_victimOld"]))).rejects.toBeInstanceOf(ImportError);
+    await expect(apply(row("appl_moved", [KEY]))).rejects.toBeInstanceOf(ImportError);
+    await apply(row("appl_moved", ["appl_movedOld"]));
+    const [moved] = await h.db.select().from(schema.apps).where(eq(schema.apps.id, "app_moved"));
+    expect(moved).toMatchObject({ projectId: "proj2", publicKey: "appl_moved", legacyPublicKeys: ["appl_movedOld"] });
+    expect((await resolveKey(h.db, "appl_victimOld"))?.app?.id).toBe(APP_ID);
+    expect((await resolveKey(h.db, "appl_movedOld"))?.app?.id).toBe("app_moved");
   });
 });

@@ -70,6 +70,9 @@ export function legacyKeysAfter(app: Pick<AppRecord, "publicKey" | "legacyPublic
   return [...new Set([app.publicKey, ...(app.legacyPublicKeys ?? [])])].filter((k) => k && k !== next).slice(0, MAX_LEGACY_PUBLIC_KEYS);
 }
 
+/** A legacy key's id, stable while other keys come and go: its app and the key's last eight characters (keys are public). */
+export const legacyKeyId = (appId: string, key: string) => `pk_${appId}_${key.slice(-8)}`;
+
 /** Rows whose current or an earlier (legacy) SDK key is `key`; one indexed query either way. */
 export const publicKeyMatches = (key: string) =>
   or(eq(schema.apps.publicKey, key), sql`${schema.apps.legacyPublicKeys} @> ARRAY[${key}]::text[]`)!;

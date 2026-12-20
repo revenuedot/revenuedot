@@ -14,7 +14,7 @@ import { body, conflict, notFound, paramError, scope, type V2Router } from "./co
 import { importPage, type KeyInfo } from "./import-page.js";
 import { withStoreSecretsOrNone } from "../../services/store-secrets.js";
 import { hasServiceAccount } from "../../stores/google/api.js";
-import { legacyKeysAfter, publicKeyMatches } from "../../services/auth.js";
+import { legacyKeyId, legacyKeysAfter, publicKeyMatches } from "../../services/auth.js";
 
 /**
  * RevenueDot extensions for migrating from RevenueCat (not part of RevenueCat's API):
@@ -180,13 +180,18 @@ export function importRoutes(r: V2Router, deps: Deps) {
       throw paramError(`A ${app.type} app's public key starts with ${prefixes.join(" or ")}.`, "public_key");
     }
     if (!/^[A-Za-z0-9_]+$/.test(key)) throw paramError("public_key may only contain letters, digits and underscores.", "public_key");
+    // A key this app already keeps as a legacy key (a re-run of the importer after a new key was issued) changes nothing:
+    // the issued key stays the one new builds ship.
+    if (app.legacyPublicKeys?.includes(key)) {
+      return c.json({ object: "public_api_key", id: legacyKeyId(app.id, key), key, environment: app.type === "test_store" ? "sandbox" : "production", app_id: app.id, created_at: app.createdAt.getTime(), legacy: true });
+    }
     if (app.publicKey !== key) {
       const [taken] = await db.select({ id: schema.apps.id }).from(schema.apps).where(and(publicKeyMatches(key), ne(schema.apps.id, app.id))).limit(1);
       if (taken) throw conflict("This public key is already used by another app.", "public_key");
       // The key it replaces keeps working too, for any build that already ships it.
       await db.update(schema.apps).set({ publicKey: key, legacyPublicKeys: legacyKeysAfter(app, key) }).where(eq(schema.apps.id, app.id));
     }
-    return c.json({ object: "public_api_key", id: `pk_${app.id}`, key, environment: app.type === "test_store" ? "sandbox" : "production", app_id: app.id, created_at: app.createdAt.getTime() });
+    return c.json({ object: "public_api_key", id: `pk_${app.id}`, key, environment: app.type === "test_store" ? "sandbox" : "production", app_id: app.id, created_at: app.createdAt.getTime(), legacy: false });
   });
 
   r.get(`${P}/status`, scope("customer_information:customers:read"), async (c) => {

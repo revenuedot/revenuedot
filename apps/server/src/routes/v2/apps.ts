@@ -9,7 +9,7 @@ import { depsSecretKey } from "../../services/secrets.js";
 import { appleKeySet, sealStoreSecrets, storeSecretFields, stripeConnected, takeStoreSecrets } from "../../services/store-secrets.js";
 import { PADDLE_KEY_RE } from "../../stores/paddle/api.js";
 import { hasHistoryImport, queueAppleHistoryImport } from "../../services/apple-history.js";
-import { legacyKeysAfter } from "../../services/auth.js";
+import { legacyKeyId, legacyKeysAfter } from "../../services/auth.js";
 
 /** RevenueCat's app types, plus `galaxy` (Samsung Galaxy Store; RevenueCat's v2 API has no Galaxy app object, a RevenueDot extension). */
 const APP_TYPES = ["amazon", "app_store", "mac_app_store", "play_store", "stripe", "rc_billing", "roku", "paddle", "test_store", "galaxy"] as const;
@@ -239,7 +239,7 @@ export function appRoutes(r: V2Router, deps: Deps) {
 
   // The app's current key first, then its legacy keys (still accepted, for builds that ship them).
   const keyShapes = (a: typeof schema.apps.$inferSelect) => [a.publicKey, ...(a.legacyPublicKeys ?? [])].map((key, i) => ({
-    object: "public_api_key" as const, id: i ? `pk_${a.id}_${i}` : `pk_${a.id}`, key, environment: a.type === "test_store" ? "sandbox" : "production",
+    object: "public_api_key" as const, id: i ? legacyKeyId(a.id, key) : `pk_${a.id}`, key, environment: a.type === "test_store" ? "sandbox" : "production",
     app_id: a.id, created_at: a.createdAt.getTime(), legacy: i > 0,
   }));
 
