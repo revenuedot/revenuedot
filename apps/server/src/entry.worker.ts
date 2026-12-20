@@ -14,6 +14,7 @@ import type { ServerExtension } from "./extensions.js";
 import { archiveStoreFor, baseDeps, googleOAuthFor, stripeConnectFor, mailerFor, publicUrlFor, stores, type Env, type ExecutionContext, type ScheduledController } from "./worker-deps.js";
 import { billingConfigFromEnv } from "./services/billing/stripe.js";
 import { journeyConfig } from "./services/journeys.js";
+import { CRON_URL, isCronRequest, relayCron, serveCron } from "./cron-relay.js";
 export { AssistantAgent } from "./assistant-agent.worker.js";
 export type { Env } from "./worker-deps.js";
 
@@ -76,6 +77,11 @@ async function runTick(env: Env, db: DB, why: string) {
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // The cron, relayed here by scheduled() so it runs where this Worker is placed (cron-relay.ts).
+    if (req.url === CRON_URL) {
+      if (!(await isCronRequest(req, env.REVENUEDOT_SIGNING_KEY, Date.now()))) return new Response("Not found", { status: 404 });
+      return serveCron(() => runCron(env), (p) => ctx.waitUntil(p));
+    }
     const url = new URL(req.url);
     // api.revenuedot.app is all API; on the dashboard host (app.revenuedot.app, localhost) only the API paths are, the rest is
     // the dashboard. Any other host routed here (the pay host, custom domains for hosted pages) is served by the app.
@@ -106,18 +112,22 @@ export default {
    * app's own dependencies and so run in a request scope on this connection.
    */
   async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // A larger pool than a request's: App Store history imports replay several chains of several apps at once.
-    const conn = connectPostgres(env.HYPERDRIVE.connectionString, { max: 16 });
-    const s: RequestScope = { db: conn.db, pending: [] };
-    ctx.waitUntil((async () => {
-      try {
-        await runTick(env, conn.db, "cron");
-        await scope.run(s, async () => {
-          const r = await runScheduledJobs(appFor(env, await extensionsFor(env)).deps, new Date());
-          if (r.benchmarks?.computed || r.benchmarks?.aggregated || r.insights?.project || r.appleHistory?.runs || r.appleReconcile?.checked) console.log("scheduled", JSON.stringify(r));
-        });
-        for (let i = 0; i < s.pending.length; i++) await s.pending[i];
-      } finally { await conn.close(); }
-    })());
+    // The work runs in the Worker's placed fetch handler, next to Postgres (cron-relay.ts); here only if it never started there.
+    ctx.waitUntil(relayCron(env.SELF, env.REVENUEDOT_SIGNING_KEY, Date.now(), () => runCron(env)));
   },
 };
+
+/** The cron's work: the tick, then the scheduled jobs in a request scope on the same connection. */
+async function runCron(env: Env) {
+  // A larger pool than a request's: App Store history imports replay several chains of several apps at once.
+  const conn = connectPostgres(env.HYPERDRIVE.connectionString, { max: 16 });
+  const s: RequestScope = { db: conn.db, pending: [] };
+  try {
+    await runTick(env, conn.db, "cron");
+    await scope.run(s, async () => {
+      const r = await runScheduledJobs(appFor(env, await extensionsFor(env)).deps, new Date());
+      if (r.benchmarks?.computed || r.benchmarks?.aggregated || r.insights?.project || r.appleHistory?.runs || r.appleReconcile?.checked) console.log("scheduled", JSON.stringify(r));
+    });
+    for (let i = 0; i < s.pending.length; i++) await s.pending[i];
+  } finally { await conn.close(); }
+}

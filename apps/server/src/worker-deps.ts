@@ -27,6 +27,8 @@ export interface Env {
   REVENUEDOT_BUILD_VERSION?: string;
   REVENUEDOT_BUILD_TIME?: string;
   HYPERDRIVE: Hyperdrive;
+  /** This Worker itself (service binding): the cron relays its work through it, to run where the Worker is placed. */
+  SELF?: Fetcher;
   /** The built dashboard (apps/dashboard/dist), served with single-page-app fallback. */
   ASSETS: Fetcher;
   /** Secret. Base64 Ed25519 seed for response signing (Trusted Entitlements). Unset turns signing off. */

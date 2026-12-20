@@ -18,7 +18,7 @@ export default defineConfig({
     // One worker serves both hostnames: api.revenuedot.app is all API, app.revenuedot.app is the dashboard plus
     // same-origin API calls.
     domains: ["app.revenuedot.app", "api.revenuedot.app"],
-    // The one periodic job: expirations, Google voided purchases, webhook deliveries.
+    // The one periodic job: expirations, Google voided purchases, webhook deliveries. It runs through SELF (below).
     triggers: [triggers.scheduled({ schedule: "* * * * *" })],
     // CPU time per invocation: the cron's work (the tick, then daily chart rollups within a 20-second budget) needs
     // headroom over the default 30 seconds.
@@ -40,6 +40,9 @@ export default defineConfig({
         dev: { connectionString: process.env.REVENUEDOT_LOCAL_DATABASE_URL ?? "postgres://revenuedot:revenuedot@localhost:5432/revenuedot" },
       }),
       ASSETS: bindings.assets(),
+      // The Worker itself. Cloudflare does not place scheduled() handlers, so the cron relays its work through this
+      // binding's fetch(), which runs next to the database like any request (src/cron-relay.ts).
+      SELF: bindings.worker({ worker: "revenuedot" }),
       // Base64 Ed25519 seed for response signing (Trusted Entitlements). Set by scripts/deploy-cloud.sh from
       // ~/.config/revenuedot/signing-root.key; locally from apps/server/.dev.vars (gitignored).
       REVENUEDOT_SIGNING_KEY: bindings.secret(),
