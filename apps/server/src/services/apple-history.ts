@@ -51,7 +51,7 @@ const notReplaying = (appId: AnyColumn | SQL): SQL =>
   sql`(${appId} IS NULL OR ${appId} NOT IN (SELECT "app_id" FROM "apple_history_imports" WHERE "status" IN ('queued', 'running')))`;
 
 export class HistoryImportError extends Error {
-  constructor(public kind: "unsupported" | "credentials", message: string) { super(message); }
+  constructor(public kind: "unsupported" | "credentials" | "busy", message: string) { super(message); }
 }
 
 /**
@@ -64,6 +64,13 @@ export async function queueAppleHistoryImport(deps: Pick<Deps, "db" | "now">, ap
   const now = deps.now();
   const [open] = await deps.db.select().from(H).where(and(eq(H.appId, app.id), inArray(H.status, ACTIVE))).orderBy(desc(H.createdAt)).limit(1);
   if (open) return { run: open, queued: false };
+  // What a failed run left pending is settled against that run's end date first: a new run would settle it against its own.
+  const [last] = await deps.db.select().from(H).where(eq(H.appId, app.id)).orderBy(desc(H.createdAt)).limit(1);
+  if (last?.status === "failed") {
+    const started = Date.now();
+    const left = await settleReplayedChains(deps.db, app.id, last.endDate, () => Date.now() - started < 10_000);
+    if (!left.complete) throw new HistoryImportError("busy", "The last import is still settling the subscriptions it replayed. Try again in a minute.");
+  }
   // Expirations already due are announced as usual first, so nothing the app owes a webhook waits behind the run.
   await recordDueExpirations(deps.db, now, { appId: app.id });
   const [run] = await deps.db.insert(H).values({

@@ -30,7 +30,10 @@ export function appleHistoryRoutes(r: V2Router, deps: Deps) {
       const { run, queued } = await queueAppleHistoryImport(deps, app, c.get("principal").kind === "user" ? "dashboard" : "api");
       return c.json({ ...historyImportShape(run), queued }, queued ? 202 : 200);
     } catch (e) {
-      if (e instanceof HistoryImportError) throw new V2Error(e.kind === "credentials" ? 422 : 400, e.kind === "credentials" ? "unprocessable_entity_error" : "parameter_error", e.message, e.kind === "credentials" ? "app_store.subscription_private_key" : "app_id");
+      if (e instanceof HistoryImportError) {
+        if (e.kind === "busy") throw new V2Error(409, "resource_locked_error", e.message, undefined, true);
+        throw new V2Error(e.kind === "credentials" ? 422 : 400, e.kind === "credentials" ? "unprocessable_entity_error" : "parameter_error", e.message, e.kind === "credentials" ? "app_store.subscription_private_key" : "app_id");
+      }
       throw e;
     }
   });

@@ -762,7 +762,26 @@ export { findCustomer };
  * (RevenueCat's "track new purchases from server-to-server notifications").
  * Returns false when the purchase is unknown and was not created.
  */
-export async function applyFromStore(db: DB, opts: { projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null; quiet?: boolean; at?: Date; historyApplied?: boolean }): Promise<boolean> {
+type FromStoreOptions = { projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null; quiet?: boolean; at?: Date; historyApplied?: boolean };
+
+/** A write refused because a row it points at is gone (Postgres foreign_key_violation). */
+const missingReference = (e: unknown) => {
+  const code = (e as { code?: unknown; cause?: { code?: unknown } } | null)?.code ?? (e as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return code === "23503";
+};
+
+export async function applyFromStore(db: DB, opts: FromStoreOptions): Promise<boolean> {
+  try {
+    return await applyFromStoreOnce(db, opts);
+  } catch (e) {
+    // The owner it read was merged away meanwhile (a receipt post for the same purchase merges an anonymous owner into
+    // the poster): once more, from the chain's owner now.
+    if (!missingReference(e)) throw e;
+    return applyFromStoreOnce(db, opts);
+  }
+}
+
+async function applyFromStoreOnce(db: DB, opts: FromStoreOptions): Promise<boolean> {
   const { projectId, appId, purchase: p, now } = opts;
   let ownerId: string | null = null;
   if (p.kind === "subscription") {

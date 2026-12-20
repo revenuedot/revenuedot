@@ -518,6 +518,28 @@ describe("importing history: what review found", () => {
     expect((await h.db.select().from(schema.webhookDeliveries)).some((d) => d.eventId === aExp[0]?.id)).toBe(false);
   });
 
+  it("importing again after a failed run settles what it left against that run's end date first", async () => {
+    const p1 = transaction({ transactionId: "9600000001", purchaseDate: NOW - 30 * DAY + HOUR, originalPurchaseDate: NOW - 30 * DAY + HOUR, expiresDate: NOW + HOUR, signedDate: NOW - 30 * DAY + HOUR });
+    const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", p1, NOW - 30 * DAY + HOUR), ...(await history()).slice(0, 3)], rateLimitOnce: 2 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    await h.db.update(schema.appleHistoryImports).set({ status: "failed", finishedAt: h.now() });
+    // "Import again" two hours later, before the tick settled the failed run's leftovers.
+    h.setNow(NOW + 2 * HOUR);
+    const { queued } = await queueAppleHistoryImport(deps, await app(h), "dashboard");
+    expect(queued).toBe(true);
+    const chain = (await subs(h)).find((x) => x.storeKey === "9600000001")!;
+    // Ended after the failed run was queued: back with the sweep, which announces it.
+    expect(chain.expiredEventAt).not.toBeNull();
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "9600000001");
+    expect(exp).toHaveLength(1);
+    expect((await h.db.select().from(schema.webhookDeliveries)).some((d) => d.eventId === exp[0]!.id)).toBe(true);
+  });
+
   it("records a comeback's lapse once when the receipt and Apple's notification arrive together", async () => {
     const p1 = transaction({ transactionId: "9400000001", purchaseDate: NOW - 30 * DAY + HOUR, originalPurchaseDate: NOW - 30 * DAY + HOUR, expiresDate: NOW + HOUR, signedDate: NOW - 30 * DAY + HOUR });
     const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", p1, NOW - 30 * DAY + HOUR), ...(await history()).slice(0, 3)], rateLimitOnce: 2 });
