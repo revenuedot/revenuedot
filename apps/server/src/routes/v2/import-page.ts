@@ -61,7 +61,7 @@ const rowChunks = <X extends object>(rows: X[]) => (rows.length ? chunks(rows, M
 const excluded = <Tb extends object>(table: Tb, cols: readonly (keyof Tb & string)[]) =>
   Object.fromEntries(cols.map((c) => [c, sql.raw(`excluded."${(table[c] as unknown as PgColumn).name}"`)]));
 
-const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "isConsumable", "purchaseDate", "refundedAt", "priceAmount", "priceCurrency", "priceUsd", "countryCode"] as const satisfies readonly (keyof NonSubRow)[];
+const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "isConsumable", "ownershipType", "purchaseDate", "refundedAt", "priceAmount", "priceCurrency", "priceUsd", "countryCode"] as const satisfies readonly (keyof NonSubRow)[];
 /** Columns of a new subscription row the import does not set (database defaults). */
 const SUB_DEFAULTS = {
   priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null,
@@ -119,6 +119,8 @@ class WorkingSet {
   private owners = new Map<string, { store: string; tx: string; customerId: string }>();
   /** Store transactions whose first-or-renewal kind is now known for sure (a confirmed Apple chain); rows of the other kind go. */
   private settledKinds = new Map<string, { store: string; tx: string; renewal: boolean }>();
+  /** One-time purchases that are family copies: their ledger rows (sale, refund, reversal) are $0, also ones booked earlier. */
+  private familyTxns = new Map<string, { store: string; tx: string }>();
 
   /** The project's Apple Search Ads names, loaded once per page when an imported customer has attribution. */
   private names?: AppleAdsNames;
@@ -215,6 +217,7 @@ class WorkingSet {
   /** Every revenue row of a store transaction belongs to the customer that last imported it. */
   ownTxn(store: string, tx: string, customerId: string) { this.owners.set(K(store, tx), { store, tx, customerId }); }
   settleKind(store: string, tx: string, renewal: boolean) { this.settledKinds.set(K(store, tx), { store, tx, renewal }); }
+  familyTxn(store: string, tx: string) { this.familyTxns.set(K(store, tx), { store, tx }); }
 
   /** Writes every change: one statement per table (more only past the parameter limit). */
   async flush() {
@@ -253,8 +256,16 @@ class WorkingSet {
       await db.execute(sql`UPDATE transactions AS t SET customer_id = v.cid FROM (VALUES ${rows}) AS v(store, tx, cid)
         WHERE t.project_id = ${projectId} AND t.store = v.store AND t.store_transaction_id = v.tx AND t.customer_id <> v.cid`);
     }
+    // A purchase an earlier import booked at a price and this one names a family copy: its rows become $0 too.
+    for (const part of chunks([...this.familyTxns.values()], 5000)) {
+      const rows = sql.join(part.map((o) => sql`(${o.store}::text, ${o.tx}::text)`), sql`, `);
+      await db.execute(sql`UPDATE transactions AS t SET revenue_usd = 0, price_amount = CASE WHEN t.price_amount IS NULL THEN NULL ELSE 0 END, tax_amount = CASE WHEN t.tax_amount IS NULL THEN NULL ELSE 0 END
+        FROM (VALUES ${rows}) AS v(store, tx)
+        WHERE t.project_id = ${projectId} AND t.store = v.store AND t.store_transaction_id = v.tx AND t.kind IN ('one_time', 'refund', 'refund_reversal')
+          AND (t.revenue_usd <> 0 OR t.price_amount <> 0 OR t.tax_amount <> 0)`);
+    }
     this.newCustomers.clear(); this.changedCustomers.clear(); this.newAliases = []; this.changedAttrs.clear();
-    this.newSubs.clear(); this.changedSubs.clear(); this.goneSubs.clear(); this.changedNonSubs.clear(); this.txns.clear(); this.owners.clear(); this.settledKinds.clear();
+    this.newSubs.clear(); this.changedSubs.clear(); this.goneSubs.clear(); this.changedNonSubs.clear(); this.txns.clear(); this.owners.clear(); this.settledKinds.clear(); this.familyTxns.clear();
   }
 }
 
@@ -545,6 +556,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     kind: "non_subscription", store: p.store as Store, productIdentifier: p.product_identifier, storeTransactionId: p.store_purchase_identifier,
     isSandbox: p.environment === "sandbox", isConsumable: p.consumable ?? product?.type === "consumable", purchaseDate: new Date(p.purchased_at),
     refundedAt, price: p.price ?? null, countryCode: p.country ? p.country.toUpperCase() : null,
+    ...(p.ownership ? { ownershipType: p.ownership === "family_shared" ? "FAMILY_SHARED" as const : "PURCHASED" as const } : {}),
   };
   const existing = ws.nonSub(p.store, p.store_purchase_identifier);
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
@@ -553,20 +565,27 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     await viaSql(() => applyPurchases(ws.db, customer, [v], { projectId, appId: p.app_id ?? null, appUserId: cu.id, now, fromDevice: false, announceHistory: true }));
     return;
   }
-  const revenueUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);
+  // A family member's copy is a $0 sale (services/purchases.ts applyOneTime); the row keeps the price for reference.
+  // Ownership as the import says, else as stored.
+  const ownershipType = existing?.ownershipType === "FAMILY_SHARED" ? "FAMILY_SHARED" : v.ownershipType ?? existing?.ownershipType ?? "PURCHASED";
+  const familyShare = ownershipType === "FAMILY_SHARED";
+  const priceUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);
+  const revenueUsd = familyShare ? 0 : priceUsd;
   const values = {
     projectId, customerId, appId: p.app_id ?? existing?.appId ?? null, store: p.store, productIdentifier: p.product_identifier,
     storeTransactionId: p.store_purchase_identifier, isSandbox: v.isSandbox, isConsumable: v.isConsumable, purchaseDate: v.purchaseDate,
     refundedAt: existing?.refundedAt && refundedAt ? existing.refundedAt : refundedAt, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
-    priceUsd: revenueUsd, countryCode: v.countryCode ?? null,
+    priceUsd, countryCode: v.countryCode ?? null,
+    ownershipType,
   };
   if (!existing || !sameState(existing, values)) ws.putNonSub(existing ? { ...existing, ...values } : { id: newId("", 10), presentedOfferingId: null, refundFlips: 0, ownerFlips: 0, storeVersion: null, ...values });
   const row = (kind: string, sign: number, at: Date): TxnRow => ({
     id: newId("txn_", 16), projectId, customerId, appId: values.appId, store: p.store, storeTransactionId: p.store_purchase_identifier,
     productIdentifier: p.product_identifier, kind, isSandbox: v.isSandbox, purchasedAt: at, revenueUsd: sign * (revenueUsd ?? 0),
-    priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: v.countryCode ?? null, createdAt: ctx.now,
+    priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: v.countryCode ?? null, createdAt: ctx.now,
   });
   ws.addTxn(row("one_time", 1, v.purchaseDate));
   if (values.refundedAt) ws.addTxn(row("refund", -1, values.refundedAt));
+  if (familyShare && existing) ws.familyTxn(p.store, p.store_purchase_identifier);
   ws.ownTxn(p.store, p.store_purchase_identifier, customerId);
 }

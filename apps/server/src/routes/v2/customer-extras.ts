@@ -58,7 +58,7 @@ export function customerExtraRoutes(r: V2Router, deps: Deps) {
       ? { store: first.store as never, productId: first.productIdentifier, productPlanId: first.productPlanIdentifier, periodType: first.periodType, purchasedAt: first.purchaseDate, expiresAt: first.expiresDate,
           transactionId: first.storeTransactionId, originalTransactionId: first.originalTransactionId ?? first.storeKey, isSandbox: first.isSandbox, isFamilyShare: first.ownershipType === "FAMILY_SHARED" }
       : { store: one!.store as never, productId: one!.productIdentifier, periodType: "normal", purchasedAt: one!.purchaseDate, expiresAt: null,
-          transactionId: one!.storeTransactionId, originalTransactionId: one!.storeTransactionId, isSandbox: one!.isSandbox, isFamilyShare: false };
+          transactionId: one!.storeTransactionId, originalTransactionId: one!.storeTransactionId, isSandbox: one!.isSandbox, isFamilyShare: one!.ownershipType === "FAMILY_SHARED" };
     const alias = async (id: string) => (await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, id))).map((x) => x.a);
     await recordEvent(db, {
       projectId, appId: first?.appId ?? one?.appId ?? null, customer: target, appUserId: target.originalAppUserId, derived: { type: "TRANSFER" }, subject, now,

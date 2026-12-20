@@ -249,6 +249,11 @@ async function transactionsPage(db: DB, projectId: string, w: Window, cursor: Cu
   for (const list of chains.values()) list.sort((a, b) => a.purchasedAt.getTime() - b.purchasedAt.getTime());
 
   const cm = await commissionModel(db, projectId);
+  // One-time purchases that are family copies (few: only App Store non-consumables shared in a family).
+  const N = schema.nonSubscriptions;
+  const oneIds = [...new Set(rows.filter((t) => t.kind === "one_time").map((t) => t.storeTransactionId))];
+  const familyOnes = new Set(oneIds.length ? (await db.select({ store: N.store, tx: N.storeTransactionId }).from(N)
+    .where(and(eq(N.projectId, projectId), inArray(N.storeTransactionId, oneIds), eq(N.ownershipType, "FAMILY_SHARED")))).map((r) => `${r.store}|${r.tx}`) : []);
   const out: Row[] = rows.map((t) => {
     const i = info.get(t.customerId);
     const s = t.kind === "one_time" ? null : subFor(t);
@@ -278,7 +283,7 @@ async function transactionsPage(db: DB, projectId: string, w: Window, cursor: Cu
       purchased_currency: t.priceCurrency, price_in_purchased_currency: refundedAt ? 0 : t.priceAmount, purchase_price_in_purchased_currency: t.priceAmount,
       entitlement_identifiers: JSON.stringify(Object.entries(ents).filter(([, p]) => keys.some((k) => p.includes(k))).map(([k]) => k)),
       renewal_number: idx + 1, is_trial_conversion: t.kind === "renewal" && idx > 0 && chain[idx - 1]!.kind === "trial",
-      presented_offering: s?.presentedOfferingId ?? null, ownership_type: s?.ownershipType ?? "PURCHASED",
+      presented_offering: s?.presentedOfferingId ?? null, ownership_type: s?.ownershipType ?? (familyOnes.has(key) ? "FAMILY_SHARED" : "PURCHASED"),
       reserved_subscriber_attributes: JSON.stringify(i?.reserved ?? {}), custom_subscriber_attributes: JSON.stringify(i?.custom ?? {}),
       platform: i?.c.lastSeenPlatform ?? null,
       updated_at: maxDate(t.createdAt, refunds.has(key) ? refunds.get(key) : null, reversals.get(key), current ? s?.updatedAt : null),

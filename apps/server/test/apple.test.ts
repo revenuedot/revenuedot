@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { decodeJwt, decodeProtectedHeader } from "jose";
 import { schema } from "@revenuedot/db";
+import { createSecretKey } from "../src/services/auth.js";
 import { setAppleRootsForTesting } from "../src/stores/apple/index.js";
 import { billingPlanOf, fromTransaction, periodTypeOf } from "../src/stores/apple/map.js";
 import { parseAppReceipt, receiptSignedBy } from "../src/stores/apple/receipt.js";
@@ -129,6 +130,18 @@ describe("StoreKit 2 signed transactions", () => {
     expect((await h.newEvents()).map((e) => [e.type, e.is_family_share, e.price])).toEqual([["NON_RENEWING_PURCHASE", true, 0]]);
     const rows = await h.db.select().from(schema.transactions);
     expect(rows.map((r) => [r.kind, r.revenueUsd, r.priceAmount])).toEqual([["one_time", 0, 0]]);
+    // The v2 purchases API says so too: family_shared, $0 revenue (the row keeps the organizer's price Apple reported).
+    const { key } = await createSecretKey(h.db, "proj1", "read");
+    const listed = await (await h.request("/v2/projects/proj1/purchases?store_purchase_identifier=3000000003", { headers: { Authorization: `Bearer ${key}` } })).json() as any;
+    expect(listed.items.map((p: any) => [p.ownership, p.revenue_in_usd.gross, p.revenue_in_usd.proceeds])).toEqual([["family_shared", 0, 0]]);
+    const [row] = await h.db.select().from(schema.nonSubscriptions);
+    expect(row).toMatchObject({ ownershipType: "FAMILY_SHARED" });
+    expect(row!.priceAmount).toBeGreaterThan(0);
+    // A buyer's own copy stays "purchased" with its revenue.
+    expect((await h.postReceipt("buyer", await signJws(transaction({ transactionId: "3000000004", productId: "lifetime", type: "Non-Consumable", expiresDate: undefined }), pki))).status).toBe(200);
+    const own = await (await h.request("/v2/projects/proj1/purchases?store_purchase_identifier=3000000004", { headers: { Authorization: `Bearer ${key}` } })).json() as any;
+    expect(own.items.map((p: any) => p.ownership)).toEqual(["purchased"]);
+    expect(own.items[0].revenue_in_usd.gross).toBeGreaterThan(0);
   });
 
   it("family sharing sets ownership_type FAMILY_SHARED and is_family_share", async () => {

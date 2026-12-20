@@ -504,14 +504,18 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   const late = !ctx.quiet && !existing && firstSeenLate(p, at, ctx);
   const deliver = !ctx.quiet && !late;
   const priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
-  // A family member's copy of a non-consumable is a $0 sale, as for subscriptions (applySubscription).
-  const familyShare = p.ownershipType === "FAMILY_SHARED";
+  // A family member's copy of a non-consumable is a $0 sale, as for subscriptions (applySubscription). What the store said,
+  // else what is stored (a StoreKit 1 receipt, an import or another store says nothing about it).
+  // A family copy stays one (Apple never turns a member's transaction into a purchase).
+  const ownershipType = existing?.ownershipType === "FAMILY_SHARED" ? "FAMILY_SHARED" : p.ownershipType ?? existing?.ownershipType ?? "PURCHASED";
+  const familyShare = ownershipType === "FAMILY_SHARED";
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, productIdentifier: p.productIdentifier,
     storeTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isConsumable: p.isConsumable, purchaseDate: p.purchaseDate,
     refundedAt: p.refundedAt ?? null, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
     priceUsd, countryCode: p.countryCode ?? null,
     presentedOfferingId: existing?.presentedOfferingId ?? ctx.presentedOfferingId ?? null,
+    ownershipType,
   };
   const prev = existing ? nonSubRowToDomain(existing) : null;
   let id = existing?.id;
@@ -551,6 +555,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
       .returning();
     if (row && row.id !== id) return applyOneTime(db, customer, p, ctx, row);
   }
+  // A stored purchase the store now names a family member's copy: what was booked for it at a price becomes $0, before a
+  // refund below copies the sale's amount.
+  if (existing && !older && familyShare && existing.ownershipType !== "FAMILY_SHARED") await zeroOneTimeLedger(db, ctx.projectId, p.store, p.storeTransactionId);
   const next = nonSubRowToDomain({ id: id!, ...values } as typeof nonSubscriptions.$inferSelect);
   const subject: EventSubject = {
     store: p.store, productId: p.productIdentifier, periodType: "normal", purchasedAt: p.purchaseDate, expiresAt: null,
@@ -661,6 +668,16 @@ export async function recordPastRefund(db: DB, o: { projectId: string; store: st
     RETURNING id`);
   const rows = Array.isArray(res) ? res : (res as { rows?: unknown[] }).rows ?? [];
   return rows.length > 0;
+}
+
+/** A one-time purchase's ledger rows (sale, refund, reversal) at $0: it is a family member's copy, which nobody paid for. */
+export async function zeroOneTimeLedger(db: DB, projectId: string, store: string, storeTransactionId: string) {
+  await db.update(transactions).set({
+    revenueUsd: 0,
+    priceAmount: sql`CASE WHEN ${transactions.priceAmount} IS NULL THEN NULL ELSE 0 END`,
+    taxAmount: sql`CASE WHEN ${transactions.taxAmount} IS NULL THEN NULL ELSE 0 END`,
+  }).where(and(eq(transactions.projectId, projectId), eq(transactions.store, store), eq(transactions.storeTransactionId, storeTransactionId),
+    inArray(transactions.kind, ["one_time", "refund", "refund_reversal"])));
 }
 
 /**
