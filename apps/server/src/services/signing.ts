@@ -176,6 +176,20 @@ export function resolveSigner(signingKey: string | undefined, now: () => Date): 
 }
 
 const NULL_BODY = new Set([101, 204, 205, 304]);
+const RC_FORMAT = "application/x-rc-format";
+
+/**
+ * Remote config (`POST /v1/config/{domain}`) is verified differently by the SDKs: over the payload of the RC Container's
+ * first element (the configuration JSON), not the whole body, and without the request-body hash
+ * (purchases-ios Sources/Networking/RemoteConfigSignatureContextProvider.swift). Element 0 starts after the 8-byte header:
+ * checksum[24] | size u32 LE | encoding u8 (0 = none) | 3 zero bytes | payload. Null when the body is not such a container.
+ */
+export function remoteConfigSignedPayload(body: Uint8Array): Uint8Array | null {
+  if (body.length < 40 || body[0] !== 0x52 || body[1] !== 0x43 || body[2] !== 1) return null;
+  const size = new DataView(body.buffer, body.byteOffset + 32, 4).getUint32(0, true);
+  if (body[36] !== 0 || 40 + size > body.length) return null;
+  return body.slice(40, 40 + size);
+}
 
 /** Signs 2xx/3xx responses after the route runs. Without a signer it passes straight through. */
 export function responseSigning(signer: ResponseSigner | undefined, now: () => Date): MiddlewareHandler {
@@ -191,16 +205,19 @@ export function responseSigning(signer: ResponseSigner | undefined, now: () => D
     if (!requestTime) { requestTime = String(now().getTime()); headers.set(REQUEST_TIME_HEADER, requestTime); }
     const body = new Uint8Array(await res.clone().arrayBuffer());
     const bearer = /^Bearer (.*)$/i.exec(c.req.header("authorization") ?? "");
+    // The raw path the SDK sent (percent-encoding intact); Hono's c.req.path is decoded.
+    const path = new URL(c.req.url).pathname;
+    const remoteConfig = path.startsWith("/v1/config/");
+    const signedBody = remoteConfig && (headers.get("content-type") ?? "").startsWith(RC_FORMAT) ? remoteConfigSignedPayload(body) ?? body : body;
     headers.set(SIGNATURE_HEADER, await signer.signMessage({
       apiKey: bearer?.[1] ?? "",
       nonce,
-      // The raw path the SDK sent (percent-encoding intact); Hono's c.req.path is decoded.
-      path: new URL(c.req.url).pathname,
-      postParamsHash: c.req.header("x-post-params-hash") ?? "",
+      path,
+      postParamsHash: remoteConfig ? "" : c.req.header("x-post-params-hash") ?? "",
       headersHash: c.req.header("x-headers-hash") ?? "",
       requestTime,
       etag: headers.get("X-RevenueCat-ETag") ?? "",
-      body,
+      body: signedBody,
     }));
     c.res = undefined;
     c.res = new Response(NULL_BODY.has(res.status) ? null : body, { status: res.status, statusText: res.statusText, headers });
