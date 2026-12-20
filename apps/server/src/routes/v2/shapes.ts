@@ -75,7 +75,8 @@ export function storeCredentialsConfigured(a: Pick<AppRow, "type" | "credentials
 
 export function appShape(a: AppRow) {
   const cr = a.credentials ?? {};
-  const common = { object: "app" as const, id: a.id, name: a.name, created_at: a.createdAt.getTime(), type: a.type, project_id: a.projectId, custom_url_scheme: `rc-${a.publicKey.replace(/^[a-z]+_/, "").slice(0, 10).toLowerCase()}` };
+  // The URL scheme comes from the oldest key the app still accepts, so issuing a new key keeps the scheme shipped builds registered.
+  const common = { object: "app" as const, id: a.id, name: a.name, created_at: a.createdAt.getTime(), type: a.type, project_id: a.projectId, custom_url_scheme: `rc-${(a.legacyPublicKeys?.at(-1) ?? a.publicKey).replace(/^[a-z]+_/, "").slice(0, 10).toLowerCase()}` };
   switch (a.type) {
     case "app_store":
       return { ...common, app_store: { bundle_id: a.bundleId ?? "", app_store_connect_api_key_configured: connectKeySet(a), subscription_key_configured: appleKeyConfigured(a), app_store_connect_vendor_number: str(cr.app_store_connect_vendor_number) } };

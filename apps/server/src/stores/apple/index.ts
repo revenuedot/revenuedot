@@ -3,9 +3,9 @@ import type { AppRow, ReceiptInput, StoreAdapter, VerifiedPurchase } from "../ty
 import { Codes, RCError } from "../../errors.js";
 import { base64ToBytes } from "./asn1.js";
 import { AppStoreServerApi, AppleApiClientError, appleCredentials, type AppleCredentials, type AppleEnv, type FetchFn } from "./api.js";
-import { JwsError, looksLikeJws, pemToDer, verifyAppleJws } from "./jws.js";
+import { JwsError, looksLikeJws, pemsToDer, verifyAppleJws } from "./jws.js";
 import { AUTO_RENEWABLE, alpha2, fromTransaction, latestPerChain, type AppleRenewalInfo, type AppleTransaction } from "./map.js";
-import { parseAppReceipt, type AppReceipt } from "./receipt.js";
+import { parseAppReceipt, receiptSignedBy, type AppReceipt } from "./receipt.js";
 
 export { setAppleRootsForTesting } from "./jws.js";
 
@@ -19,6 +19,8 @@ interface Ctx {
   bundleId: string | null;
   creds: AppleCredentials | null;
   allowUnsignedReceipts: boolean;
+  /** `credentials.allow_xcode_storekit1_receipts`: accept Xcode StoreKit 1 test receipts (development only). */
+  allowXcodeStoreKit1: boolean;
   xcodeRoots: Uint8Array[];
   fetchFn: FetchFn;
   now: () => Date;
@@ -32,11 +34,15 @@ export const appleStoreOf = (app: Pick<AppRow, "type">): Store => (app.type === 
 export const expectedBundleId = (app: AppRow): string | null =>
   (typeof app.credentials?.bundle_id === "string" && app.credentials.bundle_id) || app.bundleId || null;
 
-/** The StoreKit test certificate exported from Xcode (`credentials.xcode_certificate`, PEM or base64 DER). */
+/**
+ * The StoreKit test certificates exported from Xcode (`credentials.xcode_certificate`: one or more PEM certificates, or
+ * one base64 DER). StoreKit 2 transactions are signed by the simulator's "StoreKit Testing in Xcode" certificate (the
+ * x5c root of a test transaction's JWS); StoreKit 1 receipts by Xcode's "StoreKit" certificate (the one in the receipt).
+ */
 export function xcodeRootsOf(app: AppRow): Uint8Array[] {
   const c = app.credentials?.xcode_certificate;
   if (typeof c !== "string" || !c.trim()) return [];
-  try { return [pemToDer(c)]; } catch { return []; }
+  return pemsToDer(c);
 }
 
 export async function verifyTransactionJws(jws: string, o: { bundleId: string | null; xcodeRoots: Uint8Array[]; now: Date; source: Source }): Promise<AppleTransaction> {
@@ -166,6 +172,19 @@ async function verifyAppReceipt(ctx: Ctx, bytes: Uint8Array, input: ReceiptInput
   let receipt: AppReceipt;
   try { receipt = parseAppReceipt(bytes); } catch { throw invalid("The receipt is not a valid App Store receipt."); }
   if (ctx.bundleId && receipt.bundleId !== ctx.bundleId) throw invalid(`The receipt is for bundle id ${receipt.bundleId}, not ${ctx.bundleId}.`);
+  if (receipt.environment === "Xcode") {
+    // StoreKit testing in Xcode: no App Store record exists, so the receipt itself is the source. Xcode signs StoreKit 1
+    // receipts with one certificate that ships inside every copy of Xcode, so anyone with Xcode can make one for any
+    // bundle id: they are accepted only on an explicit development opt-in, and only when the PKCS#7 signature verifies
+    // against a certificate saved on the app. Purchases from them are sandbox.
+    if (!ctx.allowXcodeStoreKit1) {
+      throw invalid("Xcode StoreKit 1 receipts can be made by anyone with Xcode, so they are refused unless the app allows them (allow_xcode_storekit1_receipts, development only).");
+    }
+    if (!(await receiptSignedBy(bytes, ctx.xcodeRoots, ctx.now()))) {
+      throw invalid("Xcode receipts are signed by the StoreKit test certificate, not the App Store. Save that certificate as the app's xcode_certificate to accept them (sandbox only).");
+    }
+    return fromReceipt(ctx, receipt, input, catalog);
+  }
   if (receipt.environment !== null && receipt.environment !== "Production" && receipt.environment !== "ProductionSandbox") {
     throw invalid(`${receipt.environment} receipts are not signed by the App Store.`);
   }
@@ -243,7 +262,11 @@ export function createAppleStore(opts: AppleStoreOptions = {}): AppleStore {
     async verify(app, input, catalog) {
       const token = input.fetchToken?.trim();
       if (!token) throw invalid("fetch_token is required.");
-      const ctx: Ctx = { store: appleStoreOf(app), bundleId: expectedBundleId(app), creds: appleCredentials(app), allowUnsignedReceipts: (app.credentials as Record<string, unknown>)?.allow_unsigned_receipts === true, xcodeRoots: xcodeRootsOf(app), fetchFn, now };
+      const cr = (app.credentials ?? {}) as Record<string, unknown>;
+      const ctx: Ctx = {
+        store: appleStoreOf(app), bundleId: expectedBundleId(app), creds: appleCredentials(app), allowUnsignedReceipts: cr.allow_unsigned_receipts === true,
+        allowXcodeStoreKit1: cr.allow_xcode_storekit1_receipts === true, xcodeRoots: xcodeRootsOf(app), fetchFn, now,
+      };
       if (looksLikeJws(token)) return verifySignedTransaction(ctx, token);
       let bytes: Uint8Array;
       try { bytes = base64ToBytes(token); } catch { throw invalid("The receipt is not a valid App Store receipt."); }
@@ -292,6 +315,53 @@ export async function readAppleSubscription(api: AppStoreServerApi, app: AppRow,
 }
 
 /**
+ * One purchase as the App Store has it now, found from any of its transaction ids (prd/apple-history/PRD.md, "Import by
+ * transaction id"): a subscription chain's latest period with its renewal state (Get Transaction History, then Get All
+ * Subscription Statuses), or a one-time purchase, plus the chain's earlier transactions, oldest first, for the sales
+ * ledger. Only that purchase: the customer's other purchases in the history are left out. null when Apple does not know
+ * the transaction in `env`. `previousOf` gives the stored chain's detection times, which a status read keeps.
+ */
+export async function applePurchaseForTransaction(api: AppStoreServerApi, app: AppRow, transactionId: string, env: AppleEnv, now: Date,
+  previousOf?: (originalTransactionId: string, chainTransactionIds: string[]) => Promise<{ unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null } | null>): Promise<{ purchase: VerifiedPurchase; earlier: AppleTransaction[]; appAccountToken: string | null } | null> {
+  const signed = await api.history(env, transactionId);
+  if (!signed?.length) return null;
+  const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "apple" as const };
+  const txs: AppleTransaction[] = [];
+  for (const s of signed) txs.push(await verifyTransactionJws(s, opts));
+  const named = txs.find((t) => t.transactionId === transactionId) ?? txs.find((t) => t.originalTransactionId === transactionId);
+  if (!named) return null;
+  const store = appleStoreOf(app);
+  if (named.type !== AUTO_RENEWABLE) {
+    const [one] = latestPerChain(txs.filter((t) => t.transactionId === named.transactionId));
+    return { purchase: fromTransaction(one!, { store, detectedAt: now }), earlier: [], appAccountToken: one!.appAccountToken || null };
+  }
+  const chain = txs.filter((t) => t.type === AUTO_RENEWABLE && t.originalTransactionId === named.originalTransactionId);
+  let renewal: AppleRenewalInfo | null = null;
+  let status: number | undefined;
+  const statuses = await api.subscriptionStatuses(env, named.originalTransactionId);
+  for (const group of statuses?.data ?? []) {
+    for (const last of group.lastTransactions ?? []) {
+      if (last.originalTransactionId !== named.originalTransactionId) continue;
+      chain.push(await verifyTransactionJws(last.signedTransactionInfo, opts));
+      renewal = last.signedRenewalInfo ? await verifyRenewalJws(last.signedRenewalInfo, opts) : null;
+      status = last.status;
+    }
+  }
+  const [latest] = latestPerChain(chain);
+  // Status 3 is billing retry and 4 grace period; both mean the last renewal failed.
+  const previous = previousOf ? await previousOf(named.originalTransactionId, [...new Set(chain.map((t) => t.transactionId))]) : null;
+  const purchase = fromTransaction(latest!, { store, renewal, detectedAt: now, previous, billingIssue: status === 3 || status === 4 ? true : undefined });
+  if (purchase.kind === "subscription") purchase.chainTransactionIds = [...new Set(chain.map((t) => t.transactionId))];
+  const earlier = new Map<string, AppleTransaction>();
+  for (const t of chain) {
+    if (t.transactionId === latest!.transactionId) continue;
+    const cur = earlier.get(t.transactionId);
+    if (!cur || (t.signedDate ?? 0) > (cur.signedDate ?? 0)) earlier.set(t.transactionId, t);
+  }
+  return { purchase, earlier: [...earlier.values()].sort((a, b) => a.purchaseDate - b.purchaseDate), appAccountToken: latest!.appAccountToken || named.appAccountToken || null };
+}
+
+/**
  * The purchases on an App Store order, found with Look Up Order ID (production first, then the sandbox), with their full
  * state from the App Store Server API like a receipt post. Only the order's own subscription chains and one-time
  * purchases are returned. null when Apple does not know the order. Needs the app's In-App Purchase key.
@@ -299,7 +369,7 @@ export async function readAppleSubscription(api: AppStoreServerApi, app: AppRow,
 export async function purchasesForAppleOrder(app: AppRow, orderId: string, o: { fetchFn: FetchFn; now: () => Date }): Promise<VerifiedPurchase[] | null> {
   const creds = appleCredentials(app);
   if (!creds) throw new RCError(500, Codes.INVALID_APPLE_SUBSCRIPTION_KEY, "Looking up an App Store order needs the app's In-App Purchase key.");
-  const ctx: Ctx = { store: appleStoreOf(app), bundleId: expectedBundleId(app), creds, allowUnsignedReceipts: false, xcodeRoots: xcodeRootsOf(app), fetchFn: o.fetchFn, now: o.now };
+  const ctx: Ctx = { store: appleStoreOf(app), bundleId: expectedBundleId(app), creds, allowUnsignedReceipts: false, allowXcodeStoreKit1: false, xcodeRoots: xcodeRootsOf(app), fetchFn: o.fetchFn, now: o.now };
   const api = new AppStoreServerApi(creds, o.fetchFn, o.now);
   for (const env of ["production", "sandbox"] as const) {
     let body: { status?: number; signedTransactions?: string[] } | null;

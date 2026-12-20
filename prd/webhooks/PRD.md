@@ -10,7 +10,7 @@
 ## Essential now and later
 Essential (Tier 1)
 - Match RevenueCat's payload shape: the same keys, nulls where RevenueCat sends nulls, and timestamps in milliseconds.
-- Send the Authorization header and the `X-RevenueCat-Webhook-Signature` HMAC, with a new signature on every attempt.
+- Send the Authorization header and the `X-RevenueDot-Webhook-Signature` HMAC (the same value also as `X-RevenueCat-Webhook-Signature`, for handlers written before the RevenueDot name), with a new signature on every attempt.
 - Retry 5 times, filter by environment, event type and app, keep a delivery log, retry by hand, and send a test event.
 
 Tier 2 (this change)

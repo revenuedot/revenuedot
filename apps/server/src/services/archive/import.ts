@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { newId } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { fromBase64, toBase64 } from "../signing.js";
@@ -22,7 +22,7 @@ export interface Manifest {
   format: string; version: number; schema: string; created_at: string; export_id?: string;
   source?: { url?: string | null; edition?: string } | null;
   project: { id: string; name: string | null };
-  summary?: { apps?: { id: string; name: string; type: string; public_key: string }[]; web_slug?: string | null; custom_domain?: string | null; verified_slug?: string | null };
+  summary?: { apps?: { id: string; name: string; type: string; public_key: string; legacy_public_keys?: string[] }[]; web_slug?: string | null; custom_domain?: string | null; verified_slug?: string | null };
   tables: { name: string; columns: string[]; rows: number; checksum: string; files: { name: string; rows: number; bytes: number; sha256: string }[]; secret_files?: { name: string; rows: number; bytes: number; sha256: string }[] }[];
   secrets: { included: boolean; kdf?: Kdf; columns: string[] };
   members?: string | null;
@@ -80,11 +80,9 @@ export async function planImport(db: DB, m: Manifest, o: { importId?: string; us
   }
   const needsReplace = !!existing && !mine;
   if (existing && !mine && existing.moveState !== "forwarded") conflicts.push(`A project with id ${pid} already exists on this server and is not a moved-away copy. Delete it first, or move into another server.`);
-  const keys = (m.summary?.apps ?? []).map((a) => a.public_key).filter(Boolean);
-  if (keys.length) {
-    const taken = await db.select({ key: schema.apps.publicKey }).from(schema.apps).where(and(inArray(schema.apps.publicKey, keys), ne(schema.apps.projectId, pid)));
-    for (const k of taken) conflicts.push(`The SDK key ${k.key.slice(0, 12)}… is used by another project on this server.`);
-  }
+  // The summary is the archive's own claim; applyRows checks the apps rows themselves, and a trigger guards every write.
+  const keys = (m.summary?.apps ?? []).flatMap((a) => [a.public_key, ...(Array.isArray(a.legacy_public_keys) ? a.legacy_public_keys : [])]).filter((k): k is string => typeof k === "string" && !!k);
+  for (const k of await sdkKeysOfOtherProjects(db, pid, keys)) conflicts.push(`The SDK key ${k.slice(0, 12)}… is used by another project on this server.`);
   if (m.summary?.web_slug) {
     const [s] = await db.select({ p: schema.webDomains.projectId }).from(schema.webDomains).where(and(eq(schema.webDomains.slug, m.summary.web_slug), ne(schema.webDomains.projectId, pid)));
     if (s) conflicts.push(`The web address /${m.summary.web_slug} is taken by another project on this server.`);
@@ -201,6 +199,16 @@ export async function applyRows(db: DB, projectId: string, table: string, column
   const t = tableInfos().get(table);
   if (!t) throw new ImportError(`Unknown table ${table}.`);
   if (!lines.length) return { rows: 0, skipped: [] };
+  if (table === "apps") {
+    // An app row may not bring an SDK key (current or legacy) that another project's app holds: it would take over the
+    // purchases of that app's builds. The summary checked at planning time is client input, so check the rows.
+    const keys = lines.flatMap((l) => {
+      const r = JSON.parse(l) as { public_key?: unknown; legacy_public_keys?: unknown };
+      return [r.public_key, ...(Array.isArray(r.legacy_public_keys) ? r.legacy_public_keys : [])].filter((k): k is string => typeof k === "string" && !!k);
+    });
+    const taken = await sdkKeysOfOtherProjects(db, projectId, keys);
+    if (taken.length) throw new ImportError(`The SDK key ${taken[0]!.slice(0, 12)}… is used by another project on this server.`, "conflict");
+  }
   const cols = columns.filter((c) => t.columns.includes(c));
   if (table === "projects") {
     if (lines.length !== 1 || (JSON.parse(lines[0]!) as { id?: string }).id !== projectId) throw new ImportError("The projects file must hold exactly the imported project.");
@@ -272,6 +280,16 @@ export async function upgradeArchivedExperiments(db: DB, projectId: string) {
   await db.execute(sql`UPDATE experiments AS e SET priority = o.n FROM (
     SELECT id, row_number() OVER (ORDER BY started_at NULLS LAST, created_at, id) AS n FROM experiments WHERE project_id = ${projectId}) AS o
     WHERE o.id = e.id AND e.project_id = ${projectId}`);
+}
+
+/** Which of `keys` another project's app holds as its current or a legacy SDK key. */
+async function sdkKeysOfOtherProjects(db: DB, projectId: string, keys: string[]): Promise<string[]> {
+  const want = [...new Set(keys)];
+  if (!want.length) return [];
+  const rows = await db.select({ key: schema.apps.publicKey, legacy: schema.apps.legacyPublicKeys }).from(schema.apps)
+    .where(and(or(inArray(schema.apps.publicKey, want), sql`${schema.apps.legacyPublicKeys} && ARRAY[${sql.join(want.map((k) => sql`${k}`), sql`, `)}]::text[]`), ne(schema.apps.projectId, projectId)));
+  const held = new Set(rows.flatMap((r) => [r.key, ...r.legacy]));
+  return want.filter((k) => held.has(k));
 }
 
 function idsInTarget(parent: string, projectId: string): ReturnType<typeof sql> {

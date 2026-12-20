@@ -460,7 +460,8 @@ test("setup: project, apps, credentials, API keys, webhooks, settings", async ({
     const t = hooks.hits.find((h) => h.path === "/ok")!;
     expect(JSON.parse(t.body).event.type).toBe("TEST");
     expect(t.headers.authorization).toBe("Bearer e2e-token");
-    expect(verifySig(secret, t.body, String(t.headers["x-revenuecat-webhook-signature"]))).toBe(true);
+    expect(verifySig(secret, t.body, String(t.headers["x-revenuedot-webhook-signature"]))).toBe(true);
+    expect(t.headers["x-revenuecat-webhook-signature"]).toBe(t.headers["x-revenuedot-webhook-signature"]);
     await expect(page.getByRole("row", { name: /TEST.*delivered.*1.*200/i })).toBeVisible({ timeout: 5_000 });
 
     // A purchase through the SDK endpoint with the Test Store key.
@@ -470,7 +471,7 @@ test("setup: project, apps, credentials, API keys, webhooks, settings", async ({
     await expect.poll(() => hooks.hits.filter((h) => h.path === "/ok").length, { timeout: 20_000 }).toBe(2);
     const p = hooks.hits.filter((h) => h.path === "/ok")[1]!;
     expect(JSON.parse(p.body).event).toMatchObject({ type: "INITIAL_PURCHASE", app_user_id: "e2e_hook_user", product_id: "pro_monthly", environment: "SANDBOX", store: "TEST_STORE" });
-    expect(verifySig(secret, p.body, String(p.headers["x-revenuecat-webhook-signature"]))).toBe(true);
+    expect(verifySig(secret, p.body, String(p.headers["x-revenuedot-webhook-signature"]))).toBe(true);
     await expect(page.getByRole("row", { name: /INITIAL_PURCHASE.*delivered/i })).toBeVisible({ timeout: 25_000 });
     await shot("webhook-deliveries");
   });
@@ -504,7 +505,7 @@ test("setup: project, apps, credentials, API keys, webhooks, settings", async ({
     await expect(drawer.getByText("Attempt 2")).toBeVisible();
     await expect(drawer.locator(".tag", { hasText: "HTTP 500" })).toBeVisible();
     await expect(drawer.locator(".tag", { hasText: "HTTP 200" })).toBeVisible();
-    await expect(drawer.getByText(/X-RevenueCat-Webhook-Signature: t=\d+,v1=[0-9a-f]+/).first()).toBeVisible();
+    await expect(drawer.getByText(/X-RevenueDot-Webhook-Signature: t=\d+,v1=[0-9a-f]+/).first()).toBeVisible();
     await drawer.getByRole("button", { name: "Copy as cURL" }).click();
     expect(await clipboard()).toContain(`curl -X POST 'http://127.0.0.1:${port}/flaky'`);
     await shot("webhook-delivery-details");

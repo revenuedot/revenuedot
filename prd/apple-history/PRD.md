@@ -74,11 +74,44 @@ Cloud:
    (`subscriptions.store_checked_at`); chains of an app without a usable key are marked too, so they never crowd out
    other apps. Apps replaying their history are skipped.
 
+3. **Import by transaction id.** Apple's history does not name annual subscribers last billed more than 180 days ago
+   with no notification since, and no Apple API lists an app's subscriptions without an id. Measured on 2026-12-20:
+   RevenueCat's "Active subscribers" export named 844 live App Store subscriptions for SuperScan, of which RevenueDot
+   had 555 (289 missing, 259 of them on `superscan.yearly.03`), and 351 for SkyBlueVPN, of which RevenueDot had 244
+   (105 missing). So another system's ids are read from Apple directly:
+   `POST /v2/projects/{id}/apps/{app_id}/actions/import_apple_transactions` takes up to 25
+   `{ transaction_id, app_user_id? }` (any transaction of the purchase) and, for each, reads Get Transaction History and
+   Get All Subscription Statuses, then applies the chain's latest period and records each earlier period's sale once
+   (a real refund too; an upgrade's prorated refund is not itemized by Apple, so it is not). Only the named purchase is
+   applied, not the rest of the customer's history. Stored detection times (`unsubscribe_detected_at`,
+   `billing_issues_detected_at`) are kept, as a notification keeps them.
+   - **History or news.** What Apple can no longer announce is history, applied like the replay: quietly (no webhooks,
+     integrations or first-sale emails; events at Apple's dates; sales marked `store_history`). A period billed within
+     Apple's retry window (7 days: Apple retries an undelivered notification 1, 12, 24, 48 and 72 hours apart), or a
+     change to the period RevenueDot already has (auto-renew, billing, refund), is news: applied live, as the
+     notification would be, so the notification that follows finds it applied and nothing is lost or announced twice.
+   - **Expiry.** A quiet write marks the period `IMPORT_PENDING` (epoch + 1 ms) and the import settles it right after:
+     a chain that has ended by now gets its EXPIRATION, delivered nowhere; one still running goes back to the expiry
+     sweep. The tick's settle of a replay's leftovers never takes an import's mark, except one a failed import left for
+     over 10 minutes (settled as of that write).
+   - The customer: the chain's owner stays, unless it is an anonymous customer no app ever used (no SDK version, app
+     version or platform seen: the replay made it), which is merged into `app_user_id`, even an anonymous one. A merge
+     that creates the named customer dates it at Apple's time, so it never counts as seen today. An unknown purchase is
+     created on `app_user_id`, else on the transaction's `appAccountToken`, else on a new anonymous customer.
+   - Refused with 409 while a history import of the app runs (the replay settles its own pending marks when it ends).
+     What an earlier replay left pending (it failed, or its settle ran out of time) is settled against that run's end
+     date first, as a new history import does; 409 when that takes longer than 10 seconds.
+     Apple's rate limit stops the call: the rest come back `failed` with `retryable: true`.
+   - CLI 0.3.6: `npx revenuedot import apple --app <id> --transactions ids.csv` (CSV `transaction_id,app_user_id`, JSON,
+     or one id per line), or `--rc-project <proj> --rc-export active.csv`: the customers of a RevenueCat customer export
+     (Customers → Active subscribers → Export all), whose App Store purchases that give access are looked up by id with
+     the RevenueCat API v2 (read-only key) and imported on their RevenueCat app user id. It sends 25 per call and sends
+     what Apple's rate limit stopped again after a minute, up to 5 times.
+
 ## Not covered
 
-- Annual subscribers last billed more than 180 days ago with no notification since (no renewal, no cancellation):
-  Apple's history does not name them. They come from the RevenueCat import and from the SDK's receipt sync when the app
-  opens. Compare App Store Connect's active subscriptions by product with RevenueDot's to count them.
+- Annual subscribers last billed more than 180 days ago with no notification since, when no other system has their
+  transaction ids: they come from the SDK's receipt sync when the app opens, or at their next renewal.
 - Sandbox history (Apple keeps 30 days) is not imported.
 
 ## Tests
@@ -88,3 +121,10 @@ second run changes nothing; a newer state stored live is never rolled back; Appl
 carries on; the first saved key queues a run, the API returns the open one and reports progress; the reconcile reads a
 silent chain once per period and leaves alone chains Apple reported on, sandbox chains and apps mid-replay.
 `packages/importer/test/apple-history.test.ts`: the CLI.
+`apps/server/test/apple-transactions.test.ts`: an annual subscriber outside the 180 days is created on the named
+customer with every sale, quietly, and a second run a minute later changes nothing; a renewal billed within Apple's
+retry window is announced once (its notification adds nothing); a stored auto-renew-off date is kept; an import's mark
+is left to the import and a stale one settled after 10 minutes; a chain moves off an unused anonymous customer and
+stays with a customer an app used; an ended chain's expiration is quiet and a grace period keeps its billing issue;
+unknown ids and Apple's rate limit; the route's counts, 400, 409 and 422. `packages/importer/test/apple-transactions.test.ts`:
+the CLI's files, the RevenueCat lookup, batching and retries.

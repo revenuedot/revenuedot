@@ -261,6 +261,7 @@ export function setupRoutes(r: V2Router, deps: Deps) {
       last_forward: last ? { status: last.forwardStatus, at: last.receivedAt.getTime() } : null,
       track_new_purchases: cr.track_new_purchases === true,
       allow_unsigned_receipts: cr.allow_unsigned_receipts === true,
+      allow_xcode_storekit1_receipts: cr.allow_xcode_storekit1_receipts === true,
       credentials: {
         subscription_key: { configured: appleKeyConfigured(a), key_id: s(cr.subscription_key_id), issuer_id: s(cr.subscription_key_issuer) },
         app_store_connect_api_key: {

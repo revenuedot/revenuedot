@@ -39,6 +39,12 @@ export function pemToDer(pem: string): Uint8Array {
   return base64ToBytes(pem.replace(/-----(BEGIN|END) CERTIFICATE-----/g, ""));
 }
 
+/** Every readable certificate in a PEM text holding one or more, or one base64 DER certificate; unreadable ones are skipped. */
+export function pemsToDer(text: string): Uint8Array[] {
+  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [text];
+  return blocks.flatMap((b) => { try { const d = pemToDer(b); parseCert(d); return [d]; } catch { return []; } });
+}
+
 let appleRoots: Uint8Array[] = [pemToDer(APPLE_ROOT_CA_G3)];
 const chainCache = new Map<string, true>();
 
@@ -55,6 +61,10 @@ export interface Cert {
   signature: Uint8Array;
   issuer: Uint8Array;
   subject: Uint8Array;
+  /** The serial number's INTEGER content bytes. */
+  serial: Uint8Array;
+  /** The public key's algorithm OID (EC or RSA). */
+  keyAlg: string;
   notBefore: Date;
   notAfter: Date;
   spki: Uint8Array;
@@ -86,7 +96,7 @@ export function parseCert(der: Uint8Array): Cert {
   const sigBits = child(cert, 2);
   return {
     raw: cert.raw, tbs: tbs.raw, sigAlg: oid(child(child(cert, 1), 0)), signature: sigBits.value.subarray(1),
-    issuer: child(tbs, i + 2).raw, subject: child(tbs, i + 4).raw,
+    issuer: child(tbs, i + 2).raw, subject: child(tbs, i + 4).raw, serial: child(tbs, i).value, keyAlg: oid(child(spkiAlg, 0)),
     notBefore: time(child(validity, 0)), notAfter: time(child(validity, 1)),
     spki: spki.raw, curve: CURVES[curveOid] ?? null, isCA, extensions,
   };
@@ -100,7 +110,7 @@ async function publicKey(c: Cert): Promise<CryptoKey> {
 }
 
 /** DER ECDSA signature (SEQUENCE of r, s) to the fixed-size r||s form WebCrypto expects. */
-function rawSignature(der: Uint8Array, size: number): Uint8Array {
+export function rawSignature(der: Uint8Array, size: number): Uint8Array {
   const seq = parseAsn1(der);
   const out = new Uint8Array(size * 2);
   [child(seq, 0), child(seq, 1)].forEach((n, k) => {

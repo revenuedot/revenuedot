@@ -186,7 +186,9 @@ describe("webhook test event", () => {
     expect(received).toHaveLength(1);
     expect(received[0]!.url).toBe("https://hooks.example.com/a");
     expect(received[0]!.headers.get("authorization")).toBe("Bearer abc");
-    expect(await verifySignature(secret, received[0]!.body, received[0]!.headers.get("X-RevenueCat-Webhook-Signature")!, 300, h.now())).toBe(true);
+    expect(await verifySignature(secret, received[0]!.body, received[0]!.headers.get("X-RevenueDot-Webhook-Signature")!, 300, h.now())).toBe(true);
+    // The old header name carries the same signature, for handlers written before the RevenueDot name.
+    expect(received[0]!.headers.get("X-RevenueCat-Webhook-Signature")).toBe(received[0]!.headers.get("X-RevenueDot-Webhook-Signature"));
     const payload = JSON.parse(received[0]!.body);
     expect(payload).toMatchObject({ api_version: "1.0", event: { type: "TEST", environment: "PRODUCTION", id: t.body.event_id, product_id: "test_product" } });
     await tick(h.db, h.now(), listener);

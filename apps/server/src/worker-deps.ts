@@ -97,6 +97,8 @@ export interface Env {
   /** Data location (ee/server/region.ts): this deployment's region ("us" or "eu") and JSON of every region's API and dashboard origins. */
   REVENUEDOT_REGION?: string;
   REVENUEDOT_REGIONS?: string;
+  /** Optional secret: a heartbeat monitor's URL, pinged after each cron run (health.ts, docs/cloud.md "Monitoring"). */
+  REVENUEDOT_HEARTBEAT_URL?: string;
 }
 
 export const mailerFor = (env: Env) => (env.EMAIL ? cloudflareMailer(env.EMAIL) : logMailer());

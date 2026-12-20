@@ -26,6 +26,7 @@ import { diskStore } from "./services/archive/disk-store.js";
 import { billingConfigFromEnv } from "./services/billing/stripe.js";
 import { dbStore, s3ConfigFromEnv, s3Store } from "./services/archive/store.js";
 import { advisoryLock, clusterSettingsFromEnv, healthResponse, localLock } from "./cluster.js";
+import { heartbeatUrl, throttledHeartbeat } from "./health.js";
 import { flushStoreForwards } from "./stores/forward.js";
 import { flushGoogleForwards } from "./stores/google/notifications.js";
 import { buildInfoFrom } from "./build-info.js";
@@ -63,6 +64,7 @@ const billing = edition ? billingConfigFromEnv(process.env) : undefined;
 // going makes that run go once more when it ends. Either way a queued webhook leaves within seconds.
 const lock = pg ? advisoryLock(pg) : localLock();
 const tickLog = process.env.REVENUEDOT_TICK_LOG === "1";
+const heartbeat = throttledHeartbeat(heartbeatUrl(process.env.REVENUEDOT_HEARTBEAT_URL));
 let current: Promise<boolean> | null = null;
 let rerun = false;
 let draining = false;
@@ -81,8 +83,10 @@ const runTick = async (): Promise<boolean> => {
         if (tickLog) console.log(`tick ${JSON.stringify({ replica, started, ended: Date.now(), sent: out.sent, expired: out.expired, alerts: out.alerts })}`);
         return out;
       });
+      // REVENUEDOT_HEARTBEAT_URL: the replica that ran the job pings the heartbeat monitor (health.ts).
+      if (r.ran) void heartbeat(true);
       return r.ran;
-    } catch (e) { console.error("tick failed", e); return true; }
+    } catch (e) { console.error("tick failed", e); void heartbeat(false); return true; }
   })();
   try { return await current; } finally {
     current = null;

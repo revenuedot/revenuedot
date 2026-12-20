@@ -1044,7 +1044,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
     title: "Webhooks for subscription events: signed, filtered, retried and logged",
     metaTitle: "Webhooks for In-App Subscription Events",
     metaDescription: "RevenueDot sends signed webhooks for every purchase, renewal, cancellation and refund, with event filters, 5 retries and a delivery log. Included on every plan.",
-    answer: "RevenueDot posts every subscription event, such as a purchase, renewal, cancellation or refund, to your URL as JSON. Each POST is signed with an HMAC in `X-RevenueCat-Webhook-Signature`, can carry your `Authorization` header, and retries 5 times after a failure. Every delivery is logged. Moving from RevenueCat? The body follows its format, so your handler keeps working.",
+    answer: "RevenueDot posts every subscription event, such as a purchase, renewal, cancellation or refund, to your URL as JSON. Each POST is signed with an HMAC in `X-RevenueDot-Webhook-Signature` (also sent as `X-RevenueCat-Webhook-Signature`), can carry your `Authorization` header, and retries 5 times after a failure. Every delivery is logged. Moving from RevenueCat? The body follows its format, so your handler keeps working.",
     uses: [
       "Grant or remove access in your own database when a purchase, renewal or expiration happens.",
       "Send sandbox and production events to different URLs, and pick which event types each URL gets.",
@@ -1053,7 +1053,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
     ],
     sends: [
       "`POST` with `Content-Type: application/json` and the body `{\"api_version\":\"1.0\",\"event\":{...}}`, with the field names and values of RevenueCat's webhooks.",
-      "`X-RevenueCat-Webhook-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<raw body>` keyed with your `whsec_` signing secret. It is signed again on every attempt.",
+      "`X-RevenueDot-Webhook-Signature: t=<unix seconds>,v1=<hex>` (the same value is also sent as `X-RevenueCat-Webhook-Signature`), where `v1` is the HMAC-SHA256 of `<t>.<raw body>` keyed with your `whsec_` signing secret. It is signed again on every attempt.",
       "Your optional `authorization_header`, sent verbatim as the `Authorization` header. `User-Agent` is `RevenueDot-Webhooks/1.0`.",
       "20 of RevenueCat's 22 event types: `TEST`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`, `UNCANCELLATION`, `NON_RENEWING_PURCHASE`, `SUBSCRIPTION_PAUSED`, `EXPIRATION`, `BILLING_ISSUE`, `PRODUCT_CHANGE`, `SUBSCRIPTION_EXTENDED`, `REFUND_REVERSED`, `TRANSFER`, `VIRTUAL_CURRENCY_TRANSACTION`, `EXPERIMENT_ENROLLMENT`, `PRICE_INCREASE_CONSENT_REQUIRED`, `PRICE_INCREASE_CONSENT_APPROVED`, `PURCHASE_REDEEMED`, `SUBSCRIBER_ALIAS` (opt-in) and `EXPERIMENT_EXPOSURE` (opt-in).",
       "Opt-in funnel types of RevenueDot's own: `FUNNEL_VIEWED`, `FUNNEL_STEP_COMPLETED` and `FUNNEL_PURCHASE`. Only webhooks that name them in `event_types` get them.",
@@ -1102,7 +1102,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
         h2: "Verify the signature in Node.js",
         paras: ["Hash the raw request body, not parsed JSON. Reject deliveries older than a few minutes so a captured request cannot be replayed."],
         code: {
-          title: "Check X-RevenueCat-Webhook-Signature",
+          title: "Check X-RevenueDot-Webhook-Signature",
           label: "javascript",
           code: [
             "import { createHmac, timingSafeEqual } from 'node:crypto';",
@@ -1131,7 +1131,7 @@ export const INTEGRATIONS_B: IntegrationPage[] = [
       },
     ],
     faq: [
-      { q: "How do I verify a RevenueDot webhook signature?", a: "The `X-RevenueCat-Webhook-Signature` header is `t=<unix seconds>,v1=<hex>`. Compute the HMAC-SHA256 of `<t>.<raw body>` with your `whsec_` signing secret, compare it with `v1` in constant time, and refuse a `t` older than a few minutes. Use the raw request bytes." },
+      { q: "How do I verify a RevenueDot webhook signature?", a: "The `X-RevenueDot-Webhook-Signature` header (also sent as `X-RevenueCat-Webhook-Signature`) is `t=<unix seconds>,v1=<hex>`. Compute the HMAC-SHA256 of `<t>.<raw body>` with your `whsec_` signing secret, compare it with `v1` in constant time, and refuse a `t` older than a few minutes. Use the raw request bytes." },
       { q: "Which event types does RevenueDot send in webhooks?", a: "20 of RevenueCat's 22 types, including `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`, `EXPIRATION` and `BILLING_ISSUE`. `TEMPORARY_ENTITLEMENT_GRANT` and `INVOICE_ISSUANCE` are valid filters but never sent. `SUBSCRIBER_ALIAS` and `EXPERIMENT_EXPOSURE` are opt-in." },
       { q: "Do my RevenueCat webhook handlers work with RevenueDot?", a: "Yes. The payload shape, field names, signature header and retry schedule follow [RevenueCat's webhooks](https://www.revenuecat.com/docs/integrations/webhooks) (checked October 2026), so a handler written for RevenueCat works unchanged. Runnable receivers exist for [Node.js](https://github.com/revenuedot/examples/tree/main/backend/node-express-webhook), [Next.js](https://github.com/revenuedot/examples/tree/main/backend/nextjs-webhook), [Python](https://github.com/revenuedot/examples/tree/main/backend/python-fastapi-webhook) and [Go](https://github.com/revenuedot/examples/tree/main/backend/go-webhook)." },
       { q: "How many times does RevenueDot retry a failed webhook?", a: "5 retries, after 2.5, 5, 10, 20 and 40 minutes, so 6 attempts in all. Only an HTTP 200 answer counts as delivered. After the last attempt the delivery is marked failed, and you can resend it from the delivery log." },

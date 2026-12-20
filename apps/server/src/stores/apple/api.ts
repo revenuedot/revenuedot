@@ -16,6 +16,11 @@ const MESSAGING_HOSTS: Record<AppleEnv, string> = {
   sandbox: "https://api.storekit-sandbox.apple.com",
 };
 const TIMEOUT_MS = 15_000;
+/**
+ * Get Notification History can take ~20 s even for an empty answer (measured 2026-12-20 on an app that never had a
+ * notification URL: 180-day window 20-21 s, 30-day window 3.6 s), so it gets more time than the other calls.
+ */
+const HISTORY_TIMEOUT_MS = 60_000;
 const MAX_HISTORY_PAGES = 50;
 
 /** The app's In-App Purchase key for the App Store Server API: ids in `apps.credentials`, the .p8 sealed in `apps.secrets` (opened with withStoreSecrets). */
@@ -86,11 +91,11 @@ export class AppStoreServerApi {
   }
 
   /** One authorised call; null on 404. An empty 2xx body (202 Accepted) is `{}`. */
-  send<T>(env: AppleEnv, method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown): Promise<T | null> {
-    return this.call<T>(`${HOSTS[env]}${path}`, method, body);
+  send<T>(env: AppleEnv, method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<T | null> {
+    return this.call<T>(`${HOSTS[env]}${path}`, method, body, timeoutMs);
   }
 
-  private async call<T>(url: string, method: string, body?: unknown): Promise<T | null> {
+  private async call<T>(url: string, method: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<T | null> {
     const headers: Record<string, string> = { Authorization: `Bearer ${await this.jwt()}` };
     if (body !== undefined) headers["content-type"] = "application/json";
     // Called as a plain function: Workers' global fetch throws "Illegal invocation" when called as a method of this object.
@@ -98,9 +103,9 @@ export class AppStoreServerApi {
     for (let attempt = 0; ; attempt++) {
       let res: Response;
       try {
-        res = await fetchFn(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(TIMEOUT_MS) });
+        res = await fetchFn(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
       } catch (e) {
-        throw new RCError(503, Codes.STORE_PROBLEM, `The App Store could not be reached (${networkReason(e)}). Try again later.`);
+        throw new RCError(503, Codes.STORE_PROBLEM, `The App Store could not be reached (${networkReason(e, timeoutMs)}). Try again later.`);
       }
       if (res.status === 429) {
         await discard(res);
@@ -128,7 +133,7 @@ export class AppStoreServerApi {
       try {
         text = await res.text();
       } catch (e) {
-        throw new RCError(503, Codes.STORE_PROBLEM, `The App Store response could not be read (${networkReason(e)}). Try again later.`);
+        throw new RCError(503, Codes.STORE_PROBLEM, `The App Store response could not be read (${networkReason(e, timeoutMs)}). Try again later.`);
       }
       if (!text.trim()) return {} as T;
       try {
@@ -186,7 +191,7 @@ export class AppStoreServerApi {
    */
   notificationHistory(env: AppleEnv, body: { startDate: number; endDate: number }, paginationToken?: string | null) {
     const q = paginationToken ? `?paginationToken=${encodeURIComponent(paginationToken)}` : "";
-    return this.send<NotificationHistoryResponse>(env, "POST", `/inApps/v1/notifications/history${q}`, body);
+    return this.send<NotificationHistoryResponse>(env, "POST", `/inApps/v1/notifications/history${q}`, body, HISTORY_TIMEOUT_MS);
   }
 
   subscriptionStatuses(env: AppleEnv, transactionId: string): Promise<StatusesResponse | null> {
@@ -268,8 +273,8 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const discard = (res: Response) => res.body?.cancel().catch(() => {});
 
 /** Why fetch threw, short and safe to show (the URL holds no secret; the key is in a header). */
-function networkReason(e: unknown): string {
-  if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) return `no answer within ${TIMEOUT_MS / 1000} s`;
+function networkReason(e: unknown, timeoutMs = TIMEOUT_MS): string {
+  if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) return `no answer within ${timeoutMs / 1000} s`;
   const text = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
   return text.length > 120 ? `${text.slice(0, 117)}...` : text;
 }

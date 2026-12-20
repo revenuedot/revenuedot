@@ -3,12 +3,13 @@ import { z } from "zod";
 import { newId } from "@revenuedot/core";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
-import { V2Error, body, listOf, notFound, paginate, paramError, scope, type V2Router } from "./common.js";
+import { V2Error, body, conflict, listOf, notFound, paginate, paramError, scope, type V2Router } from "./common.js";
 import { appShape } from "./shapes.js";
 import { depsSecretKey } from "../../services/secrets.js";
 import { appleKeySet, sealStoreSecrets, storeSecretFields, stripeConnected, takeStoreSecrets } from "../../services/store-secrets.js";
 import { PADDLE_KEY_RE } from "../../stores/paddle/api.js";
 import { hasHistoryImport, queueAppleHistoryImport } from "../../services/apple-history.js";
+import { legacyKeyId, legacyKeysAfter } from "../../services/auth.js";
 
 /** RevenueCat's app types, plus `galaxy` (Samsung Galaxy Store; RevenueCat's v2 API has no Galaxy app object, a RevenueDot extension). */
 const APP_TYPES = ["amazon", "app_store", "mac_app_store", "play_store", "stripe", "rc_billing", "roku", "paddle", "test_store", "galaxy"] as const;
@@ -59,6 +60,7 @@ function checkStoreFields(type: string, rest: Record<string, unknown>) {
     return (v as string).trim();
   };
   const bool = (k: string) => { const v = val(k); if (v !== null && typeof v !== "boolean") bad(k, "must be true or false."); };
+  if (type === "app_store" || type === "mac_app_store") bool("allow_xcode_storekit1_receipts");
   if (type === "amazon") {
     text("shared_secret");
     const arn = text("sns_topic_arn", 256);
@@ -236,11 +238,25 @@ export function appRoutes(r: V2Router, deps: Deps) {
     return c.json({ object: "app", id: a.id, deleted_at: deps.now().getTime() });
   });
 
+  // The app's current key first, then its legacy keys (still accepted, for builds that ship them).
+  const keyShapes = (a: typeof schema.apps.$inferSelect) => [a.publicKey, ...(a.legacyPublicKeys ?? [])].map((key, i) => ({
+    object: "public_api_key" as const, id: i ? legacyKeyId(a.id, key) : `pk_${a.id}`, key, environment: a.type === "test_store" ? "sandbox" : "production",
+    app_id: a.id, created_at: a.createdAt.getTime(), legacy: i > 0,
+  }));
+
   r.get(`${P}/:app_id/public_api_keys`, scope("project_configuration:apps:read"), async (c) => {
     const a = await find(c.get("projectId"), c.req.param("app_id"));
-    return c.json(listOf(c, [{
-      object: "public_api_key", id: `pk_${a.id}`, key: a.publicKey, environment: a.type === "test_store" ? "sandbox" : "production", app_id: a.id, created_at: a.createdAt.getTime(),
-    }], null));
+    return c.json(listOf(c, keyShapes(a), null));
+  });
+
+  // Issues a new SDK key for new builds. The key it replaces stays valid as a legacy key, so builds in users' hands keep working.
+  r.post(`${P}/:app_id/public_api_keys`, scope("project_configuration:apps:read_write"), async (c) => {
+    const a = await find(c.get("projectId"), c.req.param("app_id"));
+    const key = `${KEY_PREFIX[a.type] ?? ""}${randomKey()}`;
+    const [row] = await db.update(schema.apps).set({ publicKey: key, legacyPublicKeys: legacyKeysAfter(a, key) })
+      .where(and(eq(schema.apps.id, a.id), eq(schema.apps.publicKey, a.publicKey))).returning();
+    if (!row) throw conflict("The app's key changed while this request ran. Try again.");
+    return c.json(keyShapes(row)[0], 201);
   });
 }
 
