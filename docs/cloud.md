@@ -323,6 +323,11 @@ as `EXPORTS`.
   Tokyo or Virginia each took about 200 ms, so receipts took 25 s and Apple timed out notifications (issues
   [#209](https://github.com/revenuedot/revenuedot/issues/209), [#211](https://github.com/revenuedot/revenuedot/issues/211)).
   From gcp:us-west2 a query takes about 30 ms. If the Railway production Postgres moves region, move the placement too.
+- Cloudflare does not place `scheduled()` handlers ([Placement](https://developers.cloudflare.com/workers/configuration/placement/)):
+  the every-minute cron ran on any machine, where each query took 100 to 180 ms (seen 2026-12-20 during App Store history
+  imports). So `scheduled()` sends a signed request to the Worker itself through the `SELF` service binding, and the
+  placed `fetch()` handler runs the tick and the scheduled jobs (`src/cron-relay.ts`). If that request fails, the cron runs
+  the work where it is.
 - Hyperdrive query caching is off on the config `revenuedot` (`caching.disabled`, set 2026-12-14). Hyperdrive never
   invalidates a cached read after a write, so a cached read could show entitlements from before a purchase.
 - Each request opens its own Postgres connection (Hyperdrive pools). Webhook deliveries kicked by a request run after
