@@ -80,7 +80,10 @@ async function ledger(db: DB, projectId: string, now: Date, sandbox: boolean, fr
   for (const x of txns) if (x.kind === "refund") refundAt.set(`${x.store}:${x.storeTransactionId}`, x.purchasedAt.getTime());
   // A reversed refund gives the period back (the refund row stays in the ledger, the reversal cancels it out).
   for (const x of txns) if (x.kind === "refund_reversal") refundAt.delete(`${x.store}:${x.storeTransactionId}`);
-  const periods = txns.filter((x) => (x.kind === "trial" || x.kind === "purchase" || x.kind === "renewal") && x.store !== "promotional");
+  // Family Sharing copies are left out, as the live cards and the charts leave them out (charts/reference-sql.ts LEDGER).
+  const family = new Set((await db.select({ c: schema.subscriptions.customerId, store: schema.subscriptions.store, product: schema.subscriptions.productIdentifier }).from(schema.subscriptions)
+    .where(and(eq(schema.subscriptions.projectId, projectId), eq(schema.subscriptions.ownershipType, "FAMILY_SHARED")))).map((r) => `${r.c}:${r.store}:${r.product}`));
+  const periods = txns.filter((x) => (x.kind === "trial" || x.kind === "purchase" || x.kind === "renewal") && x.store !== "promotional" && !family.has(`${x.customerId}:${x.store}:${x.productIdentifier}`));
   const factor = (x: typeof periods[number]) => {
     const p = products.find((q) => q.storeIdentifier === x.productIdentifier && q.appId === x.appId) ?? products.find((q) => q.storeIdentifier === x.productIdentifier);
     return monthlyFactor(p?.duration) ?? (x.expiresAt ? 30 * DAY / Math.max(DAY, x.expiresAt.getTime() - x.purchasedAt.getTime()) : 0);

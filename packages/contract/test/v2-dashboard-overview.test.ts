@@ -75,6 +75,30 @@ describe("metrics history", () => {
     expect(mrr.body.previous_value).toBe(10);
   });
 
+  it("leaves Family Sharing copies out of active subscriptions, trials and MRR, live and in history", async () => {
+    const { customer: payer } = await getOrCreateCustomer(h.db, "proj1", "payer", h.now());
+    const { customer: member } = await getOrCreateCustomer(h.db, "proj1", "family_member", h.now());
+    const { customer: trialMember } = await getOrCreateCustomer(h.db, "proj1", "family_trial", h.now());
+    const sub = (id: string, customerId: string, ownershipType: string, periodType = "normal") => ({
+      id, projectId: "proj1", customerId, appId: "app_ios", store: "app_store", storeKey: `k_${id}`, productIdentifier: "pro_monthly", isSandbox: false,
+      purchaseDate: new Date("2026-08-20T00:00:00Z"), originalPurchaseDate: new Date("2026-08-20T00:00:00Z"), expiresDate: new Date("2026-09-20T00:00:00Z"),
+      periodType, ownershipType, priceAmount: 10, priceCurrency: "USD", priceUsd: 10, storeTransactionId: `t_${id}`,
+    });
+    await h.db.insert(schema.subscriptions).values([sub("s1", payer.id, "PURCHASED"), sub("s2", member.id, "FAMILY_SHARED"), sub("s3", trialMember.id, "FAMILY_SHARED", "trial")]);
+    const tx = (id: string, customerId: string, kind: string) => ({
+      id, projectId: "proj1", customerId, appId: "app_ios", store: "app_store", storeTransactionId: `t_${id}`, productIdentifier: "pro_monthly", kind,
+      purchasedAt: new Date("2026-08-20T00:00:00Z"), expiresAt: new Date("2026-09-20T00:00:00Z"), revenueUsd: kind === "trial" ? 0 : id === "s1" ? 10 : 0,
+    });
+    await h.db.insert(schema.transactions).values([tx("s1", payer.id, "purchase"), tx("s2", member.id, "purchase"), tx("s3", trialMember.id, "trial")]);
+    const overview = await call("GET", `${P}/metrics/overview`);
+    const m = Object.fromEntries(overview.body.metrics.map((x: any) => [x.id, x.value]));
+    expect(m).toMatchObject({ active_subscriptions: 1, active_trials: 0, mrr: 10 });
+    const subs = await history("metric=active_subscriptions&days=14");
+    expect(subs.body.values.find((v: any) => v.date === "2026-08-25").value).toBe(1);
+    const trials = await history("metric=active_trials&days=14");
+    expect(trials.body.values.find((v: any) => v.date === "2026-08-25").value).toBe(0);
+  });
+
   it("validates metric, days and environment", async () => {
     expect((await history("metric=churn")).body).toMatchObject({ object: "error", type: "parameter_error", param: "metric" });
     expect((await history("metric=mrr&days=0")).body.param).toBe("days");

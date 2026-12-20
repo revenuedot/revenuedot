@@ -22,6 +22,7 @@ export interface OverviewValues {
  * The overview numbers, computed live from our tables.
  * - active_trials: trial-period subscriptions that currently give access.
  * - active_subscriptions: paid subscriptions that currently give access (no trials, no promotional grants, no refunds).
+ * - Family Sharing copies count in neither, nor in MRR: the member made no payment (as RevenueCat's charts, and ours, count).
  * - mrr: those paid subscriptions' USD price normalised to one month by the product's duration.
  * - revenue: USD sum of transactions (refunds negative) in the last 28 days.
  * - new_customers / active_users: customers first seen / last seen in the last 28 days.
@@ -46,7 +47,7 @@ export async function overviewValues(db: DB, projectId: string, now: Date, envir
   };
   let trials = 0, active = 0, mrr = 0;
   for (const s of subs) {
-    if (s.refundedAt || s.store === "promotional") continue;
+    if (s.refundedAt || s.store === "promotional" || s.ownershipType === "FAMILY_SHARED") continue;
     const end = accessEndsAt(subRowToDomain(s));
     if (end !== null && end <= now) continue;
     if (s.periodType === "trial") { trials++; continue; }
