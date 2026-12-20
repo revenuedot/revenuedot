@@ -64,6 +64,10 @@ export interface Deps {
   chartRollups?: boolean;
   /** Time the scheduled job may spend on rollups per run (default 20 s). */
   chartRollupBudgetMs?: number;
+  /** App Store history imports and the App Store reconcile (services/apple-history.ts) run in the scheduled job unless false. */
+  appleHistory?: boolean;
+  /** Time the scheduled job may spend on history imports per run (default 40 s; the cron runs every minute). */
+  appleHistoryBudgetMs?: number;
   /** The host custom domains must CNAME to (REVENUEDOT_CUSTOM_DOMAIN_TARGET). Unset: the pay host. */
   customDomainTarget?: string;
   /**

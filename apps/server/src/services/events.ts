@@ -70,7 +70,7 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
   const { id, type, environment, event } = await buildEvent(db, opts);
   const payload = { api_version: "1.0", event };
   const dedupKey = opts.dedupKey ?? saleEventKey(type, event);
-  const row = { id, projectId, customerId: customer.id, type, environment: environment.toLowerCase(), appId, payload, eventTimestampMs: now.getTime(), createdAt: await createdAtFor(db, customer.id, now), dedupKey };
+  const row = { id, projectId, customerId: customer.id, type, environment: environment.toLowerCase(), appId, payload, eventTimestampMs: (opts.at ?? now).getTime(), createdAt: await createdAtFor(db, customer.id, now), dedupKey };
   if (dedupKey) {
     // Two requests recording the same change at once (both read the state before it): the unique key keeps one event,
     // and only the request whose insert landed queues the webhooks. Decided by the write, never by a (cached) read.
@@ -85,6 +85,7 @@ export async function recordEvent(db: DB, opts: EventOptions): Promise<{ api_ver
       return null;
     }
   } else await db.insert(events).values(row);
+  if (opts.deliver === false) return payload;
   // A sale announced at a placeholder price of 0 waits for the paid amount before its webhooks go out (see SETTLE_MS).
   const held = !opts.priceFinal && placeholderSale(type, event);
   await queueDeliveries(db, projectId, id, type, environment.toLowerCase(), appId, now, event, held ? new Date(now.getTime() + SETTLE_MS) : now);
@@ -160,6 +161,13 @@ type EventOptions = {
   dedupKey?: string | null;
   /** The sale's price is final (a paid Stripe invoice, even one that totals 0): its webhooks never wait for a paid amount. */
   priceFinal?: boolean;
+  /**
+   * false: the event goes into the customer's history only, with no webhook or integration delivery. A replay of Apple's
+   * notification history (services/apple-history.ts) records months-old changes this way, so nothing is announced twice or late.
+   */
+  deliver?: boolean;
+  /** When the change happened, if not `now` (a replay: Apple's signedDate). The event is dated then; the row is written now. */
+  at?: Date;
 };
 
 /** The webhook body of a lifecycle event (not stored). */
@@ -175,7 +183,7 @@ async function buildEvent(db: DB, opts: EventOptions) {
   for (const a of attrs) subscriber_attributes[a.key] = { value: a.value, updated_at_ms: a.updatedAtMs };
   const id = crypto.randomUUID().toUpperCase();
   const environment = subject.isSandbox ? "SANDBOX" : "PRODUCTION";
-  const common: Record<string, unknown> = { id, type, event_timestamp_ms: now.getTime() };
+  const common: Record<string, unknown> = { id, type, event_timestamp_ms: (opts.at ?? now).getTime() };
   if (subject.store !== "promotional") common.app_id = appId;
   const identity = { app_user_id: appUserId, original_app_user_id: customer.originalAppUserId, aliases };
 
@@ -242,6 +250,8 @@ export async function recordRawEvent(db: DB, opts: {
   projectId: string; appId: string | null; customer: CustomerRow; appUserId: string; type: string; sandbox: boolean; fields: Record<string, unknown>; now: Date;
   /** "experiment": EXPERIMENT_ENROLLMENT carries no app_id and no subscriber_attributes in RevenueCat's sample. */
   shape?: "default" | "experiment";
+  /** false: the customer's history only, no webhook or integration delivery (a replay of store history). */
+  deliver?: boolean;
 }) {
   const attrs = await db.select().from(customerAttributes).where(eq(customerAttributes.customerId, opts.customer.id));
   const subscriber_attributes: Record<string, { value: string | null; updated_at_ms: number }> = {};
@@ -253,7 +263,7 @@ export async function recordRawEvent(db: DB, opts: {
     : { ...opts.fields, aliases, app_id: opts.appId, app_user_id: opts.appUserId, event_timestamp_ms: opts.now.getTime(), subscriber_attributes, type: opts.type, id };
   const environment = opts.sandbox ? "sandbox" : "production";
   await db.insert(events).values({ id, projectId: opts.projectId, customerId: opts.customer.id, type: opts.type, environment, appId: opts.appId, payload: { api_version: "1.0", event }, eventTimestampMs: opts.now.getTime(), createdAt: await createdAtFor(db, opts.customer.id, opts.now) });
-  await queueDeliveries(db, opts.projectId, id, opts.type, environment, opts.appId, opts.now, event);
+  if (opts.deliver !== false) await queueDeliveries(db, opts.projectId, id, opts.type, environment, opts.appId, opts.now, event);
   return event;
 }
 
@@ -280,12 +290,12 @@ export async function queueDeliveries(db: DB, projectId: string, eventId: string
  * (company research raw/pages/integrations_webhooks_event-types-and-fields.md). `appUserId` is the id the app uses now.
  * Recorded in the customer's history; delivered only where the event filter asks for it (OPT_IN_EVENT_TYPES).
  */
-export async function recordSubscriberAlias(db: DB, o: { projectId: string; appId: string | null; customerId: string; appUserId: string; sandbox: boolean; now: Date }) {
+export async function recordSubscriberAlias(db: DB, o: { projectId: string; appId: string | null; customerId: string; appUserId: string; sandbox: boolean; now: Date; deliver?: boolean }) {
   const [customer] = await db.select().from(schema.customers).where(eq(schema.customers.id, o.customerId)).limit(1);
   if (!customer) return null;
   const enrolled = await enrollmentsOf(db, customer.id);
   return recordRawEvent(db, {
-    projectId: o.projectId, appId: o.appId, customer, appUserId: o.appUserId, type: "SUBSCRIBER_ALIAS", sandbox: o.sandbox, now: o.now,
+    projectId: o.projectId, appId: o.appId, customer, appUserId: o.appUserId, type: "SUBSCRIBER_ALIAS", sandbox: o.sandbox, now: o.now, deliver: o.deliver,
     fields: { original_app_user_id: customer.originalAppUserId, ...(enrolled.length ? { experiments: enrolled } : {}) },
   });
 }

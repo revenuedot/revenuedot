@@ -4,10 +4,10 @@ import { newId, type Store } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import type { AppRecord, Deps } from "../../context.js";
 import { RCError } from "../../errors.js";
-import { applyFromStore, recordPastRefund } from "../../services/purchases.js";
+import { applyFromStore, recordPastRefund, recordPastSale } from "../../services/purchases.js";
 import { adoptImportedChain } from "../../services/imported-chains.js";
 import { handleConsumptionRequest, noteAppleRefund, noteRefundDeclined } from "../../services/refunds.js";
-import type { AppRow } from "../types.js";
+import type { AppRow, VerifiedSubscription } from "../types.js";
 import { appleStoreOf, expectedBundleId, verifyRenewalJws, verifyTransactionJws, xcodeRootsOf } from "./index.js";
 import { JwsError, verifyAppleJws } from "./jws.js";
 import { fromTransaction, type AppleTransaction, type MapOptions } from "./map.js";
@@ -15,12 +15,12 @@ import { logRejected, tooManyRejected } from "../rejected.js";
 import { withStoreSecretsOrNone } from "../../services/store-secrets.js";
 import { outboundUrlProblem } from "../../services/outbound.js";
 
-const { apps, storeNotifications, subscriptions, nonSubscriptions } = schema;
+const { apps, storeNotifications, subscriptions, nonSubscriptions, appleHistoryImports, refundRequests } = schema;
 
 const FORWARD_TIMEOUT_MS = 10_000;
 
 /** ResponseBodyV2DecodedPayload (the fields we use). */
-interface NotificationPayload {
+export interface NotificationPayload {
   notificationType: string;
   subtype?: string;
   notificationUUID?: string;
@@ -105,13 +105,42 @@ async function existingFor(db: DB, projectId: string, store: Store, tx: AppleTra
 }
 
 /**
- * Applies one verified notification. Returns true when it concerns a purchase we know (or just created),
- * which is what moves the app's "last received" time.
+ * A notification from Apple's notification history (services/apple-history.ts), applied as if it had just arrived but
+ * quietly: unknown purchases are always created, events are dated at Apple's signedDate and delivered nowhere, and refund
+ * requests are not answered again.
  */
-async function processNotification(deps: Deps, app: AppRecord, n: NotificationPayload): Promise<boolean> {
-  if (n.notificationType === "TEST" || n.summary) return true;
+export interface Replay { at: Date }
+
+/**
+ * `replay`: a quiet replay of history. `createIfUnknown`: create purchases RevenueDot does not know even with "Track new
+ * purchases" off (a history import applying a notification Apple has not delivered yet, with deliveries as usual).
+ */
+interface ProcessOptions { replay?: Replay; createIfUnknown?: boolean; historyApplied?: boolean }
+
+/**
+ * While an app's history import is open, live notifications for purchases RevenueDot does not know yet create them, as
+ * "Track new purchases" would: otherwise a renewal arriving now is dropped and the import later creates the chain at an
+ * older period it then expires.
+ */
+async function historyImportOpen(db: DB, appId: string) {
+  const [r] = await db.select({ id: appleHistoryImports.id }).from(appleHistoryImports)
+    .where(and(eq(appleHistoryImports.appId, appId), inArray(appleHistoryImports.status, ["queued", "running"]))).limit(1);
+  return !!r;
+}
+
+/** What applying one notification did: it changed or confirmed a known purchase, created one, or concerned none. */
+export type Outcome = "known" | "created" | "unknown" | "skipped";
+
+/**
+ * Applies one verified notification. "known" or "created" is what moves the app's "last received" time.
+ */
+async function processNotification(deps: Deps, app: AppRecord, n: NotificationPayload, o: ProcessOptions = {}): Promise<Outcome> {
+  const replay = o.replay;
+  if (n.notificationType === "TEST" || n.summary) return replay ? "skipped" : "known";
   const d = n.data;
-  if (!d?.signedTransactionInfo) return false;
+  if (!d?.signedTransactionInfo) return "unknown";
+  // Replays never answer a refund request: Apple's 12-hour window is long gone.
+  if (replay && n.notificationType === "CONSUMPTION_REQUEST") return "skipped";
   const now = deps.now();
   const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "device" as const };
   let tx: AppleTransaction;
@@ -126,11 +155,17 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
   // Refund Control: answer Apple's refund request, or record that Apple declined one (services/refunds.ts).
   if (n.notificationType === "CONSUMPTION_REQUEST") {
     await handleConsumptionRequest(deps, app, tx, { signedDate: n.signedDate, reason: d.consumptionRequestReason ?? null });
-    return true;
+    return "known";
   }
   if (n.notificationType === "REFUND_DECLINED") {
+    // A replay records a decline Refund Control never saw, and never overwrites an outcome it has (a later one included).
+    if (replay) {
+      const [rr] = await deps.db.select({ outcome: refundRequests.outcome }).from(refundRequests)
+        .where(and(eq(refundRequests.projectId, app.projectId), eq(refundRequests.store, appleStoreOf(app)), eq(refundRequests.transactionId, tx.transactionId))).limit(1);
+      if (rr && (rr.outcome === "approved" || rr.outcome === "declined")) return "skipped";
+    }
     await noteRefundDeclined(deps, app, tx, n.signedDate ? new Date(n.signedDate) : now);
-    return true;
+    return "known";
   }
   const store = appleStoreOf(app);
   if (tx.type === "Auto-Renewable Subscription") {
@@ -138,15 +173,17 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
     await adoptImportedChain(deps.db, app.projectId, { store, storeKey: tx.originalTransactionId, storeTransactionId: tx.transactionId, originalTransactionId: tx.originalTransactionId });
   }
   const existing = await existingFor(deps.db, app.projectId, store, tx);
-  if (!STATE_CHANGES.has(n.notificationType)) return !!existing;
+  if (!STATE_CHANGES.has(n.notificationType)) return existing ? "known" : "unknown";
   // An older period (e.g. a refund of a past renewal) never rolls the chain back; RevenueCat reports only the latest period.
   if (existing?.kind === "subscription" && existing.row.purchaseDate.getTime() > tx.purchaseDate && existing.row.storeTransactionId !== tx.transactionId) {
+    // A replay fills in the older period's sale first (once), so a refund of it below has a sale to reverse.
+    if (replay) await recordPastSale(deps.db, { projectId: app.projectId, customerId: existing.row.customerId, appId: app.id, purchase: fromTransaction(tx, { store, detectedAt: now }) as VerifiedSubscription, now, fetch: deps.fetch });
     if (n.notificationType === "REFUND") {
       const at = tx.revocationDate ? new Date(tx.revocationDate) : now;
       await recordPastRefund(deps.db, { projectId: app.projectId, store, storeTransactionId: tx.transactionId, at, now });
       await noteAppleRefund(deps.db, app.projectId, store, tx.transactionId, at);
     }
-    return true;
+    return "known";
   }
   const purchase = fromTransaction(tx, {
     store, renewal, detectedAt: n.signedDate ? new Date(n.signedDate) : now,
@@ -159,11 +196,38 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
   // A refund of an older period does not change the chain, but it still answers a refund request for that transaction.
   if (n.notificationType === "REFUND") await noteAppleRefund(deps.db, app.projectId, store, tx.transactionId, tx.revocationDate ? new Date(tx.revocationDate) : now);
   const applied = await applyFromStore(deps.db, {
-    projectId: app.projectId, appId: app.id, purchase, now,
-    createIfUnknown: app.credentials?.track_new_purchases === true, appUserIdHint: tx.appAccountToken ?? null, fetch: deps.fetch,
+    projectId: app.projectId, appId: app.id, purchase, now, historyApplied: o.historyApplied,
+    createIfUnknown: replay || o.createIfUnknown ? true : app.credentials?.track_new_purchases === true
+      || (!existing && tx.environment === "Production" && await historyImportOpen(deps.db, app.id)),
+    appUserIdHint: tx.appAccountToken ?? null, fetch: deps.fetch,
+    ...(replay ? { quiet: true, at: replay.at } : {}),
   });
-  return applied;
+  return existing ? "known" : applied ? "created" : "unknown";
 }
+
+/**
+ * Verifies one signed payload from Apple's notification history and applies it quietly (see Replay), or with `live`
+ * (one Apple has not delivered yet) as if it had just arrived, creating an unknown purchase and announcing it. Throws
+ * NotificationError when the payload is not for this app or cannot be applied: the caller counts it as failed.
+ */
+export async function replayAppleNotification(deps: Deps, app: AppRecord, signedPayload: string, o: { live?: boolean } = {}): Promise<Outcome> {
+  let n: NotificationPayload;
+  try {
+    n = await verifyAppleJws<NotificationPayload>(signedPayload, { xcodeRoots: xcodeRootsOf(app), now: deps.now() });
+    checkApp(n, app);
+  } catch (e) {
+    if (e instanceof JwsError || e instanceof UnsignedError) throw new NotificationError(e.message);
+    throw e;
+  }
+  try {
+    return await processNotification(deps, app, n, o.live ? { createIfUnknown: true, historyApplied: true } : { replay: { at: new Date(n.signedDate ?? deps.now().getTime()) } });
+  } catch (e) {
+    if (e instanceof RCError && e.status === 400) throw new NotificationError(e.message);
+    throw e;
+  }
+}
+
+export { NotificationError };
 
 /** Sends the exact body Apple sent to the app's forwarding URL (e.g. RevenueCat during a dual run) without delaying Apple. */
 function forward(c: Context, db: DB, url: string, raw: string, contentType: string, notificationId: string) {
@@ -256,9 +320,9 @@ export function appleNotificationRoutes(deps: Deps) {
       await db.update(storeNotifications).set({ type: n.notificationType, subtype: n.subtype ?? null, environment: env ? env.toLowerCase() : null })
         .where(eq(storeNotifications.id, id));
       // Only a request Apple signed gets the app's sealed In-App Purchase key (refund answers, re-reads), in memory only.
-      const known = await processNotification(deps, await withStoreSecretsOrNone(deps, app), n);
+      const outcome = await processNotification(deps, await withStoreSecretsOrNone(deps, app), n);
       await db.update(storeNotifications).set({ processedAt: deps.now() }).where(eq(storeNotifications.id, id));
-      if (known) await db.update(apps).set({ lastNotificationAt: deps.now() }).where(eq(apps.id, app.id));
+      if (outcome === "known" || outcome === "created") await db.update(apps).set({ lastNotificationAt: deps.now() }).where(eq(apps.id, app.id));
     } catch (e) {
       if (e instanceof NotificationError) return fail(400, e.message);
       console.error("Processing an Apple notification failed", e);

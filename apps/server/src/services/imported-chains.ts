@@ -4,6 +4,7 @@
 import { and, eq, inArray, isNull, like, ne, or } from "drizzle-orm";
 import { schema, type DB } from "@revenuedot/db";
 import { baseOrderId } from "../stores/google/map.js";
+import { isOnlyAnonymous, mergeCustomers } from "../repo/customers.js";
 
 const { subscriptions, transactions } = schema;
 type SubRow = typeof subscriptions.$inferSelect;
@@ -63,6 +64,13 @@ async function fold(db: DB, projectId: string, store: string, key: string, candi
   const sorted = [...candidates].sort((a, b) => b.purchaseDate.getTime() - a.purchaseDate.getTime());
   const earliest = new Date(Math.min(...candidates.map((c) => c.originalPurchaseDate.getTime()), target?.originalPurchaseDate.getTime() ?? Infinity));
   for (const c of sorted) {
+    // The chain's real key may already sit on an anonymous customer (an App Store history replay or a notification created
+    // it from an older period): that customer is merged into the imported row's, as a receipt post would, so the chain
+    // stays with the person it was imported for.
+    if (target && c.customerId !== target.customerId && (await isOnlyAnonymous(db, target.customerId))) {
+      await mergeCustomers(db, target.customerId, c.customerId);
+      target = { ...target, customerId: c.customerId };
+    }
     if (!target) {
       await db.update(subscriptions).set({ storeKey: key, originalPurchaseDate: earliest, ...set }).where(eq(subscriptions.id, c.id));
       target = { ...c, storeKey: key };

@@ -191,7 +191,8 @@ function RecentTransactions({ pid, env, products, entitlements, projects }: { pi
                       <td><Tag tone={tag.tone}>{tag.label}</Tag></td>
                       <td className="w2">{promo ? (() => { const k = t.product_identifier.replace(/^rc_promo_(.+)_\w+$/, "$1"); return entitlements.find((e) => e.lookup_key === k)?.display_name ?? k; })() : name(t)}{all && <span className="cellsub">{storeLabel(t.store)}</span>}</td>
                       {!all && <td className="subtle">{storeLabel(t.store)}</td>}
-                      <td className="subtle" title={fmt.dateTime(t.purchased_at)}>{relative(t.purchased_at)}</td>
+                      {/* The App Store bills a renewal up to a day before its period starts, and the sale is dated at that start. */}
+                      <td className="subtle" title={t.purchased_at > Date.now() ? `Billed already; the period starts ${fmt.dateTime(t.purchased_at)}` : fmt.dateTime(t.purchased_at)}>{t.purchased_at > Date.now() ? `Starts ${relative(t.purchased_at)}` : relative(t.purchased_at)}</td>
                       <td className="subtle" title={t.expires_at ? fmt.dateTime(t.expires_at) : undefined}>{t.kind === "refund" ? "—" : t.expires_at ? relative(t.expires_at) : "Never"}</td>
                       <td className={`amt${t.revenue_in_usd < 0 ? " down" : ""}`}>{t.kind === "trial" || promo ? "—" : money(t.revenue_in_usd)}</td>
                     </tr>

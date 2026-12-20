@@ -166,11 +166,16 @@ export async function readPage(db: DB, projectId: string, table: ExportTable, w:
       next: nextCursor(limit, page, (r) => r.e.id),
     };
   }
-  // customers: new, seen, or with attributes changed in the window. The keyset is first_seen + id.
+  // customers: new, seen, with attributes changed or with a sale recorded in the window. The keyset is first_seen + id.
   const attrChanged = w.since
     ? sql`exists (select 1 from ${A} where ${A.customerId} = ${C.id} and ${A.updatedAtMs} > ${w.since.getTime()} and ${A.updatedAtMs} <= ${w.until.getTime()})`
     : undefined;
-  const windowCond = w.since ? or(inWindow(C.firstSeen, w), inWindow(C.lastSeen, w), attrChanged) : lte(C.firstSeen, w.until);
+  // A sale recorded in the window counts too: a customer the App Store history import created is first and last seen
+  // in the past, but its sales are written now (services/apple-history.ts).
+  const salesRecorded = w.since
+    ? sql`exists (select 1 from ${T} where ${T.customerId} = ${C.id} and ${T.createdAt} > ${w.since.toISOString()}::timestamptz and ${T.createdAt} <= ${w.until.toISOString()}::timestamptz)`
+    : undefined;
+  const windowCond = w.since ? or(inWindow(C.firstSeen, w), inWindow(C.lastSeen, w), attrChanged, salesRecorded) : lte(C.firstSeen, w.until);
   const sandboxCond = w.environment === "both" ? undefined
     : sql`exists (select 1 from ${T} where ${T.customerId} = ${C.id} and ${T.isSandbox} = ${w.environment === "sandbox"})`;
   const page = await db.select({ c: C, k: exact(C.firstSeen) }).from(C).where(and(eq(C.projectId, projectId), windowCond, sandboxCond, after(C.firstSeen, C.id, cursor)))

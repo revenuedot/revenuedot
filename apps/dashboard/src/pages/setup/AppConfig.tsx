@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Shell } from "../../components/Shell";
 import { Icon } from "../../components/icons";
 import {
@@ -193,6 +193,53 @@ function CheckResult({ state }: { state: { busy: boolean; result: CredentialsChe
   if (!state.result) return null;
   const r = state.result;
   return <StatusLine tone={r.status === "valid" ? "ok" : r.status === "invalid" ? "bad" : "idle"}>{r.status === "valid" ? `Valid credentials. ${r.message}` : r.message}</StatusLine>;
+}
+
+interface AppleHistoryRun {
+  id: string; status: "queued" | "running" | "done" | "failed"; trigger: string; start_date: number; end_date: number; through: number | null; progress: number;
+  notifications: number; known: number; created: number; skipped: number; failed: number; last_error: string | null; created_at: number; finished_at: number | null;
+}
+
+/**
+ * Import from Apple (prd/apple-history/PRD.md): replays Apple's last 180 days of server notifications, so subscribers
+ * from before RevenueDot appear with Apple's state. Progress refreshes every 5 seconds while an import runs.
+ */
+function AppleHistoryImport({ pid, appId, keyOk }: { pid: string; appId: string; keyOk: boolean }) {
+  const qc = useQueryClient();
+  const key = ["apple_history_imports", pid, appId];
+  const q = useQuery({
+    queryKey: key, enabled: keyOk,
+    queryFn: () => api<{ items: AppleHistoryRun[] }>(`${base(pid)}/apps/${appId}/apple_history_imports`),
+    refetchInterval: (query) => (query.state.data?.items[0] && ["queued", "running"].includes(query.state.data.items[0].status) ? 5_000 : false),
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = q.data?.items[0];
+  const open = !!run && (run.status === "queued" || run.status === "running");
+  const start = async () => {
+    setBusy(true); setError(null);
+    try { await api(`${base(pid)}/apps/${appId}/actions/import_apple_history`, { method: "POST", json: {} }); await qc.invalidateQueries({ queryKey: key }); } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
+  };
+  const counts = (r: AppleHistoryRun) => `${r.notifications.toLocaleString()} notifications read, ${r.created.toLocaleString()} purchases added${r.failed ? `, ${r.failed.toLocaleString()} could not be applied` : ""}`;
+  return (
+    <Section id="apple-history" title="Import subscribers from Apple">
+      <p className="section-sub">Apple keeps the last 180 days of server notifications. Importing them adds every subscriber who bought, renewed or changed their subscription in that time, with Apple's current state, including people RevenueDot has not seen yet. Nothing is sent to your webhooks or integrations, and running it again changes nothing. It runs once by itself when you first save the In-App Purchase key.</p>
+      {!keyOk ? <p className="subtle">Save the In-App Purchase key above to import from Apple.</p>
+        : q.isLoading ? <span className="sk line" style={{ width: "60%" }} />
+        : !run ? <StatusLine tone="idle">No import yet.</StatusLine>
+        : open ? <StatusLine tone="live">{run.status === "queued" ? "Starting…" : `Importing: ${Math.round(run.progress * 100)}% (through ${fmt.date(run.through)}). ${counts(run)}.`}{run.last_error ? ` Last problem: ${run.last_error}` : ""}</StatusLine>
+        : run.status === "done" ? <StatusLine tone="ok">Imported {fmt.date(run.start_date)} to {fmt.date(run.end_date)} on {fmt.dateTime(run.finished_at)}: {counts(run)}.</StatusLine>
+        : <StatusLine tone="bad">The import stopped: {run.last_error ?? "unknown error"}. Start it again to carry on.</StatusLine>}
+      {keyOk && (
+        <div className="hrow">
+          <button type="button" className="btn btn-line" disabled={busy || open} onClick={() => void start()}>
+            <Icon name="download" />{busy ? "Starting…" : run ? "Import again" : "Import last 180 days"}
+          </button>
+        </div>
+      )}
+      {error && <StatusLine tone="bad">{error}</StatusLine>}
+    </Section>
+  );
 }
 
 /** "Last received" for store notifications, refreshed every 10 seconds while the page is open. */
@@ -851,6 +898,8 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
           <TrackNew d={d} set={set} store="Apple" />
         </Section>
       )}
+
+      {apple && <AppleHistoryImport pid={pid} appId={app.id} keyOk={keyOk} />}
 
       {google && s.notification_url && (
         <Section id="notifications" title="Real-time developer notifications">

@@ -39,6 +39,11 @@ export function appleCredentials(app: AppRow): AppleCredentials | null {
 }
 
 export interface HistoryResponse { signedTransactions?: string[]; hasMore?: boolean; revision?: string }
+export interface NotificationHistoryResponse {
+  notificationHistory?: { signedPayload: string; sendAttempts?: { attemptDate?: number; sendAttemptResult?: string }[] }[];
+  hasMore?: boolean;
+  paginationToken?: string;
+}
 export interface StatusesResponse {
   data?: { subscriptionGroupIdentifier?: string; lastTransactions?: { originalTransactionId: string; status: number; signedTransactionInfo: string; signedRenewalInfo?: string }[] }[];
 }
@@ -172,6 +177,16 @@ export class AppStoreServerApi {
       revision = body.revision;
     }
     return out;
+  }
+
+  /**
+   * Get Notification History: up to 20 V2 notifications Apple sent (or tried to send) in [startDate, endDate], oldest
+   * first; the last 180 days in production, 30 in the sandbox. Later pages repeat the same body with `paginationToken`.
+   * https://developer.apple.com/documentation/appstoreserverapi/get-notification-history
+   */
+  notificationHistory(env: AppleEnv, body: { startDate: number; endDate: number }, paginationToken?: string | null) {
+    const q = paginationToken ? `?paginationToken=${encodeURIComponent(paginationToken)}` : "";
+    return this.send<NotificationHistoryResponse>(env, "POST", `/inApps/v1/notifications/history${q}`, body);
   }
 
   subscriptionStatuses(env: AppleEnv, transactionId: string): Promise<StatusesResponse | null> {

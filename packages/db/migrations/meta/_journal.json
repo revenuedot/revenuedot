@@ -365,6 +365,13 @@
       "when": 1797267445937,
       "tag": "0054_nonsub_store_version",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797728381182,
+      "tag": "0055_apple_history",
+      "breakpoints": true
     }
   ]
 }

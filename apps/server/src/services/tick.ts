@@ -1,7 +1,7 @@
-import { and, eq, isNotNull, isNull, lte, or, type SQLWrapper } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, lte, or, sql, type SQLWrapper } from "drizzle-orm";
 import { expirationReasonOf } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
-import { recordEvent } from "./events.js";
+import { recordExpiration, settleOrphanedPending } from "./expiration.js";
 import { deliverDue, pruneAttemptLogs } from "./webhooks.js";
 import { deliverDueIntegrations } from "./integrations/deliver.js";
 import { refreshDueAdMob } from "./ads/admob.js";
@@ -110,6 +110,9 @@ export interface TickOptions {
 }
 
 export async function tick(db: DB, now: Date, fetchImpl: typeof fetch = fetch, opts: TickOptions = {}) {
+  // Pending marks of App Store history replays no run will settle (services/expiration.ts), first: what they hand back
+  // to the sweep is announced in this same run.
+  try { await settleOrphanedPending(db); } catch (e) { console.error("tick: settling orphaned replay marks failed", e); }
   const expired = await recordDueExpirations(db, now);
   // One-time backfill (migration 0041): plain store secrets are sealed in place, and values of an older key re-sealed.
   // Only an error code is logged: a database error can quote the value it was given.
@@ -248,13 +251,16 @@ let lastFunnelPurgeHour = -1;
 let lastRejectedPruneHour = -1;
 
 /** EXPIRATION for every subscription whose access (including any grace period) has ended; optionally one chain only. */
-export async function recordDueExpirations(db: DB, now: Date, only?: { projectId: string; store: string; storeKey: string }) {
+export async function recordDueExpirations(db: DB, now: Date, only?: { projectId: string; store: string; storeKey: string } | { appId: string }) {
   const expired = await db.select().from(subscriptions).where(and(
     isNull(subscriptions.expiredEventAt), isNotNull(subscriptions.expiresDate), lte(subscriptions.expiresDate, now),
     or(isNull(subscriptions.gracePeriodExpiresDate), lte(subscriptions.gracePeriodExpiresDate, now)),
-    // A moving project's expirations are recorded by the server that serves it when the move ends.
+    // A moving project's expirations are recorded by the server that serves it when the move ends. Periods an App Store
+    // history replay wrote are marked pending (not null), and the run settles them itself (services/apple-history.ts).
     ...(only ? [] : [notMoving(subscriptions.projectId)]),
-    ...(only ? [eq(subscriptions.projectId, only.projectId), eq(subscriptions.store, only.store), eq(subscriptions.storeKey, only.storeKey)] : []),
+    ...(only && "storeKey" in only ? [eq(subscriptions.projectId, only.projectId), eq(subscriptions.store, only.store), eq(subscriptions.storeKey, only.storeKey)] : []),
+    // One app's due expirations, announced before its history import opens (services/apple-history.ts).
+    ...(only && "appId" in only ? [eq(subscriptions.appId, only.appId), notMoving(subscriptions.projectId)] : []),
   )).limit(500);
   let recorded = 0;
   for (const s of expired) {
@@ -270,23 +276,4 @@ export async function recordDueExpirations(db: DB, now: Date, only?: { projectId
   return recorded;
 }
 
-async function recordExpiration(db: DB, s: typeof subscriptions.$inferSelect, now: Date) {
-  const [customer] = await db.select().from(customers).where(eq(customers.id, s.customerId));
-  if (!customer) return;
-  const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, customer.id));
-  const appUserId = aliases.find((a) => !a.a.startsWith("$RCAnonymousID:"))?.a ?? customer.originalAppUserId;
-  const d = subRowToDomain(s);
-  if (!s.refundedAt) {
-    await recordEvent(db, {
-      projectId: s.projectId, appId: s.appId, customer, appUserId,
-      derived: { type: "EXPIRATION", expirationReason: expirationReasonOf(d) },
-      subject: {
-        store: d.store, productId: d.productIdentifier, productPlanId: d.productPlanIdentifier, periodType: d.periodType,
-        purchasedAt: d.purchaseDate, expiresAt: d.expiresDate, transactionId: d.storeTransactionId ?? null,
-        originalTransactionId: d.originalTransactionId ?? s.storeKey, isSandbox: d.isSandbox, isFamilyShare: d.ownershipType === "FAMILY_SHARED",
-        countryCode: s.countryCode, price: d.price, priceUsd: s.priceUsd, presentedOfferingId: s.presentedOfferingId,
-      },
-      now,
-    });
-  }
-}
+
