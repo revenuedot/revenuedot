@@ -154,6 +154,14 @@ async function resolveOwnership(db: DB, current: CustomerRow, existingOwnerId: s
   return { owner: current, transferFrom: prevOwner };
 }
 
+/** Refunds booked for a store transaction less their reversals: above 0 when the ledger has the transaction refunded. */
+export async function netRefunds(db: DB, projectId: string, store: string, storeTransactionId: string): Promise<number> {
+  const [r] = await db.select({ n: sql<number>`count(*) filter (where ${transactions.kind} = 'refund') - count(*) filter (where ${transactions.kind} = 'refund_reversal')` })
+    .from(transactions).where(and(eq(transactions.projectId, projectId), eq(transactions.store, store), eq(transactions.storeTransactionId, storeTransactionId),
+      inArray(transactions.kind, ["refund", "refund_reversal"])));
+  return Number(r?.n ?? 0);
+}
+
 /** An App Store period after the chain's first one: its transaction is not the original and it starts after the original purchase. */
 const laterApplePeriod = (p: Extract<VerifiedPurchase, { kind: "subscription" }>) =>
   (p.store === "app_store" || p.store === "mac_app_store") && !!p.originalTransactionId && p.storeTransactionId !== p.originalTransactionId
@@ -403,7 +411,11 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     const soldAlready = kind === "renewal" && d.type === "INITIAL_PURCHASE" && (await db.select({ id: transactions.id }).from(transactions).where(and(
       eq(transactions.projectId, ctx.projectId), eq(transactions.store, p.store), eq(transactions.storeTransactionId, p.storeTransactionId),
       inArray(transactions.kind, ["purchase", "renewal", "trial"]))).limit(1)).length > 0;
-    if ((sale && !soldAlready) || refund || d.type === "REFUND_REVERSED") {
+    // The ledger already in that state (a refund booked when the chain's own refund was overwritten since, e.g. by an
+    // import, then restored from the store): the flip is not booked twice. Refund, reversal, refund still books two refunds.
+    const bookedRefunds = refund || d.type === "REFUND_REVERSED" ? await netRefunds(db, ctx.projectId, p.store, p.storeTransactionId) : 0;
+    const alreadyBooked = (refund && bookedRefunds > 0) || (d.type === "REFUND_REVERSED" && bookedRefunds <= 0);
+    if (((sale && !soldAlready) || refund || d.type === "REFUND_REVERSED") && !alreadyBooked) {
       inserted = await db.insert(transactions).values({
         id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
         storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox,

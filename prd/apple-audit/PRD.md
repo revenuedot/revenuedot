@@ -31,13 +31,18 @@ expiry sweep had run.
    transaction, and, unless revoked, billing issue, grace period end, auto-renew and the pending product. More than one
    row for a chain is a difference too.
 3. **Missing chains.** Every other chain a status answer lists (the customer's other groups, family copies) and every
-   purchase in the last 48 hours of notifications that RevenueDot lacks is imported by transaction id.
+   purchase in the last 48 hours of notifications that RevenueDot lacks is imported by transaction id, when the app
+   tracks new purchases from notifications (a live notification would not create them otherwise). A chain stored under
+   a later transaction id of it is matched through that transaction's history.
 4. **Heal from Apple.** Each chain that differs is brought to Apple's state (`healAppleChain`: Get Transaction History
    and statuses, the chain's missing periods and refunds into the sales ledger), then read again and compared. Healing
    is quiet: a correction to the period RevenueDot already has is history, delivered to no webhook or integration,
-   however recent. News, delivered as the notification would be, is only a period RevenueDot lacked that Apple billed
-   in its 7-day retry window, or a refund in it (a family member's revoked copy only when it ended access early).
-   What is still different at the end of the pass is read and healed once more (`recheck`).
+   however recent. News, delivered as the notification would be, is only a period RevenueDot lacked (by its start) and
+   has not booked, billed in Apple's 7-day retry window; or a refund in that window the chain and the ledger do not
+   have yet (a family member's revoked copy only when it ended access early). For such a refund the rest of the heal is
+   applied quietly first, so the refund is the only event announced. A refund or reversal the ledger already shows is
+   never booked twice. What is still different at the end of the pass, or was not healed for lack of time in the tick,
+   is read and healed once more (`recheck`).
 5. **Findings.** Each chain that differed is an `apple_audit_findings` row: kind (diff, missing, absent, duplicate,
    error), Apple's status, the fields as found (stored and Apple's value), the fields still different, healed.
 6. **Alert.** When every app's pass of the day is done, the verdict goes to `REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL`:
@@ -52,20 +57,26 @@ expiry sweep had run.
 `subscriptions.billing_retry_ended_at`: when Apple stopped retrying the failed renewal (status 2 after billing retry,
 or the renewal info says the retry is over for a period that has ended); null while Apple retries. Set from status
 reads (Apple's status), notifications (`data.status`; EXPIRED is status 2) and RevenueCat imports (RevenueCat's
-`expired` with a billing issue); a new period clears it. The v2 API reports an App Store chain `in_billing_retry` while
-it is null after access ended, `expired` once set; other stores as before.
+`expired` with a billing issue); a new period clears it. Apple retries 60 days at most, so a chain whose access ended
+more than 60 days ago is never in billing retry (rows stored before the column existed need no backfill). The v2 API
+reports an App Store chain `in_billing_retry` while Apple still retries it after access ended, `expired` otherwise;
+other stores as before.
 
 ## The RevenueCat import
 
 A re-import never undoes the audit: an App Store chain RevenueDot read from Apple (`store_version` set) keeps Apple's
-state for the same period; RevenueCat's only fixes the owner and the chain's start (as for a newer period).
+state for the same period; RevenueCat's only fixes the owner and the chain's start (as for a newer period), and its
+transactions still go into the ledger. A store read that lands between the import's read of a page and its write wins
+too (the write skips an App Store row whose `store_version` moved).
 
 ## Pace
 
 The cron gives the audit 25 seconds a minute after history imports and the reconcile, apps side by side; apps whose
 history import is running wait. A read-only pass reads about 6 chains at a time (Workers keep 6 connections open), so
 SuperScan's 36,000 chains take well under an hour of cron time. A heal costs 2 to 3 calls and about 2 seconds; the first
-pass after an import heals each wrong chain once. Apple's 429 pauses the pass until its Retry-After (UNIX ms), at the
+pass after an import heals each wrong chain once; a heal is started only with 6 seconds of the tick's budget left, the
+rest wait for the recheck. An app whose notification history import runs is left alone (the API answers 409), and
+what an earlier replay left pending is settled first. Apple's 429 pauses the pass until its Retry-After (UNIX ms), at the
 chain it stopped at; an outage backs off; the same chain failing 8 ticks in a row is recorded as an error and passed.
 
 ## Tests

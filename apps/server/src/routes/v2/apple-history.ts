@@ -1,7 +1,7 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
 // This file: importing an App Store app's subscribers from Apple's notification history (extension).
 // Docs: https://revenuedot.app/docs/guides/app-store#import-subscribers-from-apple
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { schema } from "@revenuedot/db";
 import type { AppRecord, Deps } from "../../context.js";
@@ -73,6 +73,10 @@ export function appleHistoryRoutes(r: V2Router, deps: Deps) {
   // A pass now (or the one running), worked on for up to 20 seconds in this request; the cron carries on with the rest.
   r.post(`${A}/actions/run_apple_audit`, scope("project_configuration:apps:read_write"), async (c) => {
     const app = await findApp(c);
+    // The audit leaves an app alone while its notification history replays (the replay brings every chain up to Apple's state).
+    const [replaying] = await db.select({ id: schema.appleHistoryImports.id }).from(schema.appleHistoryImports)
+      .where(and(eq(schema.appleHistoryImports.appId, app.id), inArray(schema.appleHistoryImports.status, ["queued", "running"]))).limit(1);
+    if (replaying) throw new V2Error(409, "resource_locked_error", "An import of Apple's notification history is running for this app. Run the audit when it is done.", undefined, true);
     try {
       const { run, queued } = await queueAppleAudit(deps, app, deps.now());
       const worked = await workAuditRun(deps, run.id, deps.now(), 20_000);

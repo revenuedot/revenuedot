@@ -10,6 +10,7 @@ import { hasServiceAccount } from "../../stores/google/api.js";
 import { commissionModel } from "../../services/commission.js";
 import { indicativePriceOf, storeDetailsOf, type ListingRow, type SyncRow } from "../../services/store-prices.js";
 import { fromMinor } from "../../stores/stripe/map.js";
+import { appleStillRetrying } from "../../stores/apple/map.js";
 
 /** Serializers from our rows to RevenueCat API v2 objects. */
 
@@ -243,9 +244,9 @@ export function subscriptionStatus(s: SubRow, now: Date) {
   const access = end === null || end > now;
   let status: string;
   // Billing retry: the store is still retrying after access ended. The App Store says when it gives up
-  // (billing_retry_ended_at, Apple status 2 after status 3); other stores until EXPIRATION is recorded.
+  // (billing_retry_ended_at, Apple status 2 after status 3) and retries 60 days at most; other stores until EXPIRATION is recorded.
   const apple = s.store === "app_store" || s.store === "mac_app_store";
-  const retrying = s.billingIssuesDetectedAt && !s.refundedAt && (apple ? !s.billingRetryEndedAt : !s.expiredEventAt);
+  const retrying = apple ? appleStillRetrying(s, now) : s.billingIssuesDetectedAt && !s.refundedAt && !s.expiredEventAt;
   if (!access) status = s.autoResumeDate ? "paused" : retrying ? "in_billing_retry" : "expired";
   else if (s.expiresDate && s.expiresDate <= now && s.gracePeriodExpiresDate && s.gracePeriodExpiresDate > now) status = "in_grace_period";
   else if (s.periodType === "trial") status = "trialing";

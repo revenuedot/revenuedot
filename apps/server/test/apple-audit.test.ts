@@ -148,6 +148,10 @@ describe("comparing a chain with Apple", () => {
     expect(subscriptionStatus({ ...failed, billingRetryEndedAt: new Date(NOW - DAY) }, now).status).toBe("expired");
     // Other stores: billing retry ends with EXPIRATION, as before.
     expect(subscriptionStatus({ ...failed, store: "play_store" }, now).status).toBe("expired");
+    // Apple retries 60 days at most: a chain stored before billing_retry_ended_at existed is expired after that.
+    const old = row({ billingIssuesDetectedAt: new Date(NOW - 70 * DAY), expiresDate: new Date(NOW - 70 * DAY) });
+    expect(subscriptionStatus(old, now).status).toBe("expired");
+    expect(storedFacts(old, now).status).toBe("expired");
   });
 });
 
@@ -229,7 +233,7 @@ describe("the daily App Store audit", () => {
       "7100000001": { txs: [b1], status: 1, renewal: renewalInfo({ originalTransactionId: "7100000001", productId: "pro_annual", autoRenewProductId: "pro_annual" }) },
       "7200000001": { txs: [c1], status: 1 },
     }, { history: [lost] });
-    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
     await withHook(h);
     h.setNow(NOW);
     const deps = depsOf(h, mock.fetch);
@@ -347,5 +351,123 @@ describe("the daily App Store audit's coverage", () => {
     h.setNow(NOW + DAY);
     await runAppleAudit(deps, h.now());
     expect((await runs(h)).map((r) => r.day)).toEqual([dayOf(new Date(NOW)), dayOf(new Date(NOW + DAY))]);
+  });
+});
+
+describe("the daily App Store audit: what review found", () => {
+  const deliveredTypes = async (harness: AppleHarness, otid: string) => {
+    const sent = new Set((await harness.db.select({ eventId: schema.webhookDeliveries.eventId }).from(schema.webhookDeliveries)).map((d) => d.eventId));
+    return (await harness.db.select().from(schema.events)).filter((e) => sent.has(e.id) && (e.payload as any).event.original_transaction_id === otid).map((e) => (e.payload as any).event.type).sort();
+  };
+
+  it("announces a recent refund RevenueCat imported as an early expiry, and nothing else of the correction", async () => {
+    const y1 = transaction({ transactionId: "3100000001", productId: "pro_annual", purchaseDate: NOW - 30 * DAY, originalPurchaseDate: NOW - 30 * DAY, expiresDate: NOW + 335 * DAY, price: 39990, revocationDate: NOW - 2 * DAY, revocationReason: 0, signedDate: NOW - 2 * DAY });
+    const mock = mockApple({ "3100000001": { txs: [y1], status: 5, renewal: renewalInfo({ originalTransactionId: "3100000001", productId: "pro_annual", autoRenewProductId: "pro_annual", autoRenewStatus: 0 }) } });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW - DAY);
+    await rcImport(h, "user-y", { ...y1, revocationDate: undefined } as AppleTransaction, { endsAt: NOW - 2 * DAY, autoRenew: false, price: 39.99 });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    expect(await pass(h, deps)).toMatchObject({ status: "done", healed: 1, remaining: 0 });
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    expect(await deliveredTypes(h, "3100000001")).toEqual(["CANCELLATION"]);
+    const refunds = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.storeTransactionId, "3100000001"), eq(schema.transactions.kind, "refund")));
+    expect(refunds).toHaveLength(1);
+  });
+
+  it("never books or announces a refund the ledger already has, after an import overwrote the chain's own refund", async () => {
+    const r1 = transaction({ transactionId: "3200000001", purchaseDate: NOW - 5 * DAY, originalPurchaseDate: NOW - 5 * DAY, expiresDate: NOW + 25 * DAY, revocationDate: NOW - 2 * DAY, revocationReason: 0, signedDate: NOW - 2 * DAY });
+    const mock = mockApple({ "3200000001": { txs: [r1], status: 5, renewal: renewalInfo({ originalTransactionId: "3200000001", autoRenewStatus: 0 }) } });
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW - 2 * DAY + 60_000);
+    expect((await h.notify(await notificationBody(pki, "REFUND", undefined, r1, renewalInfo({ originalTransactionId: "3200000001", autoRenewStatus: 0 }), { signedDate: h.now().getTime() }))).status).toBe(200);
+    // An older import wrote RevenueCat's view over it: no refund, access to the refund date.
+    await h.db.update(schema.subscriptions).set({ refundedAt: null, expiresDate: new Date(NOW - 2 * DAY), storeVersion: null });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const before = (await h.db.select().from(schema.webhookDeliveries)).length;
+    expect(await pass(h, deps)).toMatchObject({ status: "done", healed: 1, remaining: 0 });
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    expect((await h.db.select().from(schema.webhookDeliveries)).length).toBe(before);
+    const refunds = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.storeTransactionId, "3200000001"), eq(schema.transactions.kind, "refund")));
+    expect(refunds).toHaveLength(1);
+  });
+
+  it("finds a chain stored under a later transaction id through its history, and heals it in one pass", async () => {
+    const k1 = transaction({ transactionId: "3300000001", purchaseDate: NOW - 40 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW - 10 * DAY, signedDate: NOW - 40 * DAY });
+    const k2 = transaction({ transactionId: "3300000002", originalTransactionId: "3300000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const mock = mockApple({ "3300000001": { txs: [k1, k2], status: 1 } });
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "3300000001" }]);
+    await h.db.update(schema.subscriptions).set({ storeKey: "3300000002", originalTransactionId: null });
+    const run = await pass(h, deps);
+    expect(run).toMatchObject({ status: "done", withDiffs: 1, healed: 1, remaining: 0, missing: 0 });
+    expect((await subs(h)).map((s) => [s.storeKey, s.originalTransactionId])).toEqual([["3300000001", "3300000001"]]);
+  });
+
+  it("imports nothing Apple knows that RevenueDot lacks when the app does not track new purchases", async () => {
+    const a1 = transaction({ transactionId: "3400000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 10 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const b1 = transaction({ transactionId: "3410000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 10 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const mock = mockApple({ "3400000001": { txs: [a1], status: 1, with: ["3410000001"] }, "3410000001": { txs: [b1], status: 1 } });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "3400000001" }]);
+    expect(await pass(h, deps)).toMatchObject({ status: "done", missing: 0, remaining: 0 });
+    expect(await subs(h)).toHaveLength(1);
+  });
+
+  it("leaves heals it has no time for to the pass's recheck, and refuses to run beside a history import", async () => {
+    const chains: Record<string, Chain> = {};
+    for (let i = 1; i <= 3; i++) {
+      const id = `350000000${i}`;
+      chains[id] = { txs: [transaction({ transactionId: id, purchaseDate: NOW - 60 * DAY, originalPurchaseDate: NOW - 60 * DAY, expiresDate: NOW - 57 * DAY, offerType: 1, offerDiscountType: "FREE_TRIAL", price: 0, signedDate: NOW - 60 * DAY })], status: 2,
+        renewal: renewalInfo({ originalTransactionId: id, autoRenewStatus: 0 }) };
+    }
+    const mock = mockApple(chains);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW - DAY);
+    for (const [id, c] of Object.entries(chains)) await rcImport(h, `user-${id}`, c.txs[0]!, { autoRenew: false });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await runAppleAudit(deps, h.now(), { budgetMs: 5500 });
+    const [first] = await runs(h);
+    expect(first).toMatchObject({ status: "running", checked: 3, withDiffs: 3, healed: 0, remaining: 3 });
+    expect((await findings(h)).map((f) => [f.healed, f.attempts])).toEqual([[false, 0], [false, 0], [false, 0]]);
+    expect(await pass(h, deps)).toMatchObject({ status: "done", healed: 3, remaining: 0 });
+    // An open history import: the API refuses, the cron waits.
+    await h.db.insert(schema.appleHistoryImports).values({ id: "ahi_open", projectId: "proj1", appId: APP_ID, trigger: "api", startDate: new Date(NOW - 180 * DAY), endDate: new Date(NOW), nextAttemptAt: new Date(NOW + DAY) });
+    const { key } = await createSecretKey(h.db, "proj1", "audit");
+    const res = await h.request(`/v2/projects/proj1/apps/${APP_ID}/actions/run_apple_audit`, { method: "POST", headers: { Authorization: `Bearer ${key}` } });
+    expect(res.status).toBe(409);
+  });
+
+  it("a RevenueCat re-import of a chain RevenueDot read from Apple still adds the chain's earlier sales to the ledger", async () => {
+    const e1 = transaction({ transactionId: "3600000001", purchaseDate: NOW - 40 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW - 10 * DAY, signedDate: NOW - 40 * DAY });
+    const e2 = transaction({ transactionId: "3600000002", originalTransactionId: "3600000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const mock = mockApple({});
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
+    h.setNow(NOW - 10 * DAY + 60_000);
+    expect((await h.notify(await notificationBody(pki, "DID_RENEW", undefined, e2, renewalInfo({ originalTransactionId: "3600000001" }), { signedDate: h.now().getTime() }))).status).toBe(200);
+    h.setNow(NOW);
+    const { key } = await createSecretKey(h.db, "proj1", "import");
+    const res = await h.request("/v2/projects/proj1/import/customers", { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ customers: [{
+      id: "user-e", first_seen_at: e1.purchaseDate, last_seen_at: e2.purchaseDate,
+      subscriptions: [{ source_id: "sub_rc_e", app_id: APP_ID, store: "app_store", product_identifier: "pro_monthly", environment: "production", starts_at: e1.purchaseDate,
+        current_period_starts_at: e2.purchaseDate, current_period_ends_at: e2.expiresDate, status: "active", auto_renewal_status: "will_not_renew",
+        store_subscription_identifier: "3600000002", original_transaction_id: "3600000001", price: { amount: 9.99, currency: "USD" },
+        transactions: [{ id: "3600000001", purchased_at: e1.purchaseDate, revenue_usd: 9.99 }, { id: "3600000002", purchased_at: e2.purchaseDate, revenue_usd: 9.99 }] }],
+    }] }) });
+    expect(res.status).toBe(200);
+    const ledger = await h.db.select().from(schema.transactions).orderBy(asc(schema.transactions.purchasedAt));
+    expect(ledger.map((t) => t.storeTransactionId)).toContain("3600000001");
+    // Apple's state of the period stays: auto-renew is on at Apple.
+    const [s] = await subs(h);
+    expect(s!.unsubscribeDetectedAt).toBeNull();
   });
 });

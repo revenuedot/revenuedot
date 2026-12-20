@@ -234,8 +234,11 @@ class WorkingSet {
     if (attributed.length) await syncAttributionBatch(db, projectId, attributed, this.now, this.names ??= await appleAdsNames(db, projectId));
     for (const part of chunks([...this.goneSubs], IN_CHUNK)) await db.delete(S).where(inArray(S.id, part));
     // Existing rows before new ones: a placeholder key one row gives up may be taken by a new row.
+    // An App Store chain a store read wrote since this page read it (a notification, the daily audit's heal: its
+    // store_version moved) keeps that state: Apple's wins over the import's.
     for (const g of byColumns(this.changedSubs, (id) => this.subs.get(id)!)) {
-      for (const part of rowChunks(g.rows)) await db.insert(S).values(part).onConflictDoUpdate({ target: S.id, set: excluded(S, g.cols as (keyof typeof S & string)[]) });
+      for (const part of rowChunks(g.rows)) await db.insert(S).values(part).onConflictDoUpdate({ target: S.id, set: excluded(S, g.cols as (keyof typeof S & string)[]),
+        setWhere: sql`NOT (${S.store} IN ('app_store', 'mac_app_store') AND ${S.storeVersion} IS DISTINCT FROM excluded."store_version")` });
     }
     for (const part of rowChunks([...this.newSubs].map((id) => this.subs.get(id)!))) await db.insert(S).values(part);
     const nonSubRows = [...this.changedNonSubs].map((k) => this.nonSubs.get(k)!);
@@ -478,12 +481,14 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     // Store chain RevenueDot read from Apple (a notification, a receipt or a status read signed it: store_version) at the
     // same period: Apple's state wins over RevenueCat's view of it (a trial counted as a paid period, a grace period end as
     // the expiry, a refund as an early expiry), so a re-import never undoes what the daily App Store audit healed.
-    if (existing && (existing.purchaseDate > v.purchaseDate
-      || (isApple(s.store) && existing.storeVersion && existing.purchaseDate.getTime() === v.purchaseDate.getTime()))) {
+    const appleRead = !!existing && isApple(s.store) && !!existing.storeVersion && existing.purchaseDate.getTime() === v.purchaseDate.getTime();
+    if (existing && (existing.purchaseDate > v.purchaseDate || appleRead)) {
       ws.patchSub(existing.id, {
         customerId,
         originalPurchaseDate: existing.originalPurchaseDate < v.originalPurchaseDate ? existing.originalPurchaseDate : v.originalPurchaseDate,
       });
+      // The chain's earlier sales RevenueCat lists still go into the ledger (once each, by store transaction id).
+      if (appleRead) importTransactions(ws, ctx, customerId, s, existing);
       continue;
     }
     // A detection time already stored stays put while the state it describes is unchanged.

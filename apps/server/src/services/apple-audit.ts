@@ -6,10 +6,11 @@ import { Codes, RCError } from "../errors.js";
 import { pingHeartbeat } from "../health.js";
 import { AppleApiClientError, AppleRateLimitError, type AppStoreServerApi, type StatusesResponse } from "../stores/apple/api.js";
 import { appleApiFor, appleStoreOf, expectedBundleId, verifyRenewalJws, verifyTransactionJws, xcodeRootsOf } from "../stores/apple/index.js";
-import { AUTO_RENEWABLE, type AppleRenewalInfo, type AppleTransaction } from "../stores/apple/map.js";
+import { AUTO_RENEWABLE, appleStillRetrying, type AppleRenewalInfo, type AppleTransaction } from "../stores/apple/map.js";
 import { notMoving } from "./archive/moving.js";
 import { notReplaying } from "./apple-history.js";
 import { healAppleChain } from "./apple-transactions.js";
+import { settleReplayedChains } from "./expiration.js";
 import { appleKeySet, withStoreSecrets } from "./store-secrets.js";
 
 /**
@@ -36,6 +37,7 @@ const D = schema.appleAuditDays;
 const S = schema.subscriptions;
 const N = schema.nonSubscriptions;
 const A = schema.apps;
+const H = schema.appleHistoryImports;
 const APPLE_TYPES = ["app_store", "mac_app_store"];
 /** Apple's notification history read each day for purchases RevenueDot never heard of (lost notifications). */
 export const HISTORY_CHECK_MS = 48 * 3_600_000;
@@ -122,7 +124,7 @@ export function appleFacts(status: number, tx: AppleTransaction, ri: AppleRenewa
 /**
  * RevenueDot's state of a stored chain: revoked when refunded; active while the period runs; in its grace period while a
  * billing issue's grace runs; in billing retry while a billing issue stands and Apple has not given up
- * (billing_retry_ended_at); expired otherwise.
+ * (billing_retry_ended_at, at most 60 days: appleStillRetrying); expired otherwise.
  */
 export function storedFacts(s: SubRow, now: Date): Facts {
   const t = (d: Date | null) => d?.getTime() ?? null;
@@ -131,7 +133,7 @@ export function storedFacts(s: SubRow, now: Date): Facts {
   const billing = !!s.billingIssuesDetectedAt;
   const at = now.getTime();
   const status = s.refundedAt ? "revoked" : expires === null || expires > at ? "active"
-    : billing && grace !== null && grace > at ? "grace" : billing && !s.billingRetryEndedAt ? "billing_retry" : "expired";
+    : billing && grace !== null && grace > at ? "grace" : appleStillRetrying(s, now) ? "billing_retry" : "expired";
   return {
     status, access: status === "active" || status === "grace", productId: s.productIdentifier, expires, grace, billingIssue: billing,
     willRenew: !s.unsubscribeDetectedAt,
@@ -175,25 +177,32 @@ export function compareChain(apple: Facts, stored: Facts): FieldDiff[] {
 // Reading Apple
 
 type Read =
-  | { kind: "ok"; status: number; tx: AppleTransaction; ri: AppleRenewalInfo | null; others: string[] }
+  | { kind: "ok"; status: number; tx: AppleTransaction; ri: AppleRenewalInfo | null; others: string[]; otid: string }
   | { kind: "absent"; others: string[] }
   | { kind: "error"; message: string }
   | { kind: "retry"; message: string; rateLimitMs?: number | null };
 
-/** One Get All Subscription Statuses call for a chain: its latest transaction (verified) and the other chains Apple lists with it. */
+/**
+ * One Get All Subscription Statuses call for a chain: its latest transaction (verified) and the other chains Apple lists
+ * with it. A chain stored under a later transaction id of it (an import keyed it so) is found through the transaction's
+ * history, which names its original transaction id.
+ */
 async function readChain(api: Api, app: AppRecord, otid: string, now: Date, keys: string[] = [otid]): Promise<Read> {
   const res = await api.subscriptionStatuses("production", otid);
   const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "apple" as const };
-  let found: NonNullable<NonNullable<StatusesResponse["data"]>[number]["lastTransactions"]>[number] | null = null;
-  const others: string[] = [];
-  for (const g of res?.data ?? []) for (const lt of g.lastTransactions ?? []) {
-    if (keys.includes(lt.originalTransactionId)) found = lt;
-    else others.push(lt.originalTransactionId);
+  type Last = NonNullable<NonNullable<StatusesResponse["data"]>[number]["lastTransactions"]>[number];
+  const all: Last[] = (res?.data ?? []).flatMap((g) => g.lastTransactions ?? []);
+  let found = all.find((lt) => keys.includes(lt.originalTransactionId)) ?? null;
+  if (!found && all.length) {
+    const signed = await api.history("production", otid);
+    const mine = (signed ?? []).map((j) => payloadOf(j) as Partial<AppleTransaction> | null).find((t) => t?.transactionId && keys.includes(t.transactionId));
+    if (mine?.originalTransactionId) found = all.find((lt) => lt.originalTransactionId === mine.originalTransactionId) ?? null;
   }
+  const others = all.map((lt) => lt.originalTransactionId).filter((id) => id !== found?.originalTransactionId);
   if (!found) return { kind: "absent", others };
   const tx = await verifyTransactionJws(found.signedTransactionInfo, opts);
   const ri = found.signedRenewalInfo ? await verifyRenewalJws(found.signedRenewalInfo, opts) : null;
-  return { kind: "ok", status: found.status, tx, ri, others };
+  return { kind: "ok", status: found.status, tx, ri, others, otid: found.originalTransactionId };
 }
 
 class KeyRefused extends Error {}
@@ -247,7 +256,15 @@ interface Ctx {
   /** Apple's rate limit was reached in this tick: no more calls until it lifts. */
   limited: number | null;
   timeLeft: () => number;
+  /**
+   * The app's "Track new purchases from server-to-server notifications": only then are purchases Apple knows and
+   * RevenueDot lacks imported (a live notification would not create them either).
+   */
+  trackNew: boolean;
 }
+
+/** Time a heal needs (two or three Apple calls and the writes): one started later waits for the next tick. */
+const HEAL_RESERVE_MS = 6000;
 
 /** Counters of a pass, kept on the row as the tick goes. */
 type Counters = Pick<AuditRun, "checked" | "withDiffs" | "healed" | "remaining" | "missing" | "missingHealed" | "errors" | "diffs" | "appleCalls">;
@@ -264,7 +281,13 @@ async function storedChain(ctx: Ctx, otid: string): Promise<SubRow | null> {
   return rows[0] ?? null;
 }
 
-interface Outcome { remaining: FieldDiff[]; healed: boolean; error: string | null; retry: boolean; appleStatus: number | null; subscriptionId: string | null }
+interface Outcome {
+  remaining: FieldDiff[]; healed: boolean; error: string | null; retry: boolean; appleStatus: number | null; subscriptionId: string | null;
+  /** Not tried: the tick's budget was spent. The pass's recheck heals it. */
+  deferred?: boolean;
+  /** The chain's original transaction id as Apple answered (a chain stored under a later id of it). */
+  otid?: string;
+}
 
 /**
  * Heals one chain (or imports one Apple knows and RevenueDot lacks) from Apple, then reads it again and compares.
@@ -273,6 +296,7 @@ interface Outcome { remaining: FieldDiff[]; healed: boolean; error: string | nul
 async function heal(ctx: Ctx, otid: string, before: FieldDiff[], oneTime = false): Promise<Outcome> {
   const keep = (error: string, retry: boolean, sub: string | null = null): Outcome => ({ remaining: before, healed: false, error, retry, appleStatus: null, subscriptionId: sub });
   if (ctx.limited !== null) return keep("Apple's rate limit was reached; tried again later in the pass.", true);
+  if (ctx.timeLeft() < HEAL_RESERVE_MS) return { ...keep("Healed later in the pass.", true), deferred: true };
   let error: string | null = null;
   try {
     ctx.c.appleCalls += 2;
@@ -310,9 +334,9 @@ async function recheck(ctx: Ctx, otid: string, error: string | null = null): Pro
   }
   if (!row) return { remaining: [{ field: "chain", stored: null, apple: STATUS[read.status] ?? read.status }], healed: false, error: error ?? "The chain could not be imported.", retry: false, appleStatus: read.status, subscriptionId: null };
   const remaining = compareChain(appleFacts(read.status, read.tx, read.ri), storedFacts(row, ctx.deps.now()));
-  const dupes = await duplicatesOf(ctx, [otid]);
-  if ((dupes.get(otid) ?? 0) > 1) remaining.push({ field: "duplicate_rows", stored: dupes.get(otid), apple: 1 });
-  return { remaining, healed: remaining.length === 0, error: remaining.length ? error : null, retry: false, appleStatus: read.status, subscriptionId: row.id };
+  const dupes = await duplicatesOf(ctx, [read.otid]);
+  if ((dupes.get(read.otid) ?? 0) > 1) remaining.push({ field: "duplicate_rows", stored: dupes.get(read.otid), apple: 1 });
+  return { remaining, healed: remaining.length === 0, error: remaining.length ? error : null, retry: false, appleStatus: read.status, subscriptionId: row.id, otid: read.otid };
 }
 
 /** How many stored rows each chain has (by store key or original transaction id): more than one is a difference. */
@@ -351,12 +375,14 @@ const findingOf = (ctx: Ctx, otid: string, kind: string, fields: FieldDiff[], o:
 
 /** Imports what Apple knows and RevenueDot lacks, as findings of kind `missing`. */
 async function importMissing(ctx: Ctx, ids: { id: string; oneTime: boolean }[], c: Counters) {
+  if (!ctx.trackNew || !ids.length) return;
   const seen = await alreadyFound(ctx, ids.map((x) => x.id));
   const todo = ids.filter((x) => !seen.has(x.id));
   if (!todo.length) return;
-  const found: FieldDiff[] = [{ field: "chain", stored: null, apple: "known" }];
-  const outs = await pool(todo, HEALS_AT_ONCE, (x) => heal(ctx, x.id, found, x.oneTime));
-  const rows = todo.map((x, i) => findingOf(ctx, x.id, "missing", found, outs[i]!));
+  // `purchase`: a one-time purchase (the recheck looks for it there).
+  const found = (oneTime: boolean): FieldDiff[] => [{ field: oneTime ? "purchase" : "chain", stored: null, apple: "known" }];
+  const outs = await pool(todo, HEALS_AT_ONCE, (x) => heal(ctx, x.id, found(x.oneTime), x.oneTime));
+  const rows = todo.map((x, i) => findingOf(ctx, x.id, "missing", found(x.oneTime), outs[i]!));
   await ctx.deps.db.insert(F).values(rows);
   c.missing += rows.length;
   c.missingHealed += rows.filter((r) => r.healed).length;
@@ -413,17 +439,17 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
   const done = stop === -1 ? rows.length : stop;
   const chains = rows.slice(0, done);
   const dupes = await duplicatesOf(ctx, chains.map(otidOf));
-  const todo: { row: SubRow; kind: string; fields: FieldDiff[]; read: Read }[] = [];
+  const todo: { row: SubRow; otid: string; kind: string; fields: FieldDiff[]; read: Read }[] = [];
   for (const [i, row] of chains.entries()) {
     const read = reads[i]!;
     const otid = otidOf(row);
-    if (read.kind === "error") { c.errors++; todo.push({ row, kind: "error", fields: [{ field: "chain", stored: "stored", apple: "error" }], read }); continue; }
+    if (read.kind === "error") { c.errors++; todo.push({ row, otid, kind: "error", fields: [{ field: "chain", stored: "stored", apple: "error" }], read }); continue; }
     c.checked++;
-    if (read.kind === "absent") { todo.push({ row, kind: "absent", fields: [{ field: "chain", stored: "stored", apple: "unknown" }], read }); continue; }
+    if (read.kind === "absent") { todo.push({ row, otid, kind: "absent", fields: [{ field: "chain", stored: "stored", apple: "unknown" }], read }); continue; }
     if (read.kind !== "ok") continue;
     const fields = compareChain(appleFacts(read.status, read.tx, read.ri), storedFacts(row, now));
     if ((dupes.get(otid) ?? 0) > 1) fields.push({ field: "duplicate_rows", stored: dupes.get(otid), apple: 1 });
-    if (fields.length) todo.push({ row, kind: fields.some((f) => f.field === "duplicate_rows") && fields.length === 1 ? "duplicate" : "diff", fields, read });
+    if (fields.length) todo.push({ row, otid: read.otid, kind: fields.some((f) => f.field === "duplicate_rows") && fields.length === 1 ? "duplicate" : "diff", fields, read });
   }
   for (const t of todo) {
     c.withDiffs++;
@@ -434,9 +460,9 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
     const status = t.read.kind === "ok" ? t.read.status : null;
     if (t.kind === "absent" || t.kind === "duplicate") return { remaining: t.fields, healed: false, error: t.kind === "absent" ? "Apple does not know this chain in production." : "Several rows hold this chain.", retry: false, appleStatus: status, subscriptionId: t.row.id };
     if (t.kind === "error") return { remaining: t.fields, healed: false, error: t.read.kind === "error" ? t.read.message : null, retry: false, appleStatus: null, subscriptionId: t.row.id };
-    return heal(ctx, otidOf(t.row), t.fields);
+    return heal(ctx, t.otid, t.fields);
   });
-  const findings = todo.map((t, i) => findingOf(ctx, otidOf(t.row), t.kind, t.fields, { ...outs[i]!, subscriptionId: outs[i]!.subscriptionId ?? t.row.id, appleStatus: outs[i]!.appleStatus ?? (t.read.kind === "ok" ? t.read.status : null) }));
+  const findings = todo.map((t, i) => findingOf(ctx, t.otid, t.kind, t.fields, { ...outs[i]!, subscriptionId: outs[i]!.subscriptionId ?? t.row.id, appleStatus: outs[i]!.appleStatus ?? (t.read.kind === "ok" ? t.read.status : null) }));
   if (findings.length) await ctx.deps.db.insert(F).values(findings);
   c.healed += findings.filter((f) => f.healed).length;
   c.remaining += findings.filter((f) => !f.healed).length;
@@ -452,25 +478,29 @@ async function recheckPhase(ctx: Ctx, c: Counters): Promise<boolean> {
     const open = await ctx.deps.db.select().from(F).where(and(eq(F.runId, ctx.run.id), eq(F.healed, false), lte(F.attempts, 1), inArray(F.kind, ["diff", "missing", "error", "absent"])))
       .orderBy(asc(F.attempts), asc(F.id)).limit(PAGE);
     if (!open.length) return true;
-    const outs = await pool(open, HEALS_AT_ONCE, async (f) => {
-      if (f.kind === "missing" && !(await storedChain(ctx, f.originalTransactionId))) {
-        const isOne = !!(await ctx.deps.db.select({ id: N.id }).from(N).where(and(eq(N.projectId, ctx.app.projectId), eq(N.store, ctx.store), eq(N.storeTransactionId, f.originalTransactionId))).limit(1))[0];
-        if (isOne) return { remaining: [], healed: true, error: null, retry: false, appleStatus: null, subscriptionId: null } as Outcome;
-        return heal(ctx, f.originalTransactionId, f.fields, false);
+    const outs = await pool(open, HEALS_AT_ONCE, async (f): Promise<Outcome> => {
+      if (ctx.timeLeft() < HEAL_RESERVE_MS) return { remaining: f.remaining, healed: false, error: f.error, retry: true, appleStatus: null, subscriptionId: null, deferred: true };
+      // A missing one-time purchase: imported once it is stored.
+      if (f.kind === "missing" && f.fields[0]?.field === "purchase") {
+        const [one] = await ctx.deps.db.select({ id: N.id }).from(N).where(and(eq(N.projectId, ctx.app.projectId), eq(N.store, ctx.store), eq(N.storeTransactionId, f.originalTransactionId))).limit(1);
+        return one ? { remaining: [], healed: true, error: null, retry: false, appleStatus: null, subscriptionId: one.id } : heal(ctx, f.originalTransactionId, f.fields, true);
       }
+      if (f.kind === "missing" && !(await storedChain(ctx, f.originalTransactionId))) return heal(ctx, f.originalTransactionId, f.fields, false);
       const now = await recheck(ctx, f.originalTransactionId);
-      return now.healed || now.retry || f.kind === "absent" ? now : heal(ctx, f.originalTransactionId, now.remaining);
+      // Healed meanwhile, or Apple could not answer, or does not know it: as it is. Still different: healed once more.
+      return now.healed || now.retry || now.appleStatus === null ? now : heal(ctx, now.otid ?? f.originalTransactionId, now.remaining);
     });
     for (const [i, f] of open.entries()) {
       const o = outs[i]!;
-      // Apple's rate limit: the same finding again once it lifts. An outage counts as this finding's try.
-      if (o.retry && ctx.limited !== null) continue;
+      // Apple's rate limit or the budget: the same finding again in a later tick. An outage counts as this finding's try.
+      if (o.deferred || (o.retry && ctx.limited !== null)) continue;
       await ctx.deps.db.update(F).set({ healed: o.healed, remaining: o.healed ? [] : o.remaining, error: o.healed ? null : o.error ?? f.error, attempts: f.attempts + 1, appleStatus: o.appleStatus ?? f.appleStatus, subscriptionId: o.subscriptionId ?? f.subscriptionId }).where(eq(F.id, f.id));
       if (o.healed) {
         c.remaining--;
         if (f.kind === "missing") c.missingHealed++; else c.healed++;
       }
     }
+    if (outs.some((o) => o.deferred)) return false;
   }
   return false;
 }
@@ -482,7 +512,7 @@ export async function workAuditRun(deps: Deps, runId: string, now: Date, budgetM
   const started = Date.now();
   const { db } = deps;
   const [run] = await db.update(R).set({ nextAttemptAt: new Date(now.getTime() + LEASE_MS), startedAt: sql`coalesce(${R.startedAt}, ${now.toISOString()}::timestamptz)` })
-    .where(and(eq(R.id, runId), eq(R.status, "running"), lte(R.nextAttemptAt, now))).returning();
+    .where(and(eq(R.id, runId), eq(R.status, "running"), lte(R.nextAttemptAt, now), notReplaying(R.appId))).returning();
   if (!run) return null;
   const c = counters(run);
   const save = async (set: RunUpdate) => (await db.update(R).set({ ...c, ...set }).where(eq(R.id, run.id)).returning())[0] ?? null;
@@ -493,7 +523,11 @@ export async function workAuditRun(deps: Deps, runId: string, now: Date, budgetM
     const app = await withStoreSecrets(deps, row) as AppRecord;
     const api = appleApiFor(deps.stores, app, deps.fetch, deps.now);
     if (!api) return save({ status: "failed", lastError: "The app has no In-App Purchase key.", finishedAt: deps.now() });
-    ctx = { deps, app, api, run, c, store: appleStoreOf(app), limited: null, timeLeft: () => budgetMs - (Date.now() - started) };
+    ctx = { deps, app, api, run, c, store: appleStoreOf(app), limited: null, timeLeft: () => budgetMs - (Date.now() - started), trackNew: app.credentials?.track_new_purchases === true };
+    // What an earlier history import left pending is settled against that run's end first, as an import by transaction id
+    // does: a heal written beside such a mark would hand a long-ended chain to the expiry sweep, which announces it now.
+    const [lastReplay] = await db.select({ endDate: H.endDate }).from(H).where(eq(H.appId, app.id)).orderBy(desc(H.createdAt)).limit(1);
+    if (lastReplay && !(await settleReplayedChains(db, app.id, lastReplay.endDate, () => ctx!.timeLeft() > 5000)).complete) return save({ nextAttemptAt: deps.now() });
     let phase = run.phase;
     let cursor = run.cursor;
     let attempts = run.attempts;

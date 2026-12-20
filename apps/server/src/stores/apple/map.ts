@@ -57,6 +57,20 @@ export interface AppleRenewalInfo {
 
 export const AUTO_RENEWABLE = "Auto-Renewable Subscription";
 
+/** Apple retries a failed renewal for up to 60 days (https://developer.apple.com/documentation/storekit/reducing-involuntary-subscriber-churn). */
+export const APPLE_BILLING_RETRY_MS = 60 * 86_400_000;
+
+/**
+ * Whether Apple still retries an App Store chain's failed renewal after its access ended (status 3): a billing issue
+ * stands, Apple has not said it gave up (`billing_retry_ended_at`), and the period (or grace period) ended less than 60
+ * days ago, Apple's longest retry. Chains stored before `billing_retry_ended_at` existed are right by the 60 days.
+ */
+export function appleStillRetrying(s: { billingIssuesDetectedAt: Date | null; billingRetryEndedAt: Date | null; refundedAt: Date | null; expiresDate: Date | null; gracePeriodExpiresDate: Date | null }, now: Date): boolean {
+  if (!s.billingIssuesDetectedAt || s.billingRetryEndedAt || s.refundedAt || !s.expiresDate) return false;
+  const end = s.gracePeriodExpiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
+  return end.getTime() > now.getTime() - APPLE_BILLING_RETRY_MS;
+}
+
 /** The latest of Apple's `signedDate`s (ms), or undefined when none is given. */
 function signedAt(...ms: (number | undefined)[]): Date | undefined {
   const ok = ms.filter((m): m is number => typeof m === "number" && Number.isFinite(m) && m > 0);
