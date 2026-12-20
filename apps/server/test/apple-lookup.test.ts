@@ -119,6 +119,16 @@ describe("AppStoreServerApi", () => {
     await expect(api(broken.fetch).get("production", "/x")).rejects.toThrow("The App Store answered HTTP 502. Try again later.");
   });
 
+  it("gives Get Notification History 60 s, because Apple takes ~20 s even for an empty 180-day window", async () => {
+    const slow = (async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); }) as unknown as typeof fetch;
+    await expect(api(slow).notificationHistory("production", { startDate: T0 - 180 * DAY, endDate: T0 }))
+      .rejects.toThrow("The App Store could not be reached (no answer within 60 s). Try again later.");
+    // Other calls keep 15 s.
+    await expect(api(slow).get("production", "/x")).rejects.toThrow("no answer within 15 s");
+    const apple = fakeApple(() => new Response(JSON.stringify({ notificationHistory: [], hasMore: false })));
+    await expect(api(apple.fetch).notificationHistory("production", { startDate: T0 - 180 * DAY, endDate: T0 })).resolves.toEqual({ notificationHistory: [], hasMore: false });
+  });
+
   it("reads Retry-After as Apple's UNIX milliseconds, as seconds, or as an HTTP date", () => {
     expect(retryAfterMs(String(T0 + 2500), T0)).toBe(2500);
     expect(retryAfterMs("3", T0)).toBe(3000);
