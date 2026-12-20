@@ -79,6 +79,23 @@ describe("purchases first seen long after they were made", () => {
     expect(await delivered(h)).toEqual(["INITIAL_PURCHASE"]);
   });
 
+  it("delivers a recent refund that arrives with a purchase's first sighting", async () => {
+    h = await appleHarness();
+    await withHook(h);
+    const refunded = transaction({ transactionId: "2000000500", productId: "lifetime", type: "Non-Consumable", purchaseDate: T0 - 20 * DAY, originalPurchaseDate: T0 - 20 * DAY, expiresDate: undefined, signedDate: T0 - DAY, price: 49990, revocationDate: T0 - DAY, revocationReason: 0 });
+    await h.postReceipt("user6", await signJws(refunded, pki));
+    expect(await recorded(h)).toEqual(["NON_RENEWING_PURCHASE", "CANCELLATION"]);
+    expect(await delivered(h)).toEqual(["CANCELLATION"]);
+  });
+
+  it("leaves Family Sharing access as news: the date is the organizer's purchase", async () => {
+    h = await appleHarness();
+    await withHook(h);
+    const shared = transaction({ transactionId: "2000000600", productId: "pro_annual", inAppOwnershipType: "FAMILY_SHARED", purchaseDate: T0 - 100 * DAY, originalPurchaseDate: T0 - 100 * DAY, expiresDate: T0 + 265 * DAY, signedDate: T0 - 100 * DAY, price: 39990 });
+    await h.postReceipt("user7", await signJws(shared, pki));
+    expect(await delivered(h)).toEqual(["INITIAL_PURCHASE"]);
+  });
+
   it("records a restored one-time purchase from long ago without delivering it", async () => {
     h = await appleHarness();
     await withHook(h);

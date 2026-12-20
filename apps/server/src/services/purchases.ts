@@ -23,13 +23,24 @@ const { subscriptions, nonSubscriptions, transactions, projects, customers } = s
 export const HISTORY_SOURCE = "store_history";
 
 /**
- * How long after it was bought a subscription period or one-time purchase may first reach us and still be news. A chain
- * or purchase first seen later than this (an app restoring purchases from years ago, an annual subscriber whose purchase
+ * How long after it was bought an App Store subscription period or one-time purchase may first reach us and still be
+ * news. One first seen later than this (an app restoring purchases from years ago, an annual subscriber whose purchase
  * predates the switch to RevenueDot) is history: its events go into the customer's timeline without webhook or
- * integration deliveries, so no analytics or ad partner counts an old sale as a new one. Seven days covers Apple's
- * notification retries (about six and a half days in all).
+ * integration deliveries, so no analytics or ad partner counts an old sale as a new one. A refund made within the window
+ * is still news. Seven days covers Apple's notification retries (about six and a half days in all).
+ *
+ * Only the App Store: there an app restores old purchases from its receipt, and the purchase date is when Apple charged.
+ * Elsewhere a first sighting can come late for a current sale (a Stripe Checkout paid by bank debit days after the
+ * session began, a promotional grant dated back), so those stay news. Family Sharing is left out too: its date is the
+ * organizer's purchase, while the family member may have just gained access.
  */
 export const FIRST_SEEN_HISTORY_MS = 7 * 86_400_000;
+
+const firstSeenLate = (p: VerifiedPurchase, at: Date, ctx: ApplyContext) =>
+  !ctx.announceHistory && (p.store === "app_store" || p.store === "mac_app_store")
+  && (p.kind !== "subscription" || p.ownershipType !== "FAMILY_SHARED") && at.getTime() - p.purchaseDate.getTime() > FIRST_SEEN_HISTORY_MS;
+/** A refund made recently enough to be news, even on a purchase first seen late. */
+const recentRefund = (p: VerifiedPurchase, at: Date) => !!p.refundedAt && at.getTime() - p.refundedAt.getTime() <= FIRST_SEEN_HISTORY_MS;
 
 /** No EXPIRATION recorded for the chain's current period yet (none, or one a replay left pending). */
 const unmarked = or(isNull(subscriptions.expiredEventAt), eq(subscriptions.expiredEventAt, REPLAY_PENDING));
@@ -150,7 +161,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   if (existing) ({ owner, transferFrom } = await resolveOwnership(db, customer, existing.customerId, ctx, p.isSandbox));
   const prev: Subscription | null = existing ? subRowToDomain(existing) : null;
   // A chain first seen well after its current period began is history (FIRST_SEEN_HISTORY_MS): recorded, delivered nowhere.
-  const deliver = !ctx.quiet && (!!ctx.announceHistory || !!existing || at.getTime() - p.purchaseDate.getTime() <= FIRST_SEEN_HISTORY_MS);
+  const deliver = !ctx.quiet && (!!existing || !firstSeenLate(p, at, ctx));
   // USD at the rate of this period's purchase date.
   let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
   // The chain's EXPIRATION mark (`expired_event_at`). Access that runs past now opens it for a future EXPIRATION (null).
@@ -399,7 +410,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     }
     let recorded: Awaited<ReturnType<typeof recordEvent>>;
     try {
-      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true, deliver });
+      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true, deliver: deliver || (!ctx.quiet && refund && recentRefund(p, at)) });
     } catch (e) {
       // An EXPIRATION that could not be recorded is left to the next request or the expiry sweep.
       if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: null }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), eq(subscriptions.expiredEventAt, ctx.now)));
@@ -464,7 +475,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   let transferFrom: CustomerRow | undefined;
   if (existing) ({ owner, transferFrom } = await resolveOwnership(db, customer, existing.customerId, ctx, p.isSandbox));
   // A purchase first seen well after it was made is history (FIRST_SEEN_HISTORY_MS): recorded, delivered nowhere.
-  const deliver = !ctx.quiet && (!!ctx.announceHistory || !!existing || at.getTime() - p.purchaseDate.getTime() <= FIRST_SEEN_HISTORY_MS);
+  const deliver = !ctx.quiet && (!!existing || !firstSeenLate(p, at, ctx));
   const priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, productIdentifier: p.productIdentifier,
@@ -538,7 +549,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
       if (settled) eventSubject = { ...subject, ...settled };
     }
     await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at,
-      priceFinal: p.priceFinal === true, deliver, dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
+      priceFinal: p.priceFinal === true, deliver: deliver || (!ctx.quiet && kind === "refund" && recentRefund(p, at)), dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
     if (kind === "refund" && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }

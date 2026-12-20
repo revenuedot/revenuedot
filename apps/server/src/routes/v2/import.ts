@@ -120,6 +120,12 @@ const ImportBody = z.object({
   emit_events: z.boolean().default(false),
   /** Default true: use the app's store credentials (when set) to confirm Apple original transaction ids and look up Google purchase tokens. */
   resolve_store_ids: z.boolean().default(true),
+  /**
+   * Default false: a subscription or one-time purchase another customer holds moves to the imported customer (the source
+   * system's owner wins). True keeps it with a holder an app has used (seen by an SDK, or with a non-anonymous app user
+   * id); only a customer no app ever used, such as one an Apple history import made, gives it up. `import owners` sets it.
+   */
+  keep_app_users: z.boolean().default(false),
 });
 
 const KeyBody = z.object({ public_key: z.string().trim().min(4).max(255) });
@@ -158,7 +164,7 @@ export function importRoutes(r: V2Router, deps: Deps) {
     const keys = await resolveStoreKeys(deps, apps, b.customers, b.resolve_store_ids);
     // One transaction per page, written in a fixed number of round trips (import-page.ts). A failure leaves the whole
     // page untouched; the importer then repeats it, which is safe because pages are idempotent.
-    const results = await db.transaction(async (tx) => importPage(tx as unknown as DB, { projectId, now, products, keys, emit: b.emit_events }, b.customers));
+    const results = await db.transaction(async (tx) => importPage(tx as unknown as DB, { projectId, now, products, keys, emit: b.emit_events, keepAppUsers: b.keep_app_users }, b.customers));
     if (b.emit_events) {
       // With events on, purchases go through the normal purchase path, stamped with this import's time: mark them as imported.
       await db.update(schema.transactions).set({ source: "import" }).where(and(eq(schema.transactions.projectId, projectId), eq(schema.transactions.createdAt, now), isNull(schema.transactions.source)));

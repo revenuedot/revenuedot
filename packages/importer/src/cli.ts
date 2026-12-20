@@ -233,7 +233,7 @@ export async function main(argv: string[], io: CliIO = defaultIO()): Promise<num
       const report = await runImport({
         rcKey: rcKey!, rcProject: rcProject!, rcBaseUrl: v["rc-url"], to: to!, toKey: toKey!, toProject: v["to-project"],
         statePath: "", concurrency: int("--concurrency", v.concurrency), ids: owners.ids, pageSize: pageSize(int("--page-size", v["page-size"])),
-        publicKeys: !v["no-public-keys"], http: io.http, targetHttp: io.targetHttp, log, progress,
+        keepAppUsers: true, catalogReadOnly: true, http: io.http, targetHttp: io.targetHttp, log, progress,
       });
       done();
       io.out(v.json ? JSON.stringify({ owners, import: report }, null, 2) : `${formatOwners(owners)}\n\n${formatReport(report)}`);

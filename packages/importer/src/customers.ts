@@ -32,6 +32,8 @@ export interface CustomerRunOptions {
   ids?: string[];
   tokens?: TokenBook;
   emitEvents?: boolean;
+  /** Leave a subscription or purchase with another holder an app has used (`keep_app_users`), as `import owners` does. */
+  keepAppUsers?: boolean;
   save: () => void;
   log: (m: string) => void;
   progress: (m: string) => void;
@@ -67,7 +69,7 @@ export async function importCustomers(rc: RevenueCatClient, rd: RevenueDotClient
     if (!o.dryRun && converted.length) {
       let res;
       try {
-        res = await rd.importCustomers(converted, { emitEvents: o.emitEvents });
+        res = await rd.importCustomers(converted, { emitEvents: o.emitEvents, keepAppUsers: o.keepAppUsers });
       } catch (e) {
         if (!(e instanceof TimeoutError)) throw e;
         const smaller = Math.max(1, Math.floor(ids.length / 2));

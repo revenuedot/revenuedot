@@ -3,7 +3,7 @@
 // Docs: https://revenuedot.app/docs/migrate
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
-import { accessEndsAt, isAttributionKey, newId, type AppleAdsNames, type Store } from "@revenuedot/core";
+import { accessEndsAt, isAnonymous, isAttributionKey, newId, type AppleAdsNames, type Store } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { mergeCustomers, subRowToDomain, type CustomerRow } from "../../repo/customers.js";
 import { appleAdsNames, syncAttributionBatch } from "../../repo/attribution.js";
@@ -29,6 +29,8 @@ export interface Ctx {
   products: (typeof schema.products.$inferSelect)[];
   keys: Map<ImportSub, KeyInfo>;
   emit: boolean;
+  /** A subscription or purchase held by another customer an app has used stays there (`keep_app_users`). */
+  keepAppUsers?: boolean;
 }
 /** `original` is null for an Apple chain keyed by a guess (its first known transaction): store traffic may re-key it later. */
 export interface KeyInfo {
@@ -96,6 +98,8 @@ class WorkingSet {
   subKeys = new Map<string, string>();
   /** store + store transaction id → one-time purchase */
   nonSubs = new Map<string, NonSubRow>();
+  /** Holders of the loaded subscriptions and purchases that an app has used: seen by an SDK, or with a non-anonymous id (`keep_app_users`). */
+  usedByApp = new Set<string>();
 
   private newCustomers = new Set<string>();
   /** customer id → the columns this page changed */
@@ -115,7 +119,7 @@ class WorkingSet {
   /** The project's Apple Search Ads names, loaded once per page when an imported customer has attribution. */
   private names?: AppleAdsNames;
 
-  constructor(readonly db: DB, private projectId: string, private now = new Date()) {}
+  constructor(readonly db: DB, private projectId: string, private now = new Date(), private keepAppUsers = false) {}
 
   /** Loads what `customers` can read: 3 to 5 queries for a page. */
   async load(customers: ImportCustomer[], keys: Map<ImportSub, KeyInfo>) {
@@ -153,6 +157,15 @@ class WorkingSet {
     for (const part of chunks(uniq(buys.map((p) => p.store_purchase_identifier)), IN_CHUNK)) {
       const rows = await db.select().from(N).where(and(eq(N.projectId, projectId), inArray(N.store, buyStores), inArray(N.storeTransactionId, part)));
       for (const r of rows) this.nonSubs.set(K(r.store, r.storeTransactionId), r);
+    }
+    this.usedByApp.clear();
+    if (this.keepAppUsers) {
+      const holders = uniq([...[...this.subs.values()].map((r) => r.customerId), ...[...this.nonSubs.values()].map((r) => r.customerId)]);
+      for (const part of chunks(holders, IN_CHUNK)) {
+        const seen = await db.select({ id: C.id }).from(C).where(and(inArray(C.id, part), sql`(${C.lastSeenSdkVersion} IS NOT NULL OR ${C.lastSeenAppVersion} IS NOT NULL OR ${C.lastSeenPlatform} IS NOT NULL)`));
+        for (const r of seen) this.usedByApp.add(r.id);
+        for (const r of await db.select({ c: A.customerId, a: A.appUserId }).from(A).where(inArray(A.customerId, part))) if (!isAnonymous(r.a)) this.usedByApp.add(r.c);
+      }
     }
   }
 
@@ -243,7 +256,7 @@ class WorkingSet {
 
 /** Imports one page in order. Call it inside a transaction: the page is written whole or not at all. */
 export async function importPage(db: DB, ctx: Ctx, customers: ImportCustomer[]): Promise<Report[]> {
-  const ws = new WorkingSet(db, ctx.projectId, ctx.now);
+  const ws = new WorkingSet(db, ctx.projectId, ctx.now, !!ctx.keepAppUsers);
   await ws.load(customers, ctx.keys);
   const out: Report[] = [];
   for (let i = 0; i < customers.length; i++) {
@@ -409,6 +422,10 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     const v = toVerified(s, i === 0 ? k : { ...k, key: `${k.key}:${ent}` }, notes);
     if (ent) v.entitlement = ent;
     const existing = ws.sub(s.store, v.storeKey);
+    if (existing && existing.customerId !== customerId && ctx.keepAppUsers && ws.usedByApp.has(existing.customerId)) {
+      notes.push(`${s.store} ${v.storeKey} stays with the customer that holds it, whom an app has used.`);
+      continue;
+    }
     if (existing && existing.customerId !== customerId) notes.push(`${s.store} ${v.storeKey} moved from another customer to ${cu.id}.`);
     // Live traffic already recorded a newer period: keep it, only fix the owner and the chain's start.
     if (existing && existing.purchaseDate > v.purchaseDate) {
@@ -494,6 +511,10 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     refundedAt, price: p.price ?? null, countryCode: p.country ? p.country.toUpperCase() : null,
   };
   const existing = ws.nonSub(p.store, p.store_purchase_identifier);
+  if (existing && existing.customerId !== customerId && ctx.keepAppUsers && ws.usedByApp.has(existing.customerId)) {
+    notes.push(`${p.store} purchase ${p.store_purchase_identifier} stays with the customer that holds it, whom an app has used.`);
+    return;
+  }
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
   if (ctx.emit) {
     const customer = ws.customers.get(customerId)!;

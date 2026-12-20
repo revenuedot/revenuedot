@@ -27,6 +27,10 @@ export interface ImportOptions {
   ids?: string[];
   publicKeys?: boolean;
   emitEvents?: boolean;
+  /** Leave a subscription or purchase with another holder an app has used (`import owners`). */
+  keepAppUsers?: boolean;
+  /** Read the catalog only to map ids: create, change and re-key nothing (`import owners` on a live project). */
+  catalogReadOnly?: boolean;
   tokens?: TokenBook;
   http?: HttpOptions;
   /** Separate HTTP options for the RevenueDot side (tests inject the in-process server here). */
@@ -74,7 +78,7 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
 
   // The catalog is cheap and always re-synced, so products or offerings added since the last run come along.
   log(`Catalog: RevenueCat project ${o.rcProject} -> RevenueDot project ${project.id} (${project.name})${dryRun ? " [dry run]" : ""}`);
-  const catalog = await importCatalog(rc, rd, { dryRun, publicKeys: o.publicKeys ?? true, log });
+  const catalog = await importCatalog(rc, rd, { dryRun: dryRun || !!o.catalogReadOnly, publicKeys: !o.catalogReadOnly && (o.publicKeys ?? true), log: o.catalogReadOnly ? () => {} : log });
   state.catalog = { ...catalog.map, done: true };
   for (const p of catalog.problems) addProblem(state.problems, p);
   save();
@@ -82,7 +86,7 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
   progress(`catalog: ${c.apps.created + c.apps.matched} apps, ${c.products.created + c.products.matched} products, ${c.entitlements.created + c.entitlements.matched} entitlements, ${c.offerings.created + c.offerings.matched} offerings`);
 
   const { googleWithoutToken } = await importCustomers(rc, rd, catalog.map, state, {
-    dryRun, concurrency: o.concurrency ?? 4, pageSize: o.pageSize, limit: o.limit, ids: o.ids, tokens: o.tokens, emitEvents: o.emitEvents, save, log, progress,
+    dryRun, concurrency: o.concurrency ?? 4, pageSize: o.pageSize, limit: o.limit, ids: o.ids, tokens: o.tokens, emitEvents: o.emitEvents, keepAppUsers: o.keepAppUsers, save, log, progress,
   });
   return { dryRun, source: o.rcProject, target, catalog: catalog.report, customers: state.customers, googleWithoutToken, problems: state.problems, statePath: dryRun || o.ids ? null : o.statePath, requestedIds: o.ids ? new Set(o.ids).size : null };
 }

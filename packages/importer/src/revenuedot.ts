@@ -66,13 +66,22 @@ export class RevenueDotClient {
   entitlements() { return this.all<RdEntitlement>("/entitlements", "expand=items.product"); }
   offerings() { return this.all<RdOffering>("/offerings", "expand=items.package.product"); }
   /** A page that timed out is tried once more: a page too big for the time limit will not fit on a third try either. */
-  importCustomers(customers: ImportCustomer[], opts: { emitEvents?: boolean } = {}) {
-    return this.req<ImportResult>("POST", this.p("/import/customers"), { customers, emit_events: opts.emitEvents ?? false }, { timeoutRetries: 1 });
+  importCustomers(customers: ImportCustomer[], opts: { emitEvents?: boolean; keepAppUsers?: boolean } = {}) {
+    return this.req<ImportResult>("POST", this.p("/import/customers"), { customers, emit_events: opts.emitEvents ?? false, ...(opts.keepAppUsers ? { keep_app_users: true } : {}) }, { timeoutRetries: 1 });
   }
   setPublicKey(appId: string, key: string) { return this.post(`/import/apps/${encodeURIComponent(appId)}/public_key`, { public_key: key }); }
   importStatus() { return this.get<ImportStatus>("/import/status"); }
   /** Production App Store and Google Play subscriptions with their owners; with `accessSince` (ms), only those with access since then. */
-  storeChains(accessSince: number | null) { return this.all<StoreChain>("/import/store_chains", accessSince === null ? "" : `access_since=${accessSince}`); }
+  async storeChains(accessSince: number | null): Promise<StoreChain[]> {
+    const out: StoreChain[] = [];
+    let url: string | null = `${this.p("/import/store_chains")}?limit=1000${accessSince === null ? "" : `&access_since=${accessSince}`}`;
+    while (url) {
+      const page: RcList<StoreChain> = await this.req<RcList<StoreChain>>("GET", url);
+      out.push(...page.items);
+      url = page.next_page ? new URL(page.next_page, this.base).pathname + new URL(page.next_page, this.base).search : null;
+    }
+    return out;
+  }
   customer(id: string) { return this.get<{ id: string; active_entitlements: RcList<{ entitlement_id: string; expires_at: number | null }> }>(`/customers/${encodeURIComponent(id)}`); }
   subscriptions(id: string) { return this.all<RcSubscription>(`/customers/${encodeURIComponent(id)}/subscriptions`); }
   customersPage(after: string | null) {

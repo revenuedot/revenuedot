@@ -28,6 +28,10 @@ async function seed(env: Env) {
   await rd.importCustomers([
     { id: REPLAY, first_seen_at: T0 - 65 * DAY, subscriptions: [appleSub("2000000001", T0 - 5 * DAY, T0 + 25 * DAY)] },
     { id: "someone_else", first_seen_at: T0 - 400 * DAY, last_seen_platform: "iOS", last_seen_app_version: "3.0", subscriptions: [appleSub("3000000001", T0 - 400 * DAY, T0 - 35 * DAY, "pro_annual")] },
+    // Restored by another app user since the switch: a lifetime purchase and an old chain that RevenueCat still puts on user_apple.
+    { id: "restorer", first_seen_at: T0 - 20 * DAY, last_seen_platform: "iOS",
+      subscriptions: [appleSub("5000000001", T0 - 300 * DAY, T0 - 270 * DAY)],
+      purchases: [{ app_id: "app_ios", store: "app_store", product_identifier: "lifetime", environment: "production", purchased_at: T0 - 200 * DAY, store_purchase_identifier: "4000000009", status: "owned" }] },
   ]);
   return rd;
 }
@@ -38,16 +42,27 @@ describe("revenuedot import owners", () => {
     const rd = await seed(e);
     // RevenueCat's customer list leaves user_apple out: only the store id leads to it.
     e.rc.unlisted.add("user_apple");
+    const apple = e.rc.model.customers.find((c) => c.id === "user_apple")!;
+    apple.purchases.push({ object: "purchase", id: "purch_old_life", customer_id: "user_apple", original_customer_id: "user_apple", product_id: "prod_ios_life", purchased_at: T0 - 200 * DAY,
+      revenue_in_usd: { currency: "USD", gross: 49.99, commission: 15, tax: 0, proceeds: 34.99 }, quantity: 1, status: "owned", presented_offering_id: null, entitlement_ids: ["entl_pro"],
+      environment: "production", store: "app_store", store_purchase_identifier: "4000000009", ownership: "purchased", country: "US" });
+    apple.subscriptions.push({ ...apple.subscriptions[0]!, id: "sub_apple_old", starts_at: T0 - 300 * DAY, current_period_starts_at: T0 - 300 * DAY, current_period_ends_at: T0 - 270 * DAY,
+      ends_at: T0 - 270 * DAY, gives_access: false, status: "expired", auto_renewal_status: "will_not_renew", store_subscription_identifier: "5000000001",
+      transactions: [{ ...apple.subscriptions[0]!.transactions![0]!, id: "5000000001", purchased_at: T0 - 300 * DAY, expiration_date: T0 - 270 * DAY, effective_expiration_date: T0 - 270 * DAY }] });
+    const appsBefore = await e.h.db.select().from(schema.apps);
     const rc = new RevenueCatClient({ apiKey: RC_KEY, projectId: PROJECT, baseUrl: e.rc.url, http: { sleep: async () => {} } });
     const owners = await findOwners(rc, rd, { accessSince: null });
-    expect(owners).toMatchObject({ chains: 2, same: 0, adopted: 1, unknown: 0, ids: ["user_apple"] });
-    expect(owners.conflicts).toEqual([{ chain: "3000000001", revenuedot: ["someone_else"], revenuecat: "user_expired" }]);
+    expect(owners).toMatchObject({ chains: 3, same: 0, adopted: 1, unknown: 0, ids: ["user_apple"] });
+    expect(owners.conflicts).toEqual([
+      { chain: "3000000001", revenuedot: ["someone_else"], revenuecat: "user_expired" },
+      { chain: "5000000001", revenuedot: ["restorer"], revenuecat: "user_apple" },
+    ]);
     expect(formatOwners(owners)).toContain("RevenueCat customers to import: 1");
 
     // The window keeps only chains with access since then: user_expired's ended 35 days ago.
     expect((await findOwners(rc, rd, { accessSince: T0 - 30 * DAY })).chains).toBe(1);
 
-    await e.run({ ids: owners.ids });
+    await e.run({ ids: owners.ids, keepAppUsers: true, catalogReadOnly: true });
     const [sub] = await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "2000000001"));
     const aliases = (await e.h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.customerId, sub!.customerId))).map((a) => a.appUserId);
     expect(aliases).toContain("user_apple");
@@ -57,11 +72,18 @@ describe("revenuedot import owners", () => {
     const [other] = await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "3000000001"));
     const otherIds = (await e.h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.customerId, other!.customerId))).map((a) => a.appUserId);
     expect(otherIds).toEqual(["someone_else"]);
+    // What another app user restored stays theirs, in or out of the window: the old chain and the lifetime purchase.
+    const holder = async (rows: { customerId: string }[]) => (await e!.h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.customerId, rows[0]!.customerId))).map((a) => a.appUserId);
+    expect(await holder(await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "5000000001")))).toEqual(["restorer"]);
+    expect(await holder(await e.h.db.select().from(schema.nonSubscriptions).where(eq(schema.nonSubscriptions.storeTransactionId, "4000000009")))).toEqual(["restorer"]);
     expect(await e.h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+    // The catalog and SDK keys are only read: nothing created, no key replaced.
+    expect(await e.h.db.select().from(schema.apps)).toEqual(appsBefore);
 
     // Run again: every chain is now held by its RevenueCat customer, and the import changes nothing more.
     const again = await findOwners(rc, rd, { accessSince: null });
     expect(again).toMatchObject({ same: 1, adopted: 0, ids: ["user_apple"] });
+    expect(again.conflicts).toHaveLength(2);
   });
 
   it("searches App Store chains by original and latest transaction id, Google Play chains by order ids", () => {

@@ -17,7 +17,7 @@ export interface OwnersReport {
   adopted: number;
   /** RevenueCat does not know them (bought after the switch, or never sent to RevenueCat). */
   unknown: number;
-  /** Held by different customers in each system: left alone, so an import never undoes a restore or transfer. */
+  /** Held here by another customer an app has used: the import leaves them with that customer (`keep_app_users`), so it never undoes a restore or transfer. */
   conflicts: OwnerConflict[];
   /** RevenueCat customer ids to import. */
   ids: string[];
@@ -41,7 +41,6 @@ export async function findOwners(rc: RevenueCatClient, rd: RevenueDotClient, o: 
   const chains = await rd.storeChains(o.accessSince);
   const report: OwnersReport = { chains: chains.length, same: 0, adopted: 0, unknown: 0, conflicts: [], ids: [] };
   const wanted = new Set<string>();
-  const blocked = new Set<string>();
   const aliasCache = new Map<string, Promise<string[]>>();
   const aliasesOf = (id: string) => {
     if (!aliasCache.has(id)) aliasCache.set(id, rc.aliases(id).then((xs) => [id, ...xs.map((x) => x.id)]).catch(() => [id]));
@@ -62,7 +61,6 @@ export async function findOwners(rc: RevenueCatClient, rd: RevenueDotClient, o: 
     if (here.has(owner) || (await aliasesOf(owner)).some((a) => here.has(a))) { report.same++; wanted.add(owner); return; }
     if (!c.owner_seen_in_app && c.app_user_ids.every((a) => a.startsWith(ANON))) { report.adopted++; wanted.add(owner); return; }
     report.conflicts.push({ chain: c.store_key, revenuedot: c.app_user_ids, revenuecat: owner });
-    blocked.add(owner);
   };
   await Promise.all(Array.from({ length: Math.min(o.concurrency ?? 4, chains.length) }, async () => {
     while (next < chains.length) {
@@ -71,8 +69,10 @@ export async function findOwners(rc: RevenueCatClient, rd: RevenueDotClient, o: 
       if (++done % 50 === 0 || done === chains.length) progress(`owners: ${done} of ${chains.length} store subscriptions looked up in RevenueCat`);
     }
   }));
-  // A customer who holds a chain RevenueDot gives to someone else is not imported at all: its import would move that chain.
-  report.ids = [...wanted].filter((id) => !blocked.has(id)).sort();
+  // Conflicting chains need no import; every other subscription and purchase of an imported customer that another app
+  // user holds here is also kept with that holder by the server (keep_app_users), in or out of the window.
+  report.ids = [...wanted].sort();
+  report.conflicts.sort((x, y) => x.chain.localeCompare(y.chain));
   return report;
 }
 
@@ -82,7 +82,7 @@ export function formatOwners(r: OwnersReport): string {
     `  ${r.same} held by the same customer in RevenueCat (its ids and attributes are refreshed)`,
     `  ${r.adopted} held here by a customer no app ever used: RevenueCat's customer takes them`,
     `  ${r.unknown} unknown to RevenueCat (bought after the switch, or never sent to RevenueCat)`,
-    `  ${r.conflicts.length} held by different customers in each system: left alone`,
+    `  ${r.conflicts.length} held here by another customer an app has used: left with that customer`,
     `RevenueCat customers to import: ${r.ids.length}`,
   ];
   for (const c of r.conflicts.slice(0, 20)) out.push(`  - ${c.chain}: RevenueDot ${c.revenuedot.join(", ")}; RevenueCat ${c.revenuecat}`);
