@@ -68,6 +68,8 @@ export interface Deps {
   appleHistory?: boolean;
   /** Time the scheduled job may spend on history imports per run (default 40 s; the cron runs every minute). */
   appleHistoryBudgetMs?: number;
+  /** Subscription chains a history import replays at once (default 6). */
+  appleHistoryConcurrency?: number;
   /** The host custom domains must CNAME to (REVENUEDOT_CUSTOM_DOMAIN_TARGET). Unset: the pay host. */
   customDomainTarget?: string;
   /**

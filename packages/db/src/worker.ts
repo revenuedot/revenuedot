@@ -13,8 +13,8 @@ export type { DB };
 export type { StorePrice, ProductEditAvailability, ProductEditOptions, ProductEditStep, ProductEditSteps } from "./schema.js";
 
 /** One short-lived connection pool per request, as Cloudflare recommends with Hyperdrive (Hyperdrive does the pooling). */
-export function connectPostgres(url: string): { db: DB; close: () => Promise<void> } {
-  const sql = postgres(url, { max: 5, fetch_types: false, prepare: false });
+export function connectPostgres(url: string, opts: { max?: number } = {}): { db: DB; close: () => Promise<void> } {
+  const sql = postgres(url, { max: opts.max ?? 5, fetch_types: false, prepare: false });
   return { db: drizzle(sql, { schema }) as unknown as DB, close: () => sql.end() };
 }
 
