@@ -36,12 +36,13 @@ describe("relaying the cron", () => {
     expect(ran.n).toBe(1);
   });
 
-  it("an accepted relay is never run again here, even if its stream is cut", async () => {
+  it("an accepted relay is never run again here; a run that failed or was cut fails the cron", async () => {
     const here = counter();
     const cut = new ReadableStream({ start(c) { c.error(new Error("the placed run was stopped")); } });
-    const self = { fetch: async () => new Response(cut, { status: 202 }) };
-    expect(await relayCron(self, SECRET, NOW, here.run)).toBe("relayed");
+    await expect(relayCron({ fetch: async () => new Response(cut, { status: 202 }) }, SECRET, NOW, here.run)).rejects.toThrow(/did not finish \(cut: the placed run was stopped\)/);
+    await expect(relayCron({ fetch: async () => new Response("failed\n", { status: 202 }) }, SECRET, NOW, here.run)).rejects.toThrow(/did not finish \(failed\)/);
     expect(here.n).toBe(0);
+    expect(await relayCron({ fetch: async () => new Response("done\n", { status: 202 }) }, SECRET, NOW, here.run)).toBe("relayed");
   });
 
   it("the work runs here when the relay never started it", async () => {

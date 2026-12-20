@@ -66,8 +66,10 @@ export async function relayCron(self: { fetch: (req: Request) => Promise<Respons
     let res: Response | null = null;
     try { res = await self.fetch(await cronRequest(secret, nowMs)); } catch (e) { console.error("cron relay failed; running here", e); }
     if (res?.status === 202) {
-      // Accepted: the Worker runs it. Waiting for the end keeps this invocation (and its logs) open; a cut stream is not a rerun.
-      await res.text().catch(() => {});
+      // Accepted: the Worker runs it, and it is never run again here. Waiting for its end keeps this invocation open, and
+      // a run that failed or was cut fails this invocation too, so Cloudflare's cron history shows it.
+      const said = await res.text().catch((e) => `cut: ${e instanceof Error ? e.message : String(e)}`);
+      if (said !== "done\n") throw new Error(`cron relay: the relayed run did not finish (${said.trim() || "no answer"})`);
       return "relayed";
     }
     if (res) { console.error(`cron relay answered ${res.status}; running here`); await res.body?.cancel().catch(() => {}); }
