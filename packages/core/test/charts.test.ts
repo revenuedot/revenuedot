@@ -80,6 +80,9 @@ describe("chart periods", () => {
     expect(mrrFactor("P1W")).toBe(4);
     expect(mrrFactor("P2W")).toBe(2);
     expect(mrrFactor("P4W")).toBe(1);
+    expect(mrrFactor("P7D")).toBe(4);
+    expect(mrrFactor("P14D")).toBe(2);
+    expect(mrrFactor("P1W3D")).toBeCloseTo(4 / (10 / 7));
     expect(mrrFactor("P1M")).toBe(1);
     expect(mrrFactor("P3M")).toBeCloseTo(1 / 3);
     expect(mrrFactor("P6M")).toBeCloseTo(1 / 6);

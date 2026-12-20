@@ -50,6 +50,7 @@ sub_periods AS (
              WHEN p.duration ~ '^P\\d+Y$' THEN 1.0 / (12 * substring(p.duration from '\\d+')::numeric)
              WHEN p.duration ~ '^P\\d+M$' THEN 1.0 / substring(p.duration from '\\d+')::numeric
              WHEN p.duration ~ '^P\\d+W$' THEN 4.0 / substring(p.duration from '\\d+')::numeric
+             WHEN p.duration ~ '^P\\d+D$' AND substring(p.duration from '\\d+')::int % 7 = 0 THEN 28.0 / substring(p.duration from '\\d+')::numeric
              WHEN p.duration ~ '^P\\d+D$' THEN 30.0 / substring(p.duration from '\\d+')::numeric
            END,
            30.0 / GREATEST(1, extract(epoch FROM l.expires_at - l.purchased_at) / 86400)) AS monthly_factor
@@ -160,7 +161,7 @@ GROUP BY pe.period ORDER BY pe.period;`,
   {
     chart: "mrr", title: "MRR",
     sql: `-- Monthly recurring revenue at the end of each period: each active paid subscription's USD price times its
--- duration's factor (1 day ×30, 1 week ×4, 1 month ×1, 3 months ×1/3, 1 year ×1/12 …).
+-- duration's factor (1 day ×30, 1 week or 7 days ×4, 1 month ×1, 3 months ×1/3, 1 year ×1/12 …).
 WITH ${PERIODS},
 ${LEDGER},
 ${PERIOD_ROWS}

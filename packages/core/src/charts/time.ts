@@ -69,8 +69,9 @@ export function mrrFactor(iso: string | null | undefined): number | null {
   if (!m) return null;
   const [y, mo, w, d] = [m[1], m[2], m[3], m[4]].map((x) => Number(x ?? 0)) as [number, number, number, number];
   // Express the duration in the unit RevenueCat's table would: months if it has any, else weeks, else days.
+  // Whole weeks written in days (P7D, which some catalogs use for a weekly plan) count as weeks, so P7D and P1W agree.
   if (y || mo) { const months = y * 12 + mo + w * 7 / 30 + d / 30; return months > 0 ? 1 / months : null; }
-  if (w) { const weeks = w + d / 7; return 4 / weeks; }
+  if (w || (d > 0 && d % 7 === 0)) { const weeks = w + d / 7; return 4 / weeks; }
   return d > 0 ? 30 / d : null;
 }
 
