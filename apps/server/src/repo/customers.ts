@@ -41,15 +41,18 @@ export async function appUserIdForToken(db: DB, projectId: string, token: string
 }
 
 /**
- * The app user id events name for a customer: `prefer` when it is one of the customer's ids (the id a store or import
- * named), else its original id unless anonymous, else its oldest non-anonymous id, else the original.
+ * The app user id events name for a customer: `prefer` when it is one of the customer's non-anonymous ids (the id a store
+ * or import named), else its original id unless anonymous, else its oldest non-anonymous id that is not a lower-case
+ * copy of another of its ids (the token's spelling a merge brought in: appUserIdForToken), else the original.
  */
 export async function eventAppUserId(db: DB, customer: CustomerRow, prefer?: string | null): Promise<string> {
   const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, customer.id))
     .orderBy(customerAliases.createdAt, customerAliases.appUserId);
-  if (prefer && aliases.some((x) => x.a === prefer)) return prefer;
-  if (!isAnonymous(customer.originalAppUserId) && aliases.some((x) => x.a === customer.originalAppUserId)) return customer.originalAppUserId;
-  return aliases.find((x) => !isAnonymous(x.a))?.a ?? customer.originalAppUserId;
+  const ids = aliases.map((x) => x.a);
+  if (prefer && !isAnonymous(prefer) && ids.includes(prefer)) return prefer;
+  if (!isAnonymous(customer.originalAppUserId) && ids.includes(customer.originalAppUserId)) return customer.originalAppUserId;
+  const lowerCopy = (a: string) => a === a.toLowerCase() && ids.some((b) => b !== a && b.toLowerCase() === a);
+  return ids.find((a) => !isAnonymous(a) && !lowerCopy(a)) ?? ids.find((a) => !isAnonymous(a)) ?? customer.originalAppUserId;
 }
 
 /** Returns the customer for an app user id, creating it (first seen now) if it does not exist. */

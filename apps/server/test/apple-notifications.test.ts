@@ -9,7 +9,7 @@ import {
 import { fromTransaction, type AppleRenewalInfo, type AppleTransaction } from "../src/stores/apple/map.js";
 import { recordPastSale } from "../src/services/purchases.js";
 import { recordDueExpirations } from "../src/services/tick.js";
-import { mergeCustomers } from "../src/repo/customers.js";
+import { eventAppUserId, getOrCreateCustomer, mergeCustomers } from "../src/repo/customers.js";
 
 let pki: Pki;
 let h: AppleHarness | undefined;
@@ -105,6 +105,22 @@ describe("App Store Server Notifications V2", () => {
       h.setNow(T0 + 61 * DAY);
       await recordDueExpirations(h.db, h.now());
       expect((await h.newEvents()).filter((e) => e.type === "EXPIRATION").map((e) => e.app_user_id)).toEqual([UPPER]);
+    });
+
+    it("names the app's id in events: never an anonymous hint, never the twin's lower-case copy", async () => {
+      h = await appleHarness();
+      const { customer } = await getOrCreateCustomer(h.db, "proj1", "$RCAnonymousID:0a1b2c3d4e5f60718293a4b5c6d7e8f9", new Date(T0));
+      // A web checkout started anonymously and redeemed as alice: the store's hint is the anonymous id.
+      await h.db.insert(schema.customerAliases).values({ projectId: "proj1", appUserId: "alice", customerId: customer.id, createdAt: new Date(T0 + DAY) });
+      expect(await eventAppUserId(h.db, customer, "$RCAnonymousID:0a1b2c3d4e5f60718293a4b5c6d7e8f9")).toBe("alice");
+      // The token's lower-case spelling came first (store data), then the app logged in with the upper-case id.
+      const { customer: c2 } = await getOrCreateCustomer(h.db, "proj1", "$RCAnonymousID:ffffffffffffffffffffffffffffffff", new Date(T0));
+      await h.db.insert(schema.customerAliases).values([
+        { projectId: "proj1", appUserId: lower, customerId: c2.id, createdAt: new Date(T0 + DAY) },
+        { projectId: "proj1", appUserId: UPPER, customerId: c2.id, createdAt: new Date(T0 + 2 * DAY) },
+      ]);
+      expect(await eventAppUserId(h.db, c2)).toBe(UPPER);
+      expect(await eventAppUserId(h.db, c2, UPPER)).toBe(UPPER);
     });
 
     it("merges a twin once when two lookups of its token run at once", async () => {
