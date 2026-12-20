@@ -252,9 +252,9 @@ export async function recordDueExpirations(db: DB, now: Date, only?: { projectId
   const expired = await db.select().from(subscriptions).where(and(
     isNull(subscriptions.expiredEventAt), isNotNull(subscriptions.expiresDate), lte(subscriptions.expiresDate, now),
     or(isNull(subscriptions.gracePeriodExpiresDate), lte(subscriptions.gracePeriodExpiresDate, now)),
-    // A moving project's expirations are recorded by the server that serves it when the move ends; an App Store app
-    // replaying its notification history settles the periods it replayed itself (services/apple-history.ts).
-    ...(only ? [] : [notMoving(subscriptions.projectId), notReplaying]),
+    // A moving project's expirations are recorded by the server that serves it when the move ends. Periods an App Store
+    // history replay wrote are marked pending (not null), and the run settles them itself (services/apple-history.ts).
+    ...(only ? [] : [notMoving(subscriptions.projectId)]),
     ...(only && "storeKey" in only ? [eq(subscriptions.projectId, only.projectId), eq(subscriptions.store, only.store), eq(subscriptions.storeKey, only.storeKey)] : []),
     // One app's due expirations, announced before its history import opens (services/apple-history.ts).
     ...(only && "appId" in only ? [eq(subscriptions.appId, only.appId), notMoving(subscriptions.projectId)] : []),
@@ -273,6 +273,4 @@ export async function recordDueExpirations(db: DB, now: Date, only?: { projectId
   return recorded;
 }
 
-/** No open import of notification history for the subscription's app (apple_history_imports). */
-const notReplaying = sql`(${subscriptions.appId} IS NULL OR ${subscriptions.appId} NOT IN (SELECT "app_id" FROM "apple_history_imports" WHERE "status" IN ('queued', 'running')))`;
 

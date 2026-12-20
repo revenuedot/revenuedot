@@ -22,6 +22,15 @@ const { subscriptions, nonSubscriptions, transactions, projects, customers } = s
  */
 export const HISTORY_SOURCE = "store_history";
 
+/**
+ * `subscriptions.expired_event_at` of a period a replay of store history wrote that has ended: not null, so the expiry
+ * sweep leaves it alone; the run records its EXPIRATION quietly when it ends (services/apple-history.ts).
+ */
+export const REPLAY_PENDING = new Date(0);
+export const isPending = (d: Date | null | undefined) => !!d && d.getTime() === REPLAY_PENDING.getTime();
+/** No EXPIRATION recorded for the chain's current period yet (none, or one a replay left pending). */
+const unmarked = or(isNull(subscriptions.expiredEventAt), eq(subscriptions.expiredEventAt, REPLAY_PENDING));
+
 export interface ApplyContext {
   projectId: string;
   appId: string | null;
@@ -41,6 +50,11 @@ export interface ApplyContext {
   quiet?: boolean;
   /** With `quiet`: when the store reported this state (Apple's signedDate). Events are dated then; rows are still written now. */
   at?: Date;
+  /**
+   * Every earlier notification of this chain has been applied (a history replay in order, or a live notification the
+   * replay has already caught up past), so a gap before this period is a real lapse.
+   */
+  historyApplied?: boolean;
 }
 
 /**
@@ -129,11 +143,17 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   const prev: Subscription | null = existing ? subRowToDomain(existing) : null;
   // USD at the rate of this period's purchase date.
   let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
-  // Whether the chain is open for a future EXPIRATION: access runs past now. A replay also reopens it for a new period
-  // that had not ended when Apple reported it (a lapsed subscriber who came back gets an EXPIRATION per lapse), while a
-  // replayed copy of the stored period never clears the mark of a chain that has ended.
+  // The chain's EXPIRATION mark (`expired_event_at`). Access that runs past now opens it for a future EXPIRATION (null).
+  // A replay that writes a period which has ended marks it REPLAY_PENDING: the expiry sweep leaves it alone and the run
+  // records its EXPIRATION quietly when it ends, unless a later period the replay writes reopens it first (a renewal, or
+  // a comeback after a lapse, which records the lapse below). A live write that finds a pending mark hands the chain
+  // back to the sweep (null), as for any ended chain it writes.
   const runsPast = (t: Date) => p.expiresDate === null || p.expiresDate > t || (!!p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > t);
-  const reopened = runsPast(ctx.now) || (!!ctx.quiet && !!existing && p.purchaseDate > existing.purchaseDate && runsPast(at));
+  const active = runsPast(ctx.now);
+  const newPeriod = !!existing && p.purchaseDate > existing.purchaseDate;
+  const mark = active ? null
+    : ctx.quiet ? (newPeriod || !existing?.expiredEventAt ? REPLAY_PENDING : existing.expiredEventAt)
+    : isPending(existing?.expiredEventAt) ? null : existing?.expiredEventAt ?? null;
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, storeKey: p.storeKey,
     productIdentifier: p.productIdentifier,
@@ -153,7 +173,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     cancelSurveyReason: p.cancelSurveyReason === undefined ? existing?.cancelSurveyReason ?? null : p.cancelSurveyReason,
     // Access that runs past now reopens the chain for a future EXPIRATION; an EXPIRATION derived below sets it again.
     presentedOfferingId: existing?.presentedOfferingId ?? ctx.presentedOfferingId ?? null,
-    expiredEventAt: reopened ? null : existing?.expiredEventAt ?? null,
+    expiredEventAt: mark,
     // Each store read states the current period's offer; a source that knows nothing of offers (Test Store, imports) keeps the stored one.
     offerType: p.offerType === undefined ? existing?.offerType ?? null : p.offerType,
     offerId: p.offerId === undefined ? existing?.offerId ?? null : p.offerId,
@@ -166,13 +186,15 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   if (placeholder && existing && existing.storeTransactionId === p.storeTransactionId && (existing.priceAmount ?? 0) > 0 && existing.periodType !== "trial") {
     Object.assign(values, { priceAmount: existing.priceAmount, priceCurrency: existing.priceCurrency, priceUsd: existing.priceUsd, priceTax: existing.priceTax });
   }
-  // A replay that finds the subscriber back after a lapse records the lapse first: the stored period's EXPIRATION, dated at
-  // its end and delivered nowhere (live, the expiry sweep announces it when the period ends).
-  if (ctx.quiet && existing && !existing.expiredEventAt && !existing.refundedAt && p.purchaseDate > existing.purchaseDate) {
+  // A comeback after a lapse in a period a replay wrote (pending, or unmarked in the replay itself) records the lapse
+  // first: that period's EXPIRATION, dated at its end and delivered nowhere. Only when every earlier notification has
+  // been applied: a live write ahead of the replay cannot tell a lapse from periods the replay has not reached yet.
+  // Otherwise, the expiry sweep announces a lapse when the period ends.
+  if (existing && !existing.refundedAt && newPeriod && (ctx.quiet || ctx.historyApplied) && (isPending(existing.expiredEventAt) || (ctx.quiet && !existing.expiredEventAt))) {
     const end = existing.gracePeriodExpiresDate && existing.expiresDate && existing.gracePeriodExpiresDate > existing.expiresDate ? existing.gracePeriodExpiresDate : existing.expiresDate;
     // A renewal starts when the period ends; only a gap of more than an hour is a lapse.
     if (end && p.purchaseDate.getTime() - end.getTime() > 3_600_000) {
-      const [claimed] = await db.update(subscriptions).set({ expiredEventAt: end }).where(and(eq(subscriptions.id, existing.id), isNull(subscriptions.expiredEventAt))).returning({ id: subscriptions.id });
+      const [claimed] = await db.update(subscriptions).set({ expiredEventAt: end }).where(and(eq(subscriptions.id, existing.id), unmarked)).returning({ id: subscriptions.id });
       if (claimed) await recordExpiration(db, existing, ctx.now, { deliver: false, at: end });
     }
   }
@@ -196,8 +218,11 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     const always = {
       ...flipUpdates(values),
       storeVersion: sql`GREATEST(${subscriptions.storeVersion}, ${versionSql})`,
-      // An ended chain keeps the stored EXPIRATION mark (a request that read the chain before it was set must not clear it).
-      ...(!reopened ? { expiredEventAt: sql`${subscriptions.expiredEventAt}` } : {}),
+      // An ended chain keeps the stored EXPIRATION mark (a request that read the chain before it was set must not clear it);
+      // a replay marks it pending when it has none, and a live write hands a pending one back to the sweep.
+      ...(active || (ctx.quiet && newPeriod) ? {} : ctx.quiet
+        ? { expiredEventAt: sql`coalesce(${subscriptions.expiredEventAt}, ${REPLAY_PENDING.toISOString()}::timestamptz)` }
+        : { expiredEventAt: sql`CASE WHEN ${subscriptions.expiredEventAt} = ${REPLAY_PENDING.toISOString()}::timestamptz THEN NULL ELSE ${subscriptions.expiredEventAt} END` }),
     };
     // Which stored state this request may replace: a newer period always; the same period (same transaction, or the
     // same start with a new transaction id, e.g. Stripe's next invoice for it) only when the store's version of it is
@@ -284,7 +309,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     // EXPIRATION is announced by whoever marks the chain ended first: this request, another one, or the expiry sweep.
     if (d.type === "EXPIRATION") {
       const [claimed] = await db.update(subscriptions).set({ expiredEventAt: ctx.now })
-        .where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), isNull(subscriptions.expiredEventAt)))
+        .where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), unmarked))
         .returning({ id: subscriptions.id });
       if (!claimed) continue;
     }
@@ -728,7 +753,7 @@ export { findCustomer };
  * (RevenueCat's "track new purchases from server-to-server notifications").
  * Returns false when the purchase is unknown and was not created.
  */
-export async function applyFromStore(db: DB, opts: { projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null; quiet?: boolean; at?: Date }): Promise<boolean> {
+export async function applyFromStore(db: DB, opts: { projectId: string; appId: string; purchase: VerifiedPurchase; now: Date; createIfUnknown?: boolean; appUserIdHint?: string | null; presentedOfferingId?: string | null; fetch?: FxFetch | null; quiet?: boolean; at?: Date; historyApplied?: boolean }): Promise<boolean> {
   const { projectId, appId, purchase: p, now } = opts;
   let ownerId: string | null = null;
   if (p.kind === "subscription") {
@@ -764,6 +789,6 @@ export async function applyFromStore(db: DB, opts: { projectId: string; appId: s
   }
   const aliases = await db.select({ a: schema.customerAliases.appUserId }).from(schema.customerAliases).where(eq(schema.customerAliases.customerId, owner.id));
   const appUserId = aliases.find((a) => !isAnonymous(a.a))?.a ?? owner.originalAppUserId;
-  await applyPurchases(db, owner, [p], { projectId, appId, appUserId, now, fromDevice: false, customerCreated: created, presentedOfferingId: opts.presentedOfferingId ?? null, fetch: opts.fetch, quiet: opts.quiet, at: opts.at });
+  await applyPurchases(db, owner, [p], { projectId, appId, appUserId, now, fromDevice: false, customerCreated: created, presentedOfferingId: opts.presentedOfferingId ?? null, fetch: opts.fetch, quiet: opts.quiet, at: opts.at, historyApplied: opts.historyApplied });
   return true;
 }

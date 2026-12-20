@@ -364,6 +364,52 @@ describe("importing history: what review found", () => {
     expect((await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "3000000001")).toEqual([]);
   });
 
+  it("records the lapse when the comeback is a notification Apple is still retrying", async () => {
+    const l1 = transaction({ transactionId: "8700000001", purchaseDate: NOW - 60 * DAY, originalPurchaseDate: NOW - 60 * DAY, expiresDate: NOW - 30 * DAY, signedDate: NOW - 60 * DAY });
+    const l2 = transaction({ transactionId: "8700000002", originalTransactionId: "8700000001", originalPurchaseDate: NOW - 60 * DAY, purchaseDate: NOW - 3 * HOUR, expiresDate: NOW + 30 * DAY, signedDate: NOW - 3 * HOUR });
+    const back = { jws: await note("SUBSCRIBED", "RESUBSCRIBE", l2, NOW - 3 * HOUR), sendAttempts: [{ attemptDate: NOW - 3 * HOUR, sendAttemptResult: "NO_RESPONSE" }] };
+    const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", l1, NOW - 60 * DAY), back] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await replayAll(h, deps);
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION");
+    expect(exp.map((e) => e.eventTimestampMs)).toEqual([NOW - 30 * DAY]);
+    expect((await subs(h))[0]).toMatchObject({ storeTransactionId: "8700000002", expiredEventAt: null });
+  });
+
+  it("keeps announcing the app's other expirations while an import is open", async () => {
+    const mock = mockApple({ history: await history(), rateLimitOnce: 2 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    const live = transaction({ transactionId: "8800000001", purchaseDate: NOW - 20 * DAY, originalPurchaseDate: NOW - 20 * DAY, expiresDate: NOW + 10 * 60_000, signedDate: NOW - 20 * DAY });
+    h.setNow(NOW - 20 * DAY);
+    expect((await h.postReceipt("user8", await signJws(live, pki))).status).toBe(200);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    expect((await runs(h))[0]!.status).toBe("running");
+    // The receipt's period ends while the run waits for Apple: the sweep announces it as usual.
+    h.setNow(NOW + 20 * 60_000);
+    const before = (await h.db.select().from(schema.webhookDeliveries)).length;
+    expect(await recordDueExpirations(h.db, h.now())).toBe(1);
+    expect((await h.db.select().from(schema.webhookDeliveries)).length).toBeGreaterThan(before);
+  });
+
+  it("does not create sandbox purchases while an import is open with tracking off", async () => {
+    const mock = mockApple({ history: [] });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    const deps = depsOf(h, mock.fetch);
+    h.setNow(NOW);
+    await h.db.insert(schema.appleHistoryImports).values({ id: "ahi_open", projectId: "proj1", appId: APP_ID, trigger: "api", startDate: new Date(NOW - 180 * DAY), endDate: new Date(NOW), nextAttemptAt: new Date(NOW + HOUR) });
+    const sbx = transaction({ transactionId: "8900000001", environment: "Sandbox", purchaseDate: NOW, originalPurchaseDate: NOW, expiresDate: NOW + DAY, signedDate: NOW });
+    expect((await h.notify(await notificationBody(pki, "SUBSCRIBED", "INITIAL_BUY", sbx, renewalInfo({ originalTransactionId: "8900000001" }), { signedDate: NOW }))).status).toBe(200);
+    expect(await subs(h)).toEqual([]);
+    void deps;
+  });
+
   it("records a replayed refund decline Refund Control never saw, and never overwrites an outcome", async () => {
     const r = transaction({ transactionId: "8600000001", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
     const s2 = transaction({ transactionId: "8600000011", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });

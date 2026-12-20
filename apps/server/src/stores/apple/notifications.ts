@@ -115,7 +115,7 @@ export interface Replay { at: Date }
  * `replay`: a quiet replay of history. `createIfUnknown`: create purchases RevenueDot does not know even with "Track new
  * purchases" off (a history import applying a notification Apple has not delivered yet, with deliveries as usual).
  */
-interface ProcessOptions { replay?: Replay; createIfUnknown?: boolean }
+interface ProcessOptions { replay?: Replay; createIfUnknown?: boolean; historyApplied?: boolean }
 
 /**
  * While an app's history import is open, live notifications for purchases RevenueDot does not know yet create them, as
@@ -195,9 +195,18 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
   if (typeof n.signedDate === "number" && n.signedDate > (purchase.storeVersion?.getTime() ?? 0)) purchase.storeVersion = new Date(n.signedDate);
   // A refund of an older period does not change the chain, but it still answers a refund request for that transaction.
   if (n.notificationType === "REFUND") await noteAppleRefund(deps.db, app.projectId, store, tx.transactionId, tx.revocationDate ? new Date(tx.revocationDate) : now);
+  // A live notification for a period the replay left pending knows a gap is a real lapse only once the replay has
+  // applied everything signed before this period began.
+  let historyApplied = o.historyApplied;
+  if (!replay && historyApplied === undefined && existing?.kind === "subscription" && existing.row.expiredEventAt?.getTime() === 0) {
+    const [run] = await deps.db.select({ cursor: appleHistoryImports.cursor }).from(appleHistoryImports)
+      .where(and(eq(appleHistoryImports.appId, app.id), inArray(appleHistoryImports.status, ["queued", "running"]))).limit(1);
+    historyApplied = !!run?.cursor && run.cursor.getTime() >= tx.purchaseDate;
+  }
   const applied = await applyFromStore(deps.db, {
-    projectId: app.projectId, appId: app.id, purchase, now,
-    createIfUnknown: replay || o.createIfUnknown ? true : app.credentials?.track_new_purchases === true || (!existing && await historyImportOpen(deps.db, app.id)),
+    projectId: app.projectId, appId: app.id, purchase, now, historyApplied,
+    createIfUnknown: replay || o.createIfUnknown ? true : app.credentials?.track_new_purchases === true
+      || (!existing && tx.environment === "Production" && await historyImportOpen(deps.db, app.id)),
     appUserIdHint: tx.appAccountToken ?? null, fetch: deps.fetch,
     ...(replay ? { quiet: true, at: replay.at } : {}),
   });
@@ -219,7 +228,7 @@ export async function replayAppleNotification(deps: Deps, app: AppRecord, signed
     throw e;
   }
   try {
-    return await processNotification(deps, app, n, o.live ? { createIfUnknown: true } : { replay: { at: new Date(n.signedDate ?? deps.now().getTime()) } });
+    return await processNotification(deps, app, n, o.live ? { createIfUnknown: true, historyApplied: true } : { replay: { at: new Date(n.signedDate ?? deps.now().getTime()) } });
   } catch (e) {
     if (e instanceof RCError && e.status === 400) throw new NotificationError(e.message);
     throw e;

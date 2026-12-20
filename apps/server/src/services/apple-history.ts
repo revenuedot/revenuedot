@@ -7,7 +7,7 @@ import { AppleApiClientError, AppleRateLimitError } from "../stores/apple/api.js
 import { appleApiFor, readAppleSubscription } from "../stores/apple/index.js";
 import { NotificationError, replayAppleNotification, type Outcome } from "../stores/apple/notifications.js";
 import { notMoving } from "./archive/moving.js";
-import { HISTORY_SOURCE, applyFromStore } from "./purchases.js";
+import { REPLAY_PENDING, applyFromStore } from "./purchases.js";
 import { appleKeySet, withStoreSecrets } from "./store-secrets.js";
 import { recordExpiration } from "./expiration.js";
 import { recordDueExpirations } from "./tick.js";
@@ -28,7 +28,6 @@ import { recordDueExpirations } from "./tick.js";
 
 const H = schema.appleHistoryImports;
 const S = schema.subscriptions;
-const T = schema.transactions;
 const DAY = 86_400_000;
 /** Apple keeps 180 days; the window starts a little later so a run queued now is still inside it when it first asks. */
 export const HISTORY_DAYS = 180;
@@ -47,7 +46,7 @@ export type HistoryImport = typeof H.$inferSelect;
 type RunUpdate = { [K in keyof typeof H.$inferInsert]?: (typeof H.$inferInsert)[K] | SQL };
 type AppRow = typeof schema.apps.$inferSelect;
 
-/** The reconcile leaves an app alone while its history replays (the expiry sweep does too: services/tick.ts). */
+/** The reconcile leaves an app alone while its history replays (the replay brings every chain up to Apple's state). */
 const notReplaying = (appId: AnyColumn | SQL): SQL =>
   sql`(${appId} IS NULL OR ${appId} NOT IN (SELECT "app_id" FROM "apple_history_imports" WHERE "status" IN ('queued', 'running')))`;
 
@@ -65,8 +64,7 @@ export async function queueAppleHistoryImport(deps: Pick<Deps, "db" | "now">, ap
   const now = deps.now();
   const [open] = await deps.db.select().from(H).where(and(eq(H.appId, app.id), inArray(H.status, ACTIVE))).orderBy(desc(H.createdAt)).limit(1);
   if (open) return { run: open, queued: false };
-  // Expirations already due are announced as usual first: once the run is open the sweep skips the app, and the run
-  // settles quietly only what is still unmarked when it ends (periods it replayed).
+  // Expirations already due are announced as usual first, so nothing the app owes a webhook waits behind the run.
   await recordDueExpirations(deps.db, now, { appId: app.id });
   const [run] = await deps.db.insert(H).values({
     id: newId("ahi_", 16), projectId: app.projectId, appId: app.id, trigger,
@@ -189,7 +187,7 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
       if (!done) { await save({ nextAttemptAt: deps.now() }); return work; }
     }
     // Every page is applied: settle what the replay left ended, then the run is done.
-    const settled = await settleReplayedChains(db, run.appId, run.createdAt, () => timeLeft() > 1000);
+    const settled = await settleReplayedChains(db, run.appId, () => timeLeft() > 1000);
     work.settled = settled.count;
     await save(settled.complete ? { status: "done", finishedAt: deps.now(), nextAttemptAt: deps.now() } : { nextAttemptAt: deps.now() });
     return work;
@@ -219,7 +217,7 @@ async function failed(db: DB, started: HistoryImport, e: unknown, now: Date) {
   if (!(e instanceof RCError) && !(e instanceof AppleApiClientError)) console.error(`apple history import ${run.id}`, e);
   if (final) {
     // A failed run still settles what it replayed, so the expiry sweep never announces those periods late.
-    await settleReplayedChains(db, run.appId, run.createdAt, () => true).catch((x) => console.error(`apple history import ${run.id}: settling failed`, x));
+    await settleReplayedChains(db, run.appId, () => true).catch((x) => console.error(`apple history import ${run.id}: settling failed`, x));
     await save({ status: "failed", lastError: message, finishedAt: now });
     return;
   }
@@ -253,26 +251,20 @@ const signedDateOf = (jws: string): number => {
 };
 
 /**
- * The replay dates events at Apple's time, so a period it applied that has since ended has no EXPIRATION yet, and the
- * expiry sweep (which skips the app while the run is open) would announce it months late. Each period the replay wrote
- * (its sale is `store_history`) that ended before the run was queued gets its EXPIRATION now, dated at its end and
- * delivered nowhere. Everything else (periods ending later, chains a live request wrote meanwhile) is left to the sweep,
- * which announces it as usual.
+ * Periods the replay wrote that had ended are marked pending (services/purchases.ts REPLAY_PENDING), so the expiry
+ * sweep never announces them months late. When the run ends (done or failed), each still pending gets its EXPIRATION,
+ * dated at its end and delivered nowhere. Everything else is the sweep's, which announces it as usual.
  */
-export async function settleReplayedChains(db: DB, appId: string, before: Date, more: () => boolean): Promise<{ count: number; complete: boolean }> {
+export async function settleReplayedChains(db: DB, appId: string, more: () => boolean): Promise<{ count: number; complete: boolean }> {
   let count = 0;
-  const end = sql`coalesce(${S.gracePeriodExpiresDate}, ${S.expiresDate})`;
   while (more()) {
-    // Only chains whose current period the replay wrote (its sale is `store_history`): one a live request created while
-    // the run was open is left to the sweep, which announces it as usual once the run ends.
-    const replayed = sql`exists (select 1 from ${T} where ${T.projectId} = ${S.projectId} and ${T.store} = ${S.store} and ${T.storeTransactionId} = ${S.storeTransactionId} and ${T.source} = ${HISTORY_SOURCE})`;
-    const batch = await db.select().from(S).where(and(eq(S.appId, appId), isNull(S.expiredEventAt), sql`${S.expiresDate} IS NOT NULL`, sql`${end} <= ${before.toISOString()}::timestamptz`, replayed)).limit(200);
+    const batch = await db.select().from(S).where(and(eq(S.appId, appId), eq(S.expiredEventAt, REPLAY_PENDING))).limit(200);
     if (!batch.length) return { count, complete: true };
     for (const s of batch) {
-      const at = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate!;
+      const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
       await db.transaction(async (tx) => {
-        const [claimed] = await tx.update(S).set({ expiredEventAt: at }).where(and(eq(S.id, s.id), isNull(S.expiredEventAt))).returning({ id: S.id });
-        if (claimed) { await recordExpiration(tx as unknown as DB, s, new Date(), { deliver: false, at }); count++; }
+        const [claimed] = await tx.update(S).set({ expiredEventAt: end ?? new Date() }).where(and(eq(S.id, s.id), eq(S.expiredEventAt, REPLAY_PENDING))).returning({ id: S.id });
+        if (claimed && end) { await recordExpiration(tx as unknown as DB, s, new Date(), { deliver: false, at: end }); count++; }
       });
     }
   }
