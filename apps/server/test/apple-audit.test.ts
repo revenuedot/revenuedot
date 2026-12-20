@@ -541,4 +541,24 @@ describe("the daily App Store audit: round 2", () => {
     expect(sent.map((e) => e.type)).toEqual(["RENEWAL"]);
     expect(sent[0]!.is_trial_conversion).toBe(true);
   });
+
+  it("announces a scheduled downgrade once, when the renewal into it reached RevenueDot only through the audit", async () => {
+    const a1 = transaction({ transactionId: "4200000001", productId: "pro_annual", purchaseDate: NOW - 365 * DAY, originalPurchaseDate: NOW - 365 * DAY, expiresDate: NOW - 2 * DAY, price: 39990, signedDate: NOW - 365 * DAY });
+    const m2 = transaction({ transactionId: "4200000002", originalTransactionId: "4200000001", productId: "pro_monthly", purchaseDate: NOW - 2 * DAY, originalPurchaseDate: NOW - 365 * DAY, expiresDate: NOW + 28 * DAY, signedDate: NOW - 2 * DAY });
+    const mock = mockApple({ "4200000001": { txs: [a1, m2], status: 1, renewal: renewalInfo({ originalTransactionId: "4200000001", productId: "pro_monthly", autoRenewProductId: "pro_monthly" }) } });
+    h = await appleHarness({ credentials: { ...creds(), track_new_purchases: true }, fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW - 365 * DAY + 60_000);
+    expect((await h.notify(await notificationBody(pki, "SUBSCRIBED", "INITIAL_BUY", a1, renewalInfo({ originalTransactionId: "4200000001", productId: "pro_annual", autoRenewProductId: "pro_annual" }), { signedDate: h.now().getTime() }))).status).toBe(200);
+    h.setNow(NOW - 30 * DAY);
+    expect((await h.notify(await notificationBody(pki, "DID_CHANGE_RENEWAL_PREF", "DOWNGRADE", { ...a1, signedDate: NOW - 30 * DAY }, renewalInfo({ originalTransactionId: "4200000001", productId: "pro_annual", autoRenewProductId: "pro_monthly", signedDate: NOW - 30 * DAY }), { signedDate: h.now().getTime() }))).status).toBe(200);
+    // The renewal into the monthly plan never arrived.
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    expect(await pass(h, deps)).toMatchObject({ status: "done", healed: 1, remaining: 0 });
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const types = (await deliveredOf(h, (e) => e.original_transaction_id === "4200000001")).map((e) => e.type);
+    expect(types.filter((t) => t === "PRODUCT_CHANGE")).toHaveLength(1);
+    expect(types.filter((t) => t === "RENEWAL")).toHaveLength(1);
+  });
 });

@@ -208,8 +208,11 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
       const prev = found.earlier.filter((t) => t.purchaseDate <= before.purchaseDate.getTime() + 60_000).sort((a, b) => b.purchaseDate - a.purchaseDate)[0];
       if (prev) {
         const v = fromTransaction(prev, { store, detectedAt: now }) as VerifiedSubscription;
-        // Unversioned: Apple signed this copy before the import wrote the row, and it only corrects that same period.
-        storedPeriod = { ...v, storeVersion: undefined, chainTransactionIds: p.chainTransactionIds };
+        // Unversioned: Apple signed this copy before the import wrote the row, and it only corrects that same period. It
+        // renewed into Apple's latest product (a scheduled change, already announced, stays), and an upgrade's prorated
+        // end is no refund.
+        storedPeriod = { ...v, storeVersion: undefined, chainTransactionIds: p.chainTransactionIds, autoRenewProductId: p.productIdentifier,
+          ...(prev.isUpgraded ? { refundedAt: null } : {}) };
       }
     }
   }
