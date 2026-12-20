@@ -60,6 +60,7 @@ function checkStoreFields(type: string, rest: Record<string, unknown>) {
     return (v as string).trim();
   };
   const bool = (k: string) => { const v = val(k); if (v !== null && typeof v !== "boolean") bad(k, "must be true or false."); };
+  if (type === "app_store" || type === "mac_app_store") bool("allow_xcode_storekit1_receipts");
   if (type === "amazon") {
     text("shared_secret");
     const arn = text("sns_topic_arn", 256);

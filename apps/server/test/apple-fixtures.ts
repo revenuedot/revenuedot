@@ -153,8 +153,15 @@ export interface ReceiptItem {
   cancellationDate?: string; isTrial?: boolean; isIntro?: boolean; quantity?: number;
 }
 
-/** A base64 PKCS#7 app receipt (unsigned: our adapter does not check the PKCS#7 signature). */
-export function makeReceipt(o: { bundleId?: string; environment?: string; originalApplicationVersion?: string; inApp: ReceiptItem[] }): string {
+type ReceiptOpts = { bundleId?: string; environment?: string; originalApplicationVersion?: string; inApp: ReceiptItem[] };
+
+/** A base64 PKCS#7 app receipt (unsigned: our adapter checks the PKCS#7 signature only on Xcode receipts). */
+export function makeReceipt(o: ReceiptOpts): string {
+  const signedData = der.seq(der.int(1), der.set(), der.seq(der.oid("1.2.840.113549.1.7.1"), der.ctx(0, der.octet(receiptPayload(o)))), der.set());
+  return b64(der.seq(der.oid("1.2.840.113549.1.7.2"), der.ctx(0, signedData)));
+}
+
+function receiptPayload(o: ReceiptOpts): Uint8Array {
   const attr = (type: number, value: Uint8Array) => der.seq(der.int(type), der.int(1), der.octet(value));
   const items = o.inApp.map((i) => der.set(
     attr(1701, der.int(i.quantity ?? 1)), attr(1702, der.utf8(i.productId)), attr(1703, der.utf8(i.transactionId)),
@@ -166,7 +173,56 @@ export function makeReceipt(o: { bundleId?: string; environment?: string; origin
     attr(0, der.utf8(o.environment ?? "Production")), attr(2, der.utf8(o.bundleId ?? BUNDLE)), attr(3, der.utf8("42")),
     attr(19, der.utf8(o.originalApplicationVersion ?? "1.0")), ...items.map((i) => attr(17, i)),
   );
-  const signedData = der.seq(der.int(1), der.set(), der.seq(der.oid("1.2.840.113549.1.7.1"), der.ctx(0, der.octet(payload))), der.set());
+  return payload;
+}
+
+export interface RsaSigner { certDer: Uint8Array; certPem: string; key: CryptoKey; issuer: Uint8Array; serial: number }
+
+/** A self-signed RSA certificate like the "StoreKit" certificate Xcode signs StoreKit 1 test receipts with. */
+export async function makeRsaSigner(o: { serial?: number; key?: CryptoKeyPair } = {}): Promise<RsaSigner> {
+  const k = o.key ?? (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" }, true, ["sign", "verify"]) as CryptoKeyPair);
+  const name = der.seq(der.set(der.seq(der.oid("2.5.4.3"), der.utf8("StoreKit"))));
+  const sigAlg = der.seq(der.oid("1.2.840.113549.1.1.11"), der.null());
+  const sn = o.serial ?? 1;
+  const tbs = der.seq(
+    der.ctx(0, der.int(2)), der.int(sn), sigAlg, name, der.seq(der.time(new Date("2020-04-01T00:00:00Z")), der.time(new Date("2040-03-27T00:00:00Z"))),
+    name, new Uint8Array(await crypto.subtle.exportKey("spki", k.publicKey)),
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", k.privateKey, new Uint8Array(tbs)));
+  const certDer = der.seq(tbs, sigAlg, der.bits(sig));
+  return { certDer, certPem: toPem(certDer), key: k.privateKey, issuer: name, serial: sn };
+}
+
+/** A PKCS#7 receipt with the given SignerInfo entries and certificates, for malformed-signature tests. */
+export function makeReceiptWithSigners(o: ReceiptOpts, signerInfos: Uint8Array[], certs: Uint8Array[] = []): string {
+  const sha256 = der.seq(der.oid("2.16.840.1.101.3.4.2.1"), der.null());
+  const signedData = der.seq(der.int(1), der.set(sha256), der.seq(der.oid("1.2.840.113549.1.7.1"), der.ctx(0, der.octet(receiptPayload(o)))),
+    ...(certs.length ? [der.ctx(0, concat(certs))] : []), der.set(...signerInfos));
+  return b64(der.seq(der.oid("1.2.840.113549.1.7.2"), der.ctx(0, signedData)));
+}
+
+/** One SignerInfo (no signed attributes): IssuerAndSerialNumber, SHA-256, the given signature algorithm and bytes. */
+export const signerInfo = (issuer: Uint8Array, serialDer: Uint8Array, sigAlgOid: string, signature: Uint8Array) =>
+  der.seq(der.int(1), der.seq(issuer, serialDer), der.seq(der.oid("2.16.840.1.101.3.4.2.1"), der.null()), der.seq(der.oid(sigAlgOid)), der.octet(signature));
+
+/**
+ * A base64 PKCS#7 app receipt signed the way Xcode signs StoreKit 1 test receipts: SHA-256 with RSA over the payload,
+ * the signer's certificate included. `signedAttrs` signs content-type and message-digest attributes instead.
+ */
+export async function makeSignedReceipt(o: ReceiptOpts, signer: RsaSigner, opts: { signedAttrs?: boolean; signPayload?: Uint8Array } = {}): Promise<string> {
+  const payload = receiptPayload(o);
+  const sha256 = der.seq(der.oid("2.16.840.1.101.3.4.2.1"), der.null());
+  let signed = opts.signPayload ?? payload;
+  let attrs: Uint8Array | null = null;
+  if (opts.signedAttrs) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(payload)));
+    const list = [der.seq(der.oid("1.2.840.113549.1.9.3"), der.set(der.oid("1.2.840.113549.1.7.1"))), der.seq(der.oid("1.2.840.113549.1.9.4"), der.set(der.octet(digest)))];
+    attrs = der.ctx(0, concat(list));
+    signed = der.set(...list);
+  }
+  const sig = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer.key, new Uint8Array(signed)));
+  const signerInfo = der.seq(der.int(1), der.seq(signer.issuer, der.int(signer.serial)), sha256, ...(attrs ? [attrs] : []), der.seq(der.oid("1.2.840.113549.1.1.11"), der.null()), der.octet(sig));
+  const signedData = der.seq(der.int(1), der.set(sha256), der.seq(der.oid("1.2.840.113549.1.7.1"), der.ctx(0, der.octet(payload))), der.ctx(0, signer.certDer), der.set(signerInfo));
   return b64(der.seq(der.oid("1.2.840.113549.1.7.2"), der.ctx(0, signedData)));
 }
 
