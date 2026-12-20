@@ -137,6 +137,10 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   const prev: Subscription | null = existing ? subRowToDomain(existing) : null;
   // USD at the rate of this period's purchase date.
   let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
+  // A family member's copy of the organizer's purchase carries the organizer's price, but nobody paid for it: its sales,
+  // events, refund bookkeeping and recovery figures are $0, as RevenueCat counts it, so revenue is never counted once per
+  // family member. The subscription row keeps the price Apple reported.
+  const familyShare = p.ownershipType === "FAMILY_SHARED";
   // The chain's EXPIRATION mark (`expired_event_at`). Access that runs past now opens it for a future EXPIRATION (null).
   // Every period a replay writes is marked REPLAY_PENDING, ended or not: the expiry sweep leaves it alone (its renewal may
   // be further on in the history), and the run settles it when it ends (services/apple-history.ts). A later period the
@@ -289,7 +293,8 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     if (!row) throw new Error(`Saving subscription ${p.store}/${p.storeKey} returned no row`);
     if (row.id !== subId) return applySubscription(db, customer, p, ctx, row);
   }
-  const paid = (p.price?.amount ?? 0) > 0 && p.periodType !== "trial";
+  // A family member's $0 copy (below) is not a placeholder waiting for the paid amount.
+  const paid = (p.price?.amount ?? 0) > 0 && p.periodType !== "trial" && p.ownershipType !== "FAMILY_SHARED";
   let corrected: { kind: string }[] = [];
   if (paid) {
     // The period may have been recorded at a placeholder price of 0 (a Stripe invoice counted while still open), by an
@@ -313,7 +318,9 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     store: p.store, productId: p.productIdentifier, productPlanId: values.productPlanIdentifier, periodType: p.periodType,
     purchasedAt: p.purchaseDate, expiresAt: p.expiresDate, gracePeriodExpiresAt: p.gracePeriodExpiresDate, autoResumeAt: p.autoResumeDate,
     transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, isSandbox: p.isSandbox,
-    isFamilyShare: p.ownershipType === "FAMILY_SHARED", countryCode: p.countryCode, price: p.price, priceUsd,
+    // A refund or reversal of a family sale recorded at a price (before family copies were $0) announces what the ledger
+    // reversed: settleRefund/storedRow below replace these zeros with the ledger row's amount.
+    isFamilyShare: familyShare, countryCode: p.countryCode, price: familyShare && p.price ? { amount: 0, currency: p.price.currency } : p.price, priceUsd: familyShare ? 0 : priceUsd,
     // Store notifications carry no offering: renewals and cancellations report the one saved with the purchase.
     presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
     offerId: values.offerId,
@@ -351,9 +358,9 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
         // Each refund and reversal of the sale is its own row (refund → reversal → refund records two refunds).
         occurrence: refund || d.type === "REFUND_REVERSED" ? occurrenceOf(flips.refundFlips) : 0,
         purchasedAt: refund ? p.refundedAt ?? at : d.type === "REFUND_REVERSED" ? at : p.purchaseDate, expiresAt: p.expiresDate,
-        revenueUsd: kind === "trial" ? 0 : (refund ? -1 : 1) * (priceUsd ?? 0),
-        priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
-        offerType: values.offerType, offerId: values.offerId, ...(kind === "trial" ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
+        revenueUsd: kind === "trial" || familyShare ? 0 : (refund ? -1 : 1) * (priceUsd ?? 0),
+        priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
+        offerType: values.offerType, offerId: values.offerId, ...(kind === "trial" || familyShare ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
       }).onConflictDoNothing().returning({ id: transactions.id });
       if ((kind === "purchase" || kind === "renewal") && placeholder && inserted[0]) {
         // The request carrying the paid amount may have replaced this period's placeholder price before this row existed
@@ -413,7 +420,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     await trackRecovery(db, {
       projectId: ctx.projectId, customerId: owner.id, subscriptionId: subId, appId: ctx.appId, store: p.store, storeKey: p.storeKey, productId: p.productIdentifier,
       isSandbox: p.isSandbox, derived, billingIssuesDetectedAt: p.billingIssuesDetectedAt ?? null, gracePeriodExpiresAt: p.gracePeriodExpiresDate ?? null,
-      priceUsd: priceUsd ?? null, transactionId: p.storeTransactionId, now: ctx.now,
+      priceUsd: familyShare ? 0 : priceUsd ?? null, transactionId: p.storeTransactionId, now: ctx.now,
     });
   }
   if (p.replacesStoreKey && p.replacesStoreKey !== p.storeKey) await applyReplacement(db, ctx, p);
@@ -437,6 +444,8 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   let transferFrom: CustomerRow | undefined;
   if (existing) ({ owner, transferFrom } = await resolveOwnership(db, customer, existing.customerId, ctx, p.isSandbox));
   const priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
+  // A family member's copy of a non-consumable is a $0 sale, as for subscriptions (applySubscription).
+  const familyShare = p.ownershipType === "FAMILY_SHARED";
   const values = {
     projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store, productIdentifier: p.productIdentifier,
     storeTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isConsumable: p.isConsumable, purchaseDate: p.purchaseDate,
@@ -485,8 +494,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   const next = nonSubRowToDomain({ id: id!, ...values } as typeof nonSubscriptions.$inferSelect);
   const subject: EventSubject = {
     store: p.store, productId: p.productIdentifier, periodType: "normal", purchasedAt: p.purchaseDate, expiresAt: null,
-    transactionId: p.storeTransactionId, originalTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isFamilyShare: false,
-    countryCode: p.countryCode, price: p.price, priceUsd, presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
+    transactionId: p.storeTransactionId, originalTransactionId: p.storeTransactionId, isSandbox: p.isSandbox, isFamilyShare: familyShare,
+    countryCode: p.countryCode, price: familyShare && p.price ? { amount: 0, currency: p.price.currency } : p.price, priceUsd: familyShare ? 0 : priceUsd,
+    presentedOfferingId: ctx.presentedOfferingId ?? values.presentedOfferingId,
   };
   const scope = `ONCE:${webhookStore(p.store)}:${p.storeTransactionId}`;
   if (transferFrom) await recordTransfer(db, ctx, transferFrom, owner, subject, `TRANSFER:${scope}:${oneFlips.ownerFlips}`);
@@ -497,9 +507,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
       id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
       storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, occurrence: kind === "one_time" ? 0 : occurrenceOf(oneFlips.refundFlips),
       isSandbox: p.isSandbox, purchasedAt: kind === "refund" ? p.refundedAt ?? at : kind === "refund_reversal" ? at : p.purchaseDate,
-      revenueUsd: (d.isRefund ? -1 : 1) * (priceUsd ?? 0),
-      priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
-      ...(await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
+      revenueUsd: familyShare ? 0 : (d.isRefund ? -1 : 1) * (priceUsd ?? 0),
+      priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
+      ...(familyShare ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
     }).onConflictDoNothing().returning({ id: transactions.id });
     let eventSubject: EventSubject = subject;
     if (kind !== "one_time") {
@@ -604,12 +614,14 @@ export async function recordPastSale(db: DB, o: { projectId: string; customerId:
   const [known] = await db.select({ id: transactions.id }).from(transactions).where(and(eq(transactions.projectId, o.projectId), eq(transactions.store, p.store),
     eq(transactions.storeTransactionId, p.storeTransactionId), inArray(transactions.kind, ["purchase", "renewal", "trial"]))).limit(1);
   if (known) return false;
-  const priceUsd = kind === "trial" ? 0 : await usdValue(db, p.price, p.purchaseDate, o.fetch);
+  // A family member's copy is a $0 row (see applySubscription).
+  const familyShare = p.ownershipType === "FAMILY_SHARED";
+  const priceUsd = kind === "trial" || familyShare ? 0 : await usdValue(db, p.price, p.purchaseDate, o.fetch);
   const inserted = await db.insert(transactions).values({
     id: newId("txn_", 16), projectId: o.projectId, customerId: o.customerId, appId: o.appId, store: p.store, storeTransactionId: p.storeTransactionId,
     productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox, occurrence: 0, purchasedAt: p.purchaseDate, expiresAt: p.expiresDate,
-    revenueUsd: priceUsd ?? 0, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null,
-    createdAt: o.now, source: HISTORY_SOURCE, offerType: p.offerType ?? null, offerId: p.offerId ?? null, ...(kind === "trial" ? {} : taxColumns(p.price)),
+    revenueUsd: priceUsd ?? 0, priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null,
+    createdAt: o.now, source: HISTORY_SOURCE, offerType: p.offerType ?? null, offerId: p.offerId ?? null, ...(kind === "trial" || familyShare ? {} : taxColumns(p.price)),
   }).onConflictDoNothing().returning({ id: transactions.id });
   return inserted.length > 0;
 }

@@ -6,7 +6,8 @@ import { FORWARD_RETRY_FAILED, retryAppleForwards } from "../src/stores/apple/no
 import {
   APP_ID, DAY, T0, appleHarness, makePki, notificationBody, renewalInfo, signJws, transaction, type AppleHarness, type Pki,
 } from "./apple-fixtures.js";
-import type { AppleRenewalInfo, AppleTransaction } from "../src/stores/apple/map.js";
+import { fromTransaction, type AppleRenewalInfo, type AppleTransaction } from "../src/stores/apple/map.js";
+import { recordPastSale } from "../src/services/purchases.js";
 
 let pki: Pki;
 let h: AppleHarness | undefined;
@@ -214,8 +215,62 @@ describe("App Store Server Notifications V2", () => {
     await h.newEvents();
     h.setNow(T0 + 3 * DAY);
     const events = await send("REVOKE", undefined, transaction({ inAppOwnershipType: "FAMILY_SHARED", revocationDate: T0 + 3 * DAY, revocationReason: 0, signedDate: T0 + 3 * DAY }));
-    expect(events.map((e) => [e.type, e.is_family_share])).toEqual([["CANCELLATION", true]]);
+    expect(events.map((e) => [e.type, e.is_family_share, e.price])).toEqual([["CANCELLATION", true, 0]]);
     expect((await h.customerInfo("member")).subscriber.entitlements.pro.expires_date).toBe(iso(T0 + 3 * DAY));
+    // Neither the shared copy nor its revocation moves revenue.
+    const rows = await h.db.select().from(schema.transactions);
+    expect(rows.map((r) => [r.kind, r.revenueUsd, r.priceAmount]).sort()).toEqual([["purchase", 0, 0], ["refund", 0, 0]]);
+  });
+
+  it("a family member's revocation records $0 in Refund Control", async () => {
+    h = await appleHarness();
+    await h.postReceipt("member", await signJws(transaction({ inAppOwnershipType: "FAMILY_SHARED" }), pki));
+    await h.newEvents();
+    h.setNow(T0 + 3 * DAY);
+    await send("REVOKE", undefined, transaction({ inAppOwnershipType: "FAMILY_SHARED", revocationDate: T0 + 3 * DAY, revocationReason: 0, signedDate: T0 + 3 * DAY }));
+    const requests = await h.db.select().from(schema.refundRequests);
+    expect(requests.map((r) => r.amountUsd)).toEqual([0]);
+  });
+
+  it("a family sale recorded at a price before family copies were $0 is reversed at that price", async () => {
+    h = await appleHarness();
+    await h.postReceipt("member", await signJws(transaction({ inAppOwnershipType: "FAMILY_SHARED" }), pki));
+    await h.newEvents();
+    // What an older version stored: the organizer's price on the member's sale.
+    await h.db.update(schema.transactions).set({ revenueUsd: 9.99, priceAmount: 9.99 }).where(eq(schema.transactions.kind, "purchase"));
+    h.setNow(T0 + 3 * DAY);
+    const events = await send("REVOKE", undefined, transaction({ inAppOwnershipType: "FAMILY_SHARED", revocationDate: T0 + 3 * DAY, revocationReason: 0, signedDate: T0 + 3 * DAY }));
+    expect(events.map((e) => [e.type, e.is_family_share, e.price])).toEqual([["CANCELLATION", true, -9.99]]);
+    const rows = await h.db.select().from(schema.transactions);
+    expect(rows.map((r) => [r.kind, r.revenueUsd]).sort()).toEqual([["purchase", 9.99], ["refund", -9.99]]);
+  });
+
+  it("a history replay of a family member's past period records a $0 sale", async () => {
+    h = await appleHarness();
+    await h.customerInfo("member");
+    const [customer] = await h.db.select().from(schema.customers);
+    const past = fromTransaction(transaction({ transactionId: "3000000009", originalTransactionId: "3000000001", inAppOwnershipType: "FAMILY_SHARED" }), { store: "app_store", detectedAt: new Date(T0) });
+    if (past.kind !== "subscription") throw new Error("expected a subscription");
+    expect(await recordPastSale(h.db, { projectId: "proj1", customerId: customer!.id, appId: APP_ID, purchase: past, now: new Date(T0) })).toBe(true);
+    const rows = await h.db.select().from(schema.transactions);
+    expect(rows.map((r) => [r.storeTransactionId, r.revenueUsd, r.priceAmount, r.taxAmount])).toEqual([["3000000009", 0, 0, null]]);
+  });
+
+  it("a family member's renewal is a $0 RENEWAL; the organizer's own renewal keeps its price", async () => {
+    h = await appleHarness({ credentials: { track_new_purchases: true } });
+    const member = transaction({ transactionId: "3000000001", originalTransactionId: "3000000001", inAppOwnershipType: "FAMILY_SHARED" });
+    await h.postReceipt("member", await signJws(member, pki));
+    await h.postReceipt("organizer", await signJws(first, pki));
+    await h.newEvents();
+    h.setNow(T0 + 30 * DAY);
+    const memberRenewal = transaction({ transactionId: "3000000002", originalTransactionId: "3000000001", inAppOwnershipType: "FAMILY_SHARED", purchaseDate: T0 + 30 * DAY, expiresDate: T0 + 60 * DAY, signedDate: T0 + 30 * DAY });
+    const a = await send("DID_RENEW", undefined, memberRenewal);
+    const b = await send("DID_RENEW", undefined, renewed);
+    expect([...a, ...b].map((e) => [e.type, e.app_user_id, e.is_family_share, e.price])).toEqual([
+      ["RENEWAL", "member", true, 0], ["RENEWAL", "organizer", false, 9.99],
+    ]);
+    const renewals = (await h.db.select().from(schema.transactions)).filter((r) => r.kind === "renewal");
+    expect(renewals.map((r) => [r.storeTransactionId, r.revenueUsd]).sort()).toEqual([["2000000002", 9.99], ["3000000002", 0]]);
   });
 
   it("RENEWAL_EXTENDED is SUBSCRIPTION_EXTENDED", async () => {
