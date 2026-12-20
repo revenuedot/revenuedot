@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  INTEGRATIONS, buildIntegration, conceptOf, responseError, retryableStatus, sendsEvent, subscriptionStatusOf, type IntegrationKind, type Plan, type WebhookEvent,
+  INTEGRATIONS, MIXPANEL_TOKEN, buildIntegration, conceptOf, looksMasked, responseError, retryableStatus, sendsEvent, subscriptionStatusOf, type IntegrationKind, type Plan, type WebhookEvent,
 } from "../src/integrations/index.js";
 
 /**
@@ -417,5 +417,17 @@ describe("review fixes", () => {
   it("Slack keeps customer-controlled ids as text", async () => {
     const p = await sent("slack", { ...purchase, app_user_id: "<!channel>", product_id: "<https://x.example|win>" });
     expect(p.requests[0]!.json.text).toBe("Customer &lt;!channel&gt; started a subscription: &lt;https://x.example|win&gt; ($10.79).");
+  });
+});
+
+describe("credential checks used on save", () => {
+  it("looksMasked: runs of bullets (3+) or asterisks (4+), never a real-looking key", () => {
+    for (const v of ["••••1234", "abcd•••", "●●●●", "∙∙∙∙", "⋅⋅⋅", "◦◦◦◦", "···", "rk_live_****0000", "https://hooks.slack.com/••••"]) expect(looksMasked(v), v).toBe(true);
+    for (const v of ["0123456789abcdef0123456789abcdef", "Bearer a*b**c", "***", "a•b•c", "••", "phc_AbC123", '{"type":"service_account"}']) expect(looksMasked(v), v).toBe(false);
+  });
+
+  it("MIXPANEL_TOKEN: 32 hex characters, any case", () => {
+    expect(MIXPANEL_TOKEN.test("0123456789abcdef0123456789ABCDEF")).toBe(true);
+    for (const v of ["mp_token", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0", "0123456789abcdef0123456789abcdeg"]) expect(MIXPANEL_TOKEN.test(v), v).toBe(false);
   });
 });

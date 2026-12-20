@@ -10,6 +10,13 @@ import { PAYWALL_CONCEPTS, attr, basicAuth, type OutRequest, conceptOf, funnelPr
  * paywall's fields and no revenue, and update no profile.
  */
 
+/**
+ * A Mixpanel project token: 32 hex characters (Project Settings › Access Keys). Mixpanel's /track answers
+ * `{"status":1}` to many other strings too (tested 2026-12-20: 16, 31 and 33 characters, non-hex), so a wrong-format
+ * token would look delivered while the events go nowhere. The API checks the format on save.
+ */
+export const MIXPANEL_TOKEN = /^[0-9a-f]{32}$/i;
+
 export const MIXPANEL_HOSTS = { us: "https://api.mixpanel.com", eu: "https://api-eu.mixpanel.com", in: "https://api-in.mixpanel.com" } as const;
 
 export const MIXPANEL_EVENTS: Concept[] = [

@@ -156,7 +156,7 @@ const journey: Journey = {
         { key: "slack", kind: "slack", settings: { webhook_url: `https://hooks.slack.com/services/T0JOURNEY/B0JOURNEY/${rnd(24)}` }, hosts: ["hooks.slack.com"] },
         { key: "segment", kind: "segment", settings: { write_key: `seg_${rnd(24)}`, region: "us" }, hosts: ["api.segment.io"] },
         { key: "amplitude", kind: "amplitude", settings: { api_key: `amp_live_${rnd(20)}`, sandbox_api_key: `amp_sbx_${rnd(20)}`, region: "us" }, hosts: ["api2.amplitude.com"] },
-        { key: "mixpanel", kind: "mixpanel", settings: { project_token: `mp_live_${rnd(20)}`, sandbox_project_token: `mp_sbx_${rnd(20)}`, region: "us" }, hosts: ["api.mixpanel.com"] },
+        { key: "mixpanel", kind: "mixpanel", settings: { project_token: rnd(32), sandbox_project_token: rnd(32), region: "us" }, hosts: ["api.mixpanel.com"] },
         { key: "posthog", kind: "posthog", settings: { api_key: `phc_live_${rnd(20)}`, sandbox_api_key: `phc_sbx_${rnd(20)}`, region: "us" }, hosts: ["us.i.posthog.com"] },
         { key: "firebase", kind: "firebase", settings: { ios_firebase_app_id: fbIos, ios_api_secret: `gaIos${rnd(18)}`, android_firebase_app_id: fbAndroid, android_api_secret: `gaAnd${rnd(18)}`, currency: "usd" }, hosts: [], realStream: () => fbIos },
         { key: "bigquery", kind: "bigquery", settings: { service_account_json: JSON.stringify(sa), dataset_id: "revenuedot_journey", table_id: `events_${S}` }, hosts: ["bigquery.googleapis.com"] },

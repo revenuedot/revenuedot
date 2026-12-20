@@ -35,7 +35,7 @@ describe("paywall events from /v1/events", () => {
     await h.db.insert(schema.paywalls).values({ id: "pw_spring", projectId: "proj1", name: "Spring sale" });
     const amp = await v2("POST", "/integrations/partners", { type: "amplitude", event_types: ["paywall_impression", "paywall_component_interacted"], settings: { api_key: "amp_key" } });
     expect(amp.status).toBe(201);
-    const mp = await v2("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: "mp_token" } });
+    const mp = await v2("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: "0123456789abcdef0123456789abcdef" } });
     expect(mp.status).toBe(201);
     const hook = await v2("POST", "/integrations/webhooks", { name: "Paywalls", url: "https://hooks.example.com/rd", event_types: ["paywall_close"] });
     expect(hook.status).toBe(201);
@@ -112,7 +112,7 @@ describe("paywall events from /v1/events", () => {
     expect(amp.body.event_types).toEqual(["experiment_exposure"]);
     const ampOff = await v2("POST", "/integrations/partners", { type: "amplitude", name: "Amplitude (no exposures)", event_types: ["initial_purchase"], settings: { api_key: "amp_key_2" } });
     expect(ampOff.status).toBe(201);
-    await v2("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: "mp_token" } });
+    await v2("POST", "/integrations/partners", { type: "mixpanel", settings: { project_token: "0123456789abcdef0123456789abcdef" } });
     await h.fetch("/v1/subscribers/enrolled/offerings");
     const [enrollment] = await h.db.select().from(schema.experimentEnrollments);
     expect(enrollment).toBeDefined();

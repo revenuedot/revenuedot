@@ -97,6 +97,12 @@ describe("data export API", () => {
     const [row] = await h.db.select().from(schema.exportJobs);
     expect(row!.secrets).toMatch(/^v1:/);
     expect((await call("POST", "/integrations/exports", { ...S3, credentials: {} })).body.param).toBe("credentials.secret_access_key");
+    // A key copied from a console that hides it: refused on create and update, the saved one stays.
+    const masked = await call("POST", "/integrations/exports", { ...S3, credentials: { secret_access_key: "****************alue" } });
+    expect(masked).toMatchObject({ status: 400, body: { param: "credentials.secret_access_key" } });
+    expect(masked.body.message).toMatch(/looks masked/);
+    expect((await call("POST", `/integrations/exports/${res.body.id}`, { credentials: { secret_access_key: "••••alue" } })).body.param).toBe("credentials.secret_access_key");
+    expect((await call("GET", `/integrations/exports/${res.body.id}`)).body.credentials.secret_access_key).toEqual({ configured: true, hint: "••••alue" });
     expect((await call("POST", "/integrations/exports", { destination: "gcs", config: { bucket: "b-1" }, credentials: { service_account_json: "nope" } })).body.param).toBe("credentials.service_account_json");
     expect((await call("POST", "/integrations/exports", { ...S3, tables: ["invoices"] })).body.param).toBe("tables.0");
     const weekly = await call("POST", `/integrations/exports/${res.body.id}`, { schedule: "weekly", weekday: 0, hour_utc: 1 });

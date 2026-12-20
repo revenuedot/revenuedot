@@ -18,6 +18,7 @@ export * from "./common.js";
 export { buildSlack, buildSegment, buildAmplitude, buildMixpanel, buildPostHog, buildFirebase, buildBigQuery, buildAppsFlyer, buildAdjust, buildMeta };
 export { BIGQUERY_SCHEMA, BIGQUERY_SCOPE, bigQueryCreateTable, bigQueryRow, bigQueryTablePath } from "./bigquery.js";
 export { appsflyerTime } from "./appsflyer.js";
+export { MIXPANEL_TOKEN } from "./mixpanel.js";
 
 /**
  * The integration catalogue: what each integration needs. The API validates writes against it and the dashboard draws
