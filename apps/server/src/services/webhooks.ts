@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, lt, lte, ne, not, or, sql, type SQL, type 
 import { schema, type DB, type DeliveryAttempt } from "@revenuedot/db";
 import { webhookStore, type Store } from "@revenuedot/core";
 import { notMoving } from "./archive/moving.js";
+import { outboundUrlProblem } from "./outbound.js";
 
 const { webhookDeliveries, webhooks, events } = schema;
 
@@ -89,8 +90,12 @@ export async function readCapped(res: Response, max = RESPONSE_LOG_CHARS): Promi
   return out.slice(0, max);
 }
 
-/** Sends one delivery attempt. Only HTTP 200 counts as delivered. */
-export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetch, now: Date, timeoutMs = 60_000) {
+/**
+ * Sends one delivery attempt. Only HTTP 200 counts as delivered. The URL is checked before every attempt (rows saved
+ * before the check existed, `strictUrls` on Cloud) and redirects are not followed: a 3xx is a failed attempt whose body is
+ * not kept, so an endpoint cannot bounce the request to the server's own network and have the answer shown.
+ */
+export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetch, now: Date, timeoutMs = 60_000, strictUrls = false) {
   const [row] = await db.select({ d: webhookDeliveries, h: webhooks, e: events }).from(webhookDeliveries)
     .innerJoin(webhooks, eq(webhooks.id, webhookDeliveries.webhookId)).innerJoin(events, eq(events.id, webhookDeliveries.eventId))
     .where(eq(webhookDeliveries.id, deliveryId));
@@ -105,14 +110,26 @@ export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetc
   let status: number | null = null;
   let error: string | null = null;
   let responseBody: string | null = null;
+  const refused = outboundUrlProblem(row.h.url, strictUrls);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(row.h.url, { method: "POST", headers, body, signal: ctrl.signal });
-    status = res.status;
-    if (res.status !== 200) error = `HTTP ${res.status}`;
-    // The answer is kept for the delivery details (first 4 KB); a body that fails to arrive does not change the outcome.
-    responseBody = await readCapped(res).catch(() => null);
+    if (refused) {
+      error = `The webhook URL ${refused}. Change it in the webhook's settings.`;
+    } else {
+      // "manual" rather than "error": Workers do not accept redirect: "error".
+      const res = await fetchImpl(row.h.url, { method: "POST", headers, body, signal: ctrl.signal, redirect: "manual" });
+      if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+        status = res.status || null;
+        error = `The endpoint answered with a redirect${res.status ? ` (HTTP ${res.status})` : ""}, which is not followed. Use the final URL.`;
+        res.body?.cancel().catch(() => {});
+      } else {
+        status = res.status;
+        if (res.status !== 200) error = `HTTP ${res.status}`;
+        // The answer is kept for the delivery details (first 4 KB); a body that fails to arrive does not change the outcome.
+        responseBody = await readCapped(res).catch(() => null);
+      }
+    }
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   } finally {
@@ -128,7 +145,8 @@ export async function attempt(db: DB, deliveryId: string, fetchImpl: typeof fetc
   };
   const attempts = row.d.attempts + 1;
   const ok = status === 200;
-  const retryIn = RETRY_MINUTES[attempts - 1];
+  // A refused URL fails at once: retrying it cannot succeed until the URL is changed.
+  const retryIn = refused ? undefined : RETRY_MINUTES[attempts - 1];
   await db.update(webhookDeliveries).set({
     attempts, responseStatus: status, responseMs: ms, lastError: ok ? null : error, attemptLog: [...(row.d.attemptLog ?? []), entry].slice(-ATTEMPT_LOG_MAX),
     status: ok ? "delivered" : retryIn === undefined ? "failed" : "pending",
@@ -163,9 +181,9 @@ const webhookIdle = (now: Date) =>
  * never sent twice and never overtakes an earlier one in flight. Different webhooks are sent to in parallel. A run that
  * dies mid-attempt leaves the claim to lapse, and the delivery is sent again after it (at least once, as RevenueCat
  * does). `signal` (a replica draining on SIGTERM) stops it after the attempts in flight. `skip`: deliveries left in the
- * queue (Cloud's go-live gate, services/billing/gate.ts).
+ * queue (Cloud's go-live gate, services/billing/gate.ts). `strictUrls` (Cloud): also refuse private and loopback URLs.
  */
-export async function deliverDue(db: DB, fetchImpl: typeof fetch, now: Date, limit = 50, budgetMs = 20_000, signal?: AbortSignal, skip?: (eventId: SQLWrapper) => SQL) {
+export async function deliverDue(db: DB, fetchImpl: typeof fetch, now: Date, limit = 50, budgetMs = 20_000, signal?: AbortSignal, skip?: (eventId: SQLWrapper) => SQL, strictUrls = false) {
   const started = Date.now();
   const stop = () => signal?.aborted === true || Date.now() - started >= budgetMs;
   // `now` is when the job run started, possibly a while ago; a lease counts from the claim itself.
@@ -197,7 +215,7 @@ export async function deliverDue(db: DB, fetchImpl: typeof fetch, now: Date, lim
             // Sent or being sent by another run, or its webhook is busy: the rest of this webhook waits for a later run.
             if (!claimed) break;
             claimedAny = true;
-            await attempt(db, id, fetchImpl, now);
+            await attempt(db, id, fetchImpl, now, undefined, strictUrls);
             sent++;
           } catch (e) {
             // The claim stays and lapses, so the delivery is tried again later.
@@ -226,12 +244,13 @@ export async function deliverOneNow(
   fetchImpl: typeof fetch,
   now: Date,
   timeoutMs = INLINE_TEST_TIMEOUT_MS,
+  strictUrls = false,
 ): Promise<typeof webhookDeliveries.$inferSelect | null> {
   const lease = new Date(Math.max(now.getTime(), Date.now()) + DELIVERY_LEASE_MS);
   const [claimed] = await db.update(D).set({ status: "sending", nextAttemptAt: lease })
     .where(and(eq(D.id, deliveryId), eq(D.status, "pending"), lte(D.nextAttemptAt, now), webhookIdle(now)))
     .returning({ id: D.id });
-  if (claimed) await attempt(db, deliveryId, fetchImpl, now, timeoutMs);
+  if (claimed) await attempt(db, deliveryId, fetchImpl, now, timeoutMs, strictUrls);
   const [updated] = await db.select().from(D).where(eq(D.id, deliveryId)).limit(1);
   return updated ?? null;
 }
