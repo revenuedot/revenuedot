@@ -83,8 +83,10 @@ Import from Apple (no RevenueCat needed)
   subscriber who bought, renewed or changed in that time exists with Apple's state. It needs the app's In-App Purchase
   key on the server and REVENUEDOT_API_KEY. Running it again changes nothing.
   Apple keeps only 180 days, so a yearly subscriber last billed earlier is not in it: --transactions (or --rc-export)
-  reads such purchases from Apple by transaction id and saves them, with every sale, on the customer you name. Quiet
-  like the history import: no webhooks or integrations. Running it again changes nothing.
+  reads such purchases from Apple by transaction id and saves them, with every sale, on the customer you name. History
+  is quiet like the history import (no webhooks or integrations); a period billed in the last 7 days, or a change to a
+  period the server already has, is applied as Apple's notification would be and announced once. Running it again
+  changes nothing.
 
 Docs: https://revenuedot.app/docs/migrate`;
 

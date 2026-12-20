@@ -122,9 +122,11 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
   const now = deps.now();
   const store = appleStoreOf(app);
   // A status read keeps the stored detection times (the SDK's unsubscribeDetectedAt), as a notification does.
-  const previousOf = async (original: string) => {
+  // Matched like stored(): a chain imported under a later transaction id is the same chain.
+  const previousOf = async (original: string, ids: string[]) => {
     const [row] = await db.select({ u: S.unsubscribeDetectedAt, b: S.billingIssuesDetectedAt }).from(S)
-      .where(and(eq(S.projectId, app.projectId), eq(S.store, store), eq(S.storeKey, original))).limit(1);
+      .where(and(eq(S.projectId, app.projectId), eq(S.store, store), chainMatch(original, ids)))
+      .orderBy(sql`(${S.storeKey} = ${original}) desc`).limit(1);
     return row ? { unsubscribeDetectedAt: row.u, billingIssuesDetectedAt: row.b } : null;
   };
   const found = await applePurchaseForTransaction(api, app, it.transaction_id, env, now, previousOf);
@@ -186,12 +188,15 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
 
 const t = (d: Date | null | undefined) => d?.getTime() ?? null;
 
+/** A stored chain by its original transaction id, or any of its transaction ids (a migration import keys some by a later one). */
+const chainMatch = (original: string, ids: string[]) => or(eq(S.storeKey, original), eq(S.originalTransactionId, original), ...(ids.length ? [inArray(S.storeTransactionId, ids), inArray(S.storeKey, ids)] : []));
+
 /** The stored row of the purchase (a chain by any of its ids): its owner, access end and a digest of its state. */
 async function stored(db: Deps["db"], projectId: string, p: VerifiedPurchase) {
   if (p.kind === "subscription") {
     const ids = p.chainTransactionIds?.length ? p.chainTransactionIds : [p.storeTransactionId];
     const [row] = await db.select().from(S)
-      .where(and(eq(S.projectId, projectId), eq(S.store, p.store), or(eq(S.storeKey, p.storeKey), eq(S.originalTransactionId, p.storeKey), inArray(S.storeTransactionId, ids))))
+      .where(and(eq(S.projectId, projectId), eq(S.store, p.store), chainMatch(p.storeKey, ids)))
       .orderBy(sql`(${S.storeKey} = ${p.storeKey}) desc`).limit(1);
     if (!row) return null;
     const end = row.gracePeriodExpiresDate && row.expiresDate && row.gracePeriodExpiresDate > row.expiresDate ? row.gracePeriodExpiresDate : row.expiresDate;

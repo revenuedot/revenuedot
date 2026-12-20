@@ -828,7 +828,8 @@ async function applyFromStoreOnce(db: DB, opts: FromStoreOptions): Promise<boole
   if (!owner && opts.appUserIdHint) owner = (await findCustomer(db, projectId, opts.appUserIdHint)) ?? undefined;
   // A purchase first recorded without its app user id (Stripe sends customer.subscription.created before the Checkout
   // Session's metadata arrives) belongs to the customer the store now names: an anonymous owner is merged into it, as a receipt would.
-  if (owner && ownerId && opts.appUserIdHint && (!isAnonymous(opts.appUserIdHint) || (opts.adoptUnusedOwner && neverSeenInApp(owner))) && (await isOnlyAnonymous(db, owner.id))) {
+  // An import (adoptUnusedOwner) moves only an owner no app ever used, whatever the hint: a merge cannot be undone.
+  if (owner && ownerId && opts.appUserIdHint && (opts.adoptUnusedOwner ? neverSeenInApp(owner) : !isAnonymous(opts.appUserIdHint)) && (await isOnlyAnonymous(db, owner.id))) {
     const { getOrCreateCustomer } = await import("../repo/customers.js");
     // Made as of Apple's date when quiet, like a customer a replay creates, so it never counts as seen in the app today.
     const { customer: target, created: made } = await getOrCreateCustomer(db, projectId, opts.appUserIdHint, opts.customerSince ?? (opts.quiet && opts.at ? opts.at : now));

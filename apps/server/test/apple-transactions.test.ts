@@ -140,6 +140,11 @@ describe("importing App Store purchases by transaction id", () => {
     const [kept] = await importAppleTransactions(deps, app, [{ transaction_id: "7200000001", app_user_id: "$RCAnonymousID:rc2" }]);
     expect(kept).toMatchObject({ status: "unchanged", customer_id: owner });
     expect(await aliasesOf(h, owner)).not.toContain("$RCAnonymousID:rc2");
+    // Not even for a signed-in id: a merge cannot be undone.
+    const [still] = await importAppleTransactions(deps, app, [{ transaction_id: "7200000001", app_user_id: "user-99" }]);
+    expect(still).toMatchObject({ status: "unchanged", customer_id: owner });
+    expect(await aliasesOf(h, owner)).not.toContain("user-99");
+    expect(await h.db.select().from(schema.customers)).toHaveLength(2);
   });
 
   it("records an ended chain's expiration quietly and saves a grace period with its billing issue", async () => {
@@ -222,6 +227,25 @@ describe("what Apple may still announce is news", () => {
     const [again] = await importAppleTransactions(deps, app, [{ transaction_id: "7000000002", app_user_id: "user-42" }]);
     expect(again!.status).toBe("unchanged");
     expect((await subs(h))[0]!.unsubscribeDetectedAt).toEqual(first);
+  });
+
+  it("keeps the detection times of a chain a migration import keyed by a later transaction id", async () => {
+    const off = renewalInfo({ originalTransactionId: "7000000001", productId: "pro_annual", autoRenewProductId: "pro_annual", autoRenewStatus: 0 });
+    const mock = mockApple([{ txs: [y1, y2], status: { "7000000001": { status: 1, renewal: off } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const detected = new Date(T0 - 10 * DAY);
+    await h.db.insert(schema.customers).values({ id: "cus_rc", projectId: "proj1", originalAppUserId: "user-42", firstSeen: new Date(T0 - 400 * DAY), lastSeen: new Date(T0 - 10 * DAY) });
+    await h.db.insert(schema.customerAliases).values({ projectId: "proj1", appUserId: "user-42", customerId: "cus_rc" });
+    await h.db.insert(schema.subscriptions).values({ id: "sub_rc", projectId: "proj1", customerId: "cus_rc", appId: APP_ID, store: "app_store", storeKey: "7000000002",
+      productIdentifier: "pro_annual", isSandbox: false, purchaseDate: new Date(T0 - 35 * DAY), originalPurchaseDate: new Date(T0 - 400 * DAY), expiresDate: new Date(T0 + 330 * DAY),
+      periodType: "normal", storeTransactionId: "7000000002", unsubscribeDetectedAt: detected, updatedAt: new Date(T0 - 10 * DAY) });
+    const [r] = await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "7000000002", app_user_id: "user-42" }]);
+    expect(r).toMatchObject({ customer_id: "cus_rc", original_transaction_id: "7000000001" });
+    const [row] = await subs(h);
+    expect(row).toMatchObject({ id: "sub_rc", storeKey: "7000000001" });
+    expect(row!.unsubscribeDetectedAt).toEqual(detected);
   });
 
   it("leaves an import's own mark to the import, and settles one a failed import left after 10 minutes", async () => {
