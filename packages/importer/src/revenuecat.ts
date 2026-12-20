@@ -1,7 +1,7 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
 // This file: a read-only client for RevenueCat's REST API v2 (the source of a migration).
 // Docs: https://revenuedot.app/docs/migrate
-import { requestJson, type HttpOptions } from "./http.js";
+import { HttpError, requestJson, type HttpOptions } from "./http.js";
 
 /** The fields of RevenueCat's API v2 objects the importer reads (all timestamps are ms since epoch). */
 export interface RcList<T> { object: "list"; items: T[]; next_page?: string | null; url?: string }
@@ -117,6 +117,15 @@ export class RevenueCatClient {
   aliases(id: string) { return this.all<{ id: string; created_at?: number }>(`/customers/${encodeURIComponent(id)}/aliases`); }
   subscriptions(id: string) { return this.all<RcSubscription>(`/customers/${encodeURIComponent(id)}/subscriptions`); }
   purchases(id: string) { return this.all<RcPurchase>(`/customers/${encodeURIComponent(id)}/purchases`); }
+  /** Search subscriptions: the subscription any of its store ids belongs to (an App Store transaction id, a Google Play order id). */
+  async searchSubscriptions(storeId: string): Promise<RcSubscription[]> {
+    try {
+      return (await this.get<RcList<RcSubscription>>("/subscriptions", { store_subscription_identifier: storeId })).items ?? [];
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404) return [];
+      throw e;
+    }
+  }
   transactions(subscriptionId: string) {
     return this.all<RcTransaction>(`/subscriptions/${encodeURIComponent(subscriptionId)}/transactions`, { sort: "purchased_at", direction: "asc" });
   }

@@ -22,6 +22,37 @@ const { subscriptions, nonSubscriptions, transactions, projects, customers } = s
  */
 export const HISTORY_SOURCE = "store_history";
 
+/**
+ * How long after it was bought an App Store subscription period or one-time purchase may first reach us and still be
+ * news. One first seen later than this (an app restoring purchases from years ago, an annual subscriber whose purchase
+ * predates the switch to RevenueDot) is history: its events go into the customer's timeline without webhook or
+ * integration deliveries, so no analytics or ad partner counts an old sale as a new one. A refund made within the window
+ * is still news. Seven days covers Apple's notification retries (about six and a half days in all).
+ *
+ * Only the App Store: there an app restores old purchases from its receipt, and the purchase date is when Apple charged.
+ * Elsewhere a first sighting can come late for a current sale (a Stripe Checkout paid by bank debit days after the
+ * session began, a promotional grant dated back), so those stay news. Family Sharing is left out too: its date is the
+ * organizer's purchase, while the family member may have just gained access.
+ */
+export const FIRST_SEEN_HISTORY_MS = 7 * 86_400_000;
+
+const firstSeenLate = (p: VerifiedPurchase, at: Date, ctx: ApplyContext) =>
+  !ctx.announceHistory && (p.store === "app_store" || p.store === "mac_app_store")
+  && (p.kind !== "subscription" || p.ownershipType !== "FAMILY_SHARED") && at.getTime() - p.purchaseDate.getTime() > FIRST_SEEN_HISTORY_MS;
+/**
+ * Whether an event derived from a first sighting that came late (firstSeenLate) is news. The sale is history. A refund
+ * is news when made in the window, an end of access when it ended in the window. Any other change (auto-renew turned
+ * off or on, a billing issue, a plan change) is news when a store notification reports it now, and history when an
+ * app's receipt merely shows the state it reached long ago.
+ */
+function lateNews(d: DerivedEvent, p: VerifiedPurchase, at: Date, ctx: ApplyContext, end: Date | null): boolean {
+  const within = (t: Date | null | undefined) => !!t && at.getTime() - t.getTime() <= FIRST_SEEN_HISTORY_MS;
+  if (d.type === "INITIAL_PURCHASE" || d.type === "RENEWAL" || d.type === "NON_RENEWING_PURCHASE") return false;
+  if (d.type === "CANCELLATION" && d.isRefund) return within(p.refundedAt);
+  if (d.type === "EXPIRATION") return within(end);
+  return !ctx.fromDevice;
+}
+
 /** No EXPIRATION recorded for the chain's current period yet (none, or one a replay left pending). */
 const unmarked = or(isNull(subscriptions.expiredEventAt), eq(subscriptions.expiredEventAt, REPLAY_PENDING));
 
@@ -54,6 +85,11 @@ export interface ApplyContext {
    * replay has already caught up past), so a gap before this period is a real lapse.
    */
   historyApplied?: boolean;
+  /**
+   * Deliver the events of purchases first seen long after they were made, as if they had just arrived (an import with
+   * `emit_events: true`). Otherwise those are history (FIRST_SEEN_HISTORY_MS).
+   */
+  announceHistory?: boolean;
 }
 
 /**
@@ -140,6 +176,11 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
   let transferFrom: CustomerRow | undefined;
   if (existing) ({ owner, transferFrom } = await resolveOwnership(db, customer, existing.customerId, ctx, p.isSandbox));
   const prev: Subscription | null = existing ? subRowToDomain(existing) : null;
+  // A chain first seen well after its current period began (FIRST_SEEN_HISTORY_MS): its sale is history, recorded and
+  // delivered nowhere; each other event is decided by lateNews.
+  const late = !ctx.quiet && !existing && firstSeenLate(p, at, ctx);
+  const deliver = !ctx.quiet && !late;
+  const end = p.expiresDate && p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > p.expiresDate ? p.gracePeriodExpiresDate : p.expiresDate;
   // USD at the rate of this period's purchase date.
   let priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
   // A family member's copy of the organizer's purchase carries the organizer's price, but nobody paid for it: its sales,
@@ -396,7 +437,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     }
     let recorded: Awaited<ReturnType<typeof recordEvent>>;
     try {
-      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true, deliver: !ctx.quiet });
+      recorded = await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at, dedupKey: lifecycleKey(scope, d, flips, p), priceFinal: p.priceFinal === true, deliver: late ? lateNews(d, p, at, ctx, end) : deliver });
     } catch (e) {
       // An EXPIRATION that could not be recorded is left to the next request or the expiry sweep.
       if (d.type === "EXPIRATION") await db.update(subscriptions).set({ expiredEventAt: null }).where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), eq(subscriptions.expiredEventAt, ctx.now)));
@@ -406,7 +447,7 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
       // Announced at 0: the paid request may have settled the sale since this one read it, and announce nothing itself
       // (it found this period stored). Read the sale again, by a write, and give the event the paid amount.
       const settled = await settledSale(db, ctx.projectId, p.store, p.storeTransactionId, kind);
-      if (settled) await repriceZeroSaleEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: { ...subject, ...settled }, now: ctx.now, deliver: !ctx.quiet });
+      if (settled) await repriceZeroSaleEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: { ...subject, ...settled }, now: ctx.now, deliver });
     }
     if (refund && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, originalTransactionId: p.originalTransactionId ?? p.storeKey, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
@@ -415,6 +456,16 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     if (sale && !ctx.quiet && !soldAlready) {
       await grantForPurchase(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, store: p.store, sandbox: p.isSandbox, productIdentifier: p.productIdentifier, productPlanIdentifier: values.productPlanIdentifier, trial: kind === "trial", transactionId: p.storeTransactionId, now: ctx.now });
     }
+  }
+  // A late first sighting whose access ended long ago: its EXPIRATION is history too, dated when access ended, instead of
+  // news from the expiry sweep. A recent end is still news, left to the sweep. Claimed like every EXPIRATION, so it is
+  // recorded once.
+  if (late && !older && !active && end && ctx.now.getTime() - end.getTime() > FIRST_SEEN_HISTORY_MS) {
+    await db.transaction(async (tx) => {
+      const [claimed] = await tx.update(subscriptions).set({ expiredEventAt: end })
+        .where(and(eq(subscriptions.projectId, ctx.projectId), eq(subscriptions.store, p.store), eq(subscriptions.storeKey, p.storeKey), unmarked)).returning();
+      if (claimed) await recordExpiration(tx as unknown as DB, claimed, ctx.now, { deliver: false, at: end });
+    });
   }
   // This request settled a sale recorded at 0 by another one (which announced it, or will): its event gets the paid amount.
   for (const c of corrected) {
@@ -449,6 +500,9 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
   let owner = customer;
   let transferFrom: CustomerRow | undefined;
   if (existing) ({ owner, transferFrom } = await resolveOwnership(db, customer, existing.customerId, ctx, p.isSandbox));
+  // A purchase first seen well after it was made (FIRST_SEEN_HISTORY_MS): its sale is history; a recent refund is news (lateNews).
+  const late = !ctx.quiet && !existing && firstSeenLate(p, at, ctx);
+  const deliver = !ctx.quiet && !late;
   const priceUsd = await usdValue(db, p.price, p.purchaseDate, ctx.fetch);
   // A family member's copy of a non-consumable is a $0 sale, as for subscriptions (applySubscription).
   const familyShare = p.ownershipType === "FAMILY_SHARED";
@@ -525,7 +579,7 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
       if (settled) eventSubject = { ...subject, ...settled };
     }
     await recordEvent(db, { projectId: ctx.projectId, appId: ctx.appId, customer: owner, appUserId: ctx.appUserId, derived: d, subject: eventSubject, now: ctx.now, at,
-      priceFinal: p.priceFinal === true, deliver: !ctx.quiet, dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
+      priceFinal: p.priceFinal === true, deliver: late ? lateNews(d, p, at, ctx, null) : deliver, dedupKey: kind === "one_time" ? null : `${kind === "refund" ? "REFUND" : "REFUND_REVERSED"}:${scope}:${oneFlips.refundFlips}` });
     if (kind === "refund" && inserted.length) {
       await refundSeen(db, { projectId: ctx.projectId, appId: ctx.appId, customerId: owner.id, store: p.store, transactionId: p.storeTransactionId, productId: p.productIdentifier, sandbox: p.isSandbox, amountUsd: eventSubject.priceUsd ?? null, at: p.refundedAt ?? ctx.now, now: ctx.now });
     }
