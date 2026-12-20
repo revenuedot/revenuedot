@@ -40,7 +40,7 @@ Two variables come from the checkout, not from the JSON: `{{version}}` is the ve
 
 ## Tests that depend on the signing key
 
-The forks ship RevenueDot's root key (`signingPublicKey` in `config.json`), so upstream tests that check RevenueCat's recorded signatures against the SDK's key fail in a fork. The fix is in the tests, never in the SDK: in purchases-ios, `SigningTests` checks RevenueCat's recorded signatures with RevenueCat's key (a test-only helper), and `testVerifyKnownRevenueDotSignature` checks a response recorded from RevenueDot Cloud (`/v1/health`, 2026-12-20) with the key the SDK ships, so a wrong shipped key fails the suite. Both come from `rules/purchases-ios.json`. Run them with `xcodebuild test -workspace RevenueCat.xcworkspace -scheme RevenueCat -testPlan CI-RevenueCat -destination platform=macOS -only-testing:UnitTests/SigningTests CODE_SIGNING_ALLOWED=NO`.
+The forks ship RevenueDot's root key (`signingPublicKey` in `config.json`), so upstream tests that check RevenueCat's recorded signatures against the SDK's key fail in a fork. The fix is in the tests, never in the SDK: in purchases-ios, `SigningTests` checks RevenueCat's recorded signatures with RevenueCat's key (a test-only helper), and `testVerifyKnownRevenueDotSignature` checks a response recorded from RevenueDot Cloud (`/v1/health`, 2026-12-20) with the key the SDK ships, so a wrong shipped key fails the suite. Both come from `rules/purchases-ios.json`, and `check.ts --repo purchases-ios` runs them (the "SigningTests" check: `xcodebuild test … -only-testing:UnitTests/SigningTests` on macOS; it prints SKIPPED without Xcode).
 
 ## GitHub Releases
 
