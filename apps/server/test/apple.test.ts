@@ -124,7 +124,10 @@ describe("StoreKit 2 signed transactions", () => {
     h = await appleHarness();
     const body = await (await h.postReceipt("member", await signJws(transaction({ inAppOwnershipType: "FAMILY_SHARED" }), pki))).json();
     expect(body.subscriber.subscriptions.pro_monthly.ownership_type).toBe("FAMILY_SHARED");
-    expect((await h.newEvents())[0]).toMatchObject({ type: "INITIAL_PURCHASE", is_family_share: true });
+    // Apple puts the organizer's price on the member's copy; nobody paid for it, so the event and the ledger say $0.
+    expect((await h.newEvents())[0]).toMatchObject({ type: "INITIAL_PURCHASE", is_family_share: true, price: 0, price_in_purchased_currency: 0 });
+    const rows = await h.db.select().from(schema.transactions);
+    expect(rows.map((r) => [r.kind, r.revenueUsd, r.priceAmount])).toEqual([["purchase", 0, 0]]);
   });
 
   it("a revoked transaction is a refund: CANCELLATION with CUSTOMER_SUPPORT and access ends at the refund time", async () => {

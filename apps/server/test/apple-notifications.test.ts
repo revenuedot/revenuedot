@@ -214,8 +214,28 @@ describe("App Store Server Notifications V2", () => {
     await h.newEvents();
     h.setNow(T0 + 3 * DAY);
     const events = await send("REVOKE", undefined, transaction({ inAppOwnershipType: "FAMILY_SHARED", revocationDate: T0 + 3 * DAY, revocationReason: 0, signedDate: T0 + 3 * DAY }));
-    expect(events.map((e) => [e.type, e.is_family_share])).toEqual([["CANCELLATION", true]]);
+    expect(events.map((e) => [e.type, e.is_family_share, e.price])).toEqual([["CANCELLATION", true, 0]]);
     expect((await h.customerInfo("member")).subscriber.entitlements.pro.expires_date).toBe(iso(T0 + 3 * DAY));
+    // Neither the shared copy nor its revocation moves revenue.
+    const rows = await h.db.select().from(schema.transactions);
+    expect(rows.map((r) => [r.kind, r.revenueUsd, r.priceAmount]).sort()).toEqual([["purchase", 0, 0], ["refund", 0, 0]]);
+  });
+
+  it("a family member's renewal is a $0 RENEWAL; the organizer's own renewal keeps its price", async () => {
+    h = await appleHarness({ credentials: { track_new_purchases: true } });
+    const member = transaction({ transactionId: "3000000001", originalTransactionId: "3000000001", inAppOwnershipType: "FAMILY_SHARED" });
+    await h.postReceipt("member", await signJws(member, pki));
+    await h.postReceipt("organizer", await signJws(first, pki));
+    await h.newEvents();
+    h.setNow(T0 + 30 * DAY);
+    const memberRenewal = transaction({ transactionId: "3000000002", originalTransactionId: "3000000001", inAppOwnershipType: "FAMILY_SHARED", purchaseDate: T0 + 30 * DAY, expiresDate: T0 + 60 * DAY, signedDate: T0 + 30 * DAY });
+    const a = await send("DID_RENEW", undefined, memberRenewal);
+    const b = await send("DID_RENEW", undefined, renewed);
+    expect([...a, ...b].map((e) => [e.type, e.app_user_id, e.is_family_share, e.price])).toEqual([
+      ["RENEWAL", "member", true, 0], ["RENEWAL", "organizer", false, 9.99],
+    ]);
+    const renewals = (await h.db.select().from(schema.transactions)).filter((r) => r.kind === "renewal");
+    expect(renewals.map((r) => [r.storeTransactionId, r.revenueUsd]).sort()).toEqual([["2000000002", 9.99], ["3000000002", 0]]);
   });
 
   it("RENEWAL_EXTENDED is SUBSCRIPTION_EXTENDED", async () => {

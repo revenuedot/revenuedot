@@ -203,7 +203,9 @@ async function buildEvent(db: DB, opts: EventOptions) {
     // The store's commission for this transaction: program dates, Google Play's yearly tier (services/commission.ts).
     const oneTime = type === "NON_RENEWING_PURCHASE" || (subject.expiresAt === null && subject.periodType !== "prepaid");
     const comm = round4(await commissionRateFor(db, projectId, { store: subject.store, appId, at: subject.purchasedAt, kind: oneTime ? "one_time" : "renewal", isSandbox: subject.isSandbox, country: subject.countryCode ?? null, firstSeen: customer.firstSeen }));
-    const moves = REVENUE_EVENTS.has(type) || (type === "CANCELLATION" && derived.isRefund);
+    // Family Sharing: the member did not pay (the organizer's own events carry the money), so every amount is 0, as RevenueCat
+    // sends it; is_family_share says why.
+    const moves = (REVENUE_EVENTS.has(type) || (type === "CANCELLATION" && derived.isRefund)) && !subject.isFamilyShare;
     const sign = derived.isRefund ? -1 : 1;
     const usd = subject.priceUsd !== undefined && subject.priceUsd !== null ? subject.priceUsd : subject.price?.currency === "USD" ? subject.price.amount : null;
     const local = subject.price ? subject.price.amount : null;

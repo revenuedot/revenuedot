@@ -289,7 +289,8 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     if (!row) throw new Error(`Saving subscription ${p.store}/${p.storeKey} returned no row`);
     if (row.id !== subId) return applySubscription(db, customer, p, ctx, row);
   }
-  const paid = (p.price?.amount ?? 0) > 0 && p.periodType !== "trial";
+  // A family member's $0 copy (below) is not a placeholder waiting for the paid amount.
+  const paid = (p.price?.amount ?? 0) > 0 && p.periodType !== "trial" && p.ownershipType !== "FAMILY_SHARED";
   let corrected: { kind: string }[] = [];
   if (paid) {
     // The period may have been recorded at a placeholder price of 0 (a Stripe invoice counted while still open), by an
@@ -345,15 +346,18 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
       eq(transactions.projectId, ctx.projectId), eq(transactions.store, p.store), eq(transactions.storeTransactionId, p.storeTransactionId),
       inArray(transactions.kind, ["purchase", "renewal", "trial"]))).limit(1)).length > 0;
     if ((sale && !soldAlready) || refund || d.type === "REFUND_REVERSED") {
+      // A family member's copy of the organizer's purchase carries the organizer's price, but nobody paid for it: it is a
+      // $0 row, as RevenueCat counts it, so revenue is never counted once per family member.
+      const familyShare = p.ownershipType === "FAMILY_SHARED";
       inserted = await db.insert(transactions).values({
         id: newId("txn_", 16), projectId: ctx.projectId, customerId: owner.id, appId: ctx.appId, store: p.store,
         storeTransactionId: p.storeTransactionId, productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox,
         // Each refund and reversal of the sale is its own row (refund → reversal → refund records two refunds).
         occurrence: refund || d.type === "REFUND_REVERSED" ? occurrenceOf(flips.refundFlips) : 0,
         purchasedAt: refund ? p.refundedAt ?? at : d.type === "REFUND_REVERSED" ? at : p.purchaseDate, expiresAt: p.expiresDate,
-        revenueUsd: kind === "trial" ? 0 : (refund ? -1 : 1) * (priceUsd ?? 0),
-        priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
-        offerType: values.offerType, offerId: values.offerId, ...(kind === "trial" ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
+        revenueUsd: kind === "trial" || familyShare ? 0 : (refund ? -1 : 1) * (priceUsd ?? 0),
+        priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null, createdAt: ctx.now, ...(ctx.quiet ? { source: HISTORY_SOURCE } : {}),
+        offerType: values.offerType, offerId: values.offerId, ...(kind === "trial" || familyShare ? {} : await rowTax(db, ctx.projectId, p.store, p.storeTransactionId, kind, p.price)),
       }).onConflictDoNothing().returning({ id: transactions.id });
       if ((kind === "purchase" || kind === "renewal") && placeholder && inserted[0]) {
         // The request carrying the paid amount may have replaced this period's placeholder price before this row existed
@@ -604,12 +608,14 @@ export async function recordPastSale(db: DB, o: { projectId: string; customerId:
   const [known] = await db.select({ id: transactions.id }).from(transactions).where(and(eq(transactions.projectId, o.projectId), eq(transactions.store, p.store),
     eq(transactions.storeTransactionId, p.storeTransactionId), inArray(transactions.kind, ["purchase", "renewal", "trial"]))).limit(1);
   if (known) return false;
-  const priceUsd = kind === "trial" ? 0 : await usdValue(db, p.price, p.purchaseDate, o.fetch);
+  // A family member's copy is a $0 row (see applySubscription).
+  const familyShare = p.ownershipType === "FAMILY_SHARED";
+  const priceUsd = kind === "trial" || familyShare ? 0 : await usdValue(db, p.price, p.purchaseDate, o.fetch);
   const inserted = await db.insert(transactions).values({
     id: newId("txn_", 16), projectId: o.projectId, customerId: o.customerId, appId: o.appId, store: p.store, storeTransactionId: p.storeTransactionId,
     productIdentifier: p.productIdentifier, kind, isSandbox: p.isSandbox, occurrence: 0, purchasedAt: p.purchaseDate, expiresAt: p.expiresDate,
-    revenueUsd: priceUsd ?? 0, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null,
-    createdAt: o.now, source: HISTORY_SOURCE, offerType: p.offerType ?? null, offerId: p.offerId ?? null, ...(kind === "trial" ? {} : taxColumns(p.price)),
+    revenueUsd: priceUsd ?? 0, priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: p.countryCode ?? null,
+    createdAt: o.now, source: HISTORY_SOURCE, offerType: p.offerType ?? null, offerId: p.offerId ?? null, ...(kind === "trial" || familyShare ? {} : taxColumns(p.price)),
   }).onConflictDoNothing().returning({ id: transactions.id });
   return inserted.length > 0;
 }
