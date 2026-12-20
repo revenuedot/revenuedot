@@ -11,6 +11,11 @@ export interface ImportResult {
   object: "import_result";
   customers: { id: string; status: "created" | "updated" | "merged"; subscriptions: number; purchases: number; needs_token_refresh: number; notes: string[] }[];
 }
+/** A store subscription RevenueDot holds (GET /v2/projects/{id}/import/store_chains). */
+export interface StoreChain {
+  id: string; store: string; product_identifier: string; store_key: string; original_transaction_id: string | null; store_transaction_id: string | null;
+  access_ends_at: number | null; customer_id: string; app_user_ids: string[]; owner_seen_in_app: boolean;
+}
 export interface ImportStatus { customers: number; subscriptions: number; needs_token_refresh: number; needs_token_refresh_by_app: Record<string, number> }
 
 export class RevenueDotClient {
@@ -61,11 +66,22 @@ export class RevenueDotClient {
   entitlements() { return this.all<RdEntitlement>("/entitlements", "expand=items.product"); }
   offerings() { return this.all<RdOffering>("/offerings", "expand=items.package.product"); }
   /** A page that timed out is tried once more: a page too big for the time limit will not fit on a third try either. */
-  importCustomers(customers: ImportCustomer[], opts: { emitEvents?: boolean } = {}) {
-    return this.req<ImportResult>("POST", this.p("/import/customers"), { customers, emit_events: opts.emitEvents ?? false }, { timeoutRetries: 1 });
+  importCustomers(customers: ImportCustomer[], opts: { emitEvents?: boolean; keepStored?: boolean } = {}) {
+    return this.req<ImportResult>("POST", this.p("/import/customers"), { customers, emit_events: opts.emitEvents ?? false, ...(opts.keepStored ? { keep_stored: true } : {}) }, { timeoutRetries: 1 });
   }
   setPublicKey(appId: string, key: string) { return this.post(`/import/apps/${encodeURIComponent(appId)}/public_key`, { public_key: key }); }
   importStatus() { return this.get<ImportStatus>("/import/status"); }
+  /** Production App Store and Google Play subscriptions with their owners; with `accessSince` (ms), only those with access since then. */
+  async storeChains(accessSince: number | null): Promise<StoreChain[]> {
+    const out: StoreChain[] = [];
+    let url: string | null = `${this.p("/import/store_chains")}?limit=1000${accessSince === null ? "" : `&access_since=${accessSince}`}`;
+    while (url) {
+      const page: RcList<StoreChain> = await this.req<RcList<StoreChain>>("GET", url);
+      out.push(...page.items);
+      url = page.next_page ? new URL(page.next_page, this.base).pathname + new URL(page.next_page, this.base).search : null;
+    }
+    return out;
+  }
   customer(id: string) { return this.get<{ id: string; active_entitlements: RcList<{ entitlement_id: string; expires_at: number | null }> }>(`/customers/${encodeURIComponent(id)}`); }
   subscriptions(id: string) { return this.all<RcSubscription>(`/customers/${encodeURIComponent(id)}/subscriptions`); }
   customersPage(after: string | null) {

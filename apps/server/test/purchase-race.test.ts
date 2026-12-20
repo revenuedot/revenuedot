@@ -381,7 +381,7 @@ describe("one sale recorded by several requests that all read the previous perio
   it("a renewal read by three requests at once: one RENEWAL, one delivery per webhook, one sale", async () => {
     const user = "dup_renewal";
     const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - 30 * DAY));
-    await applyPurchases(h.db, customer, [period("in_prev", NOW - 30 * DAY)], ctx(user));
+    await applyPurchases(h.db, customer, [period("in_prev", NOW - 30 * DAY)], { ...ctx(user), now: new Date(NOW - 30 * DAY) });
     // Every request reads the previous period (a stale read): each pauses at its write until all have read.
     const runs = Array.from({ length: 3 }, () => pausedAt(h.db, "update", schema.subscriptions));
     const all = runs.map((r, i) => applyPurchases(r.db, customer, [period("in_next", NOW)], ctx(user, i === 0)));
@@ -454,7 +454,7 @@ describe("a late request for an older period", () => {
   it("arriving after the newer period is stored: the stored period stays the newer one", async () => {
     const user = "late_after";
     const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - 30 * DAY));
-    await applyPurchases(h.db, customer, [period("in_old", NOW - 30 * DAY, 9.99)], ctx(user));
+    await applyPurchases(h.db, customer, [period("in_old", NOW - 30 * DAY, 9.99)], { ...ctx(user), now: new Date(NOW - 30 * DAY) });
     await applyPurchases(h.db, customer, [period("in_new", NOW, 12.99)], ctx(user));
     await applyPurchases(h.db, customer, [period("in_old", NOW - 30 * DAY, 9.99)], ctx(user)); // a late retry of the old webhook
     await expectNewer(user, customer.id);
@@ -463,7 +463,7 @@ describe("a late request for an older period", () => {
   it("built from a read of the older period, writing after the newer one: no rollback, no second RENEWAL", async () => {
     const user = "late_race";
     const { customer } = await getOrCreateCustomer(h.db, "proj1", user, new Date(NOW - 30 * DAY));
-    await applyPurchases(h.db, customer, [period("in_old", NOW - 30 * DAY, 9.99)], ctx(user));
+    await applyPurchases(h.db, customer, [period("in_old", NOW - 30 * DAY, 9.99)], { ...ctx(user), now: new Date(NOW - 30 * DAY) });
     const late = pausedAt(h.db, "update", schema.subscriptions); // the old period's request, which read the old row too
     const first = applyPurchases(late.db, customer, [period("in_old", NOW - 30 * DAY, 9.99)], ctx(user));
     await late.reached;

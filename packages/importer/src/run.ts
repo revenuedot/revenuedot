@@ -27,6 +27,10 @@ export interface ImportOptions {
   ids?: string[];
   publicKeys?: boolean;
   emitEvents?: boolean;
+  /** Keep subscriptions and purchases already stored as they are, moving only those held by a customer no app used (`import owners`). */
+  keepStored?: boolean;
+  /** Read the catalog only to map ids: create, change and re-key nothing (`import owners` on a live project). */
+  catalogReadOnly?: boolean;
   tokens?: TokenBook;
   http?: HttpOptions;
   /** Separate HTTP options for the RevenueDot side (tests inject the in-process server here). */
@@ -46,6 +50,8 @@ export interface ImportReport {
   statePath: string | null;
   /** How many ids --ids asked for (null for a normal pass). */
   requestedIds?: number | null;
+  /** The catalog was only read, to match ids (`import owners`). */
+  catalogReadOnly?: boolean;
 }
 
 export async function runImport(o: ImportOptions): Promise<ImportReport> {
@@ -74,7 +80,7 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
 
   // The catalog is cheap and always re-synced, so products or offerings added since the last run come along.
   log(`Catalog: RevenueCat project ${o.rcProject} -> RevenueDot project ${project.id} (${project.name})${dryRun ? " [dry run]" : ""}`);
-  const catalog = await importCatalog(rc, rd, { dryRun, publicKeys: o.publicKeys ?? true, log });
+  const catalog = await importCatalog(rc, rd, { dryRun: dryRun || !!o.catalogReadOnly, publicKeys: !o.catalogReadOnly && (o.publicKeys ?? true), log: o.catalogReadOnly ? () => {} : log });
   state.catalog = { ...catalog.map, done: true };
   for (const p of catalog.problems) addProblem(state.problems, p);
   save();
@@ -82,9 +88,9 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
   progress(`catalog: ${c.apps.created + c.apps.matched} apps, ${c.products.created + c.products.matched} products, ${c.entitlements.created + c.entitlements.matched} entitlements, ${c.offerings.created + c.offerings.matched} offerings`);
 
   const { googleWithoutToken } = await importCustomers(rc, rd, catalog.map, state, {
-    dryRun, concurrency: o.concurrency ?? 4, pageSize: o.pageSize, limit: o.limit, ids: o.ids, tokens: o.tokens, emitEvents: o.emitEvents, save, log, progress,
+    dryRun, concurrency: o.concurrency ?? 4, pageSize: o.pageSize, limit: o.limit, ids: o.ids, tokens: o.tokens, emitEvents: o.emitEvents, keepStored: o.keepStored, save, log, progress,
   });
-  return { dryRun, source: o.rcProject, target, catalog: catalog.report, customers: state.customers, googleWithoutToken, problems: state.problems, statePath: dryRun || o.ids ? null : o.statePath, requestedIds: o.ids ? new Set(o.ids).size : null };
+  return { dryRun, source: o.rcProject, target, catalog: catalog.report, customers: state.customers, googleWithoutToken, problems: state.problems, statePath: dryRun || o.ids ? null : o.statePath, requestedIds: o.ids ? new Set(o.ids).size : null, catalogReadOnly: !!o.catalogReadOnly };
 }
 
 export function formatReport(r: ImportReport): string {
@@ -94,8 +100,11 @@ export function formatReport(r: ImportReport): string {
   out.push("");
   out.push("Catalog");
   const line = (name: string, x: { created: number; matched: number; updated: number }) => `  ${name.padEnd(14)} ${x.created} ${verb}, ${x.matched} already there${x.updated ? `, ${x.updated} updated` : ""}`;
-  out.push(line("Apps", r.catalog.apps), line("Products", r.catalog.products), line("Entitlements", r.catalog.entitlements), line("Offerings", r.catalog.offerings), line("Packages", r.catalog.packages));
-  out.push(`  ${"SDK keys".padEnd(14)} ${r.catalog.publicKeys.updated} kept (existing app builds keep working with RevenueDot)`);
+  if (r.catalogReadOnly) out.push(`  Only read, to match ids: ${r.catalog.products.matched} products and ${r.catalog.apps.matched} apps matched; nothing created or changed, SDK keys untouched`);
+  else {
+    out.push(line("Apps", r.catalog.apps), line("Products", r.catalog.products), line("Entitlements", r.catalog.entitlements), line("Offerings", r.catalog.offerings), line("Packages", r.catalog.packages));
+    out.push(`  ${"SDK keys".padEnd(14)} ${r.catalog.publicKeys.updated} kept (existing app builds keep working with RevenueDot)`);
+  }
   out.push("");
   out.push(r.requestedIds != null ? `Customers (by id: ${r.requestedIds} requested)` : `Customers (pass ${r.customers.pass}${r.customers.complete ? ", complete" : ", incomplete: run again to continue"})`);
   // Every imported customer is new or joins one RevenueDot already had (from live traffic, or from an earlier pass).
@@ -112,7 +121,7 @@ export function formatReport(r: ImportReport): string {
   section("Skipped", by("skipped"));
   section("Errors", by("error"));
   section("Notes", by("note"));
-  out.push("", `Next: npx revenuedot import verify (same flags), then npx revenuedot import plan for the cutover steps.`);
+  if (!r.catalogReadOnly) out.push("", `Next: npx revenuedot import verify (same flags), then npx revenuedot import plan for the cutover steps.`);
   if (r.statePath) out.push(`State: ${r.statePath}`);
   return out.join("\n");
 }

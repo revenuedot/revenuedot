@@ -102,6 +102,7 @@ export class FakeRevenueCat {
       ["/v2/projects/{project_id}/customers/{customer_id}/subscriptions", /^\/customers\/([^/]+)\/subscriptions$/],
       ["/v2/projects/{project_id}/customers/{customer_id}/purchases", /^\/customers\/([^/]+)\/purchases$/],
       ["/v2/projects/{project_id}/subscriptions/{subscription_id}/transactions", /^\/subscriptions\/([^/]+)\/transactions$/],
+      ["/v2/projects/{project_id}/subscriptions", /^\/subscriptions$/],
     ];
     if (method !== "GET" || !path.startsWith(P)) return null;
     const rest = path.slice(P.length);
@@ -169,6 +170,13 @@ export class FakeRevenueCat {
       case "/customers/{customer_id}/active_entitlements": body = this.list(r, cust()?.active ?? [], (x) => x.entitlement_id); break;
       case "/customers/{customer_id}/subscriptions": body = this.list(r, (cust()?.subscriptions ?? []).map(subShape)); break;
       case "/customers/{customer_id}/purchases": body = this.list(r, (cust()?.purchases ?? []).map(purchaseShape)); break;
+      case "/subscriptions": {
+        // Search subscriptions: any store id of the subscription (its current one, or any transaction's id).
+        const id = u.searchParams.get("store_subscription_identifier") ?? "";
+        const found = m.customers.flatMap((c) => c.subscriptions).filter((x) => x.store_subscription_identifier === id || (x.transactions ?? []).some((t) => t.id === id));
+        body = { object: "list", items: found.map(subShape), next_page: null, url: `/v2/projects/${m.project}/subscriptions` };
+        break;
+      }
       case "/subscriptions/{subscription_id}/transactions": {
         const s = m.customers.flatMap((c) => c.subscriptions).find((x) => x.id === a);
         body = this.list(r, s?.transactions ?? []);

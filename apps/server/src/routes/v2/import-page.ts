@@ -3,7 +3,7 @@
 // Docs: https://revenuedot.app/docs/migrate
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
-import { accessEndsAt, isAttributionKey, newId, type AppleAdsNames, type Store } from "@revenuedot/core";
+import { accessEndsAt, isAnonymous, isAttributionKey, newId, type AppleAdsNames, type Store } from "@revenuedot/core";
 import { schema, type DB } from "@revenuedot/db";
 import { mergeCustomers, subRowToDomain, type CustomerRow } from "../../repo/customers.js";
 import { appleAdsNames, syncAttributionBatch } from "../../repo/attribution.js";
@@ -29,6 +29,12 @@ export interface Ctx {
   products: (typeof schema.products.$inferSelect)[];
   keys: Map<ImportSub, KeyInfo>;
   emit: boolean;
+  /**
+   * `keep_stored`: only the customer's ids and attributes are written. A stored subscription or purchase of the customer
+   * held by a customer no app ever used makes that customer part of this one (a merge: rows, revenue and history move);
+   * nothing else about subscriptions or purchases changes, and ones not stored are skipped.
+   */
+  keepStored?: boolean;
 }
 /** `original` is null for an Apple chain keyed by a guess (its first known transaction): store traffic may re-key it later. */
 export interface KeyInfo {
@@ -96,6 +102,8 @@ class WorkingSet {
   subKeys = new Map<string, string>();
   /** store + store transaction id → one-time purchase */
   nonSubs = new Map<string, NonSubRow>();
+  /** Holders of the loaded subscriptions and purchases that an app has used: seen by an SDK, or with a non-anonymous id (`keep_stored`). */
+  usedByApp = new Set<string>();
 
   private newCustomers = new Set<string>();
   /** customer id → the columns this page changed */
@@ -115,7 +123,7 @@ class WorkingSet {
   /** The project's Apple Search Ads names, loaded once per page when an imported customer has attribution. */
   private names?: AppleAdsNames;
 
-  constructor(readonly db: DB, private projectId: string, private now = new Date()) {}
+  constructor(readonly db: DB, private projectId: string, private now = new Date(), private keepStored = false) {}
 
   /** Loads what `customers` can read: 3 to 5 queries for a page. */
   async load(customers: ImportCustomer[], keys: Map<ImportSub, KeyInfo>) {
@@ -153,6 +161,15 @@ class WorkingSet {
     for (const part of chunks(uniq(buys.map((p) => p.store_purchase_identifier)), IN_CHUNK)) {
       const rows = await db.select().from(N).where(and(eq(N.projectId, projectId), inArray(N.store, buyStores), inArray(N.storeTransactionId, part)));
       for (const r of rows) this.nonSubs.set(K(r.store, r.storeTransactionId), r);
+    }
+    this.usedByApp.clear();
+    if (this.keepStored) {
+      const holders = uniq([...[...this.subs.values()].map((r) => r.customerId), ...[...this.nonSubs.values()].map((r) => r.customerId)]);
+      for (const part of chunks(holders, IN_CHUNK)) {
+        const seen = await db.select({ id: C.id }).from(C).where(and(inArray(C.id, part), sql`(${C.lastSeenSdkVersion} IS NOT NULL OR ${C.lastSeenAppVersion} IS NOT NULL OR ${C.lastSeenPlatform} IS NOT NULL)`));
+        for (const r of seen) this.usedByApp.add(r.id);
+        for (const r of await db.select({ c: A.customerId, a: A.appUserId }).from(A).where(inArray(A.customerId, part))) if (!isAnonymous(r.a)) this.usedByApp.add(r.c);
+      }
     }
   }
 
@@ -243,7 +260,7 @@ class WorkingSet {
 
 /** Imports one page in order. Call it inside a transaction: the page is written whole or not at all. */
 export async function importPage(db: DB, ctx: Ctx, customers: ImportCustomer[]): Promise<Report[]> {
-  const ws = new WorkingSet(db, ctx.projectId, ctx.now);
+  const ws = new WorkingSet(db, ctx.projectId, ctx.now, !!ctx.keepStored);
   await ws.load(customers, ctx.keys);
   const out: Report[] = [];
   for (let i = 0; i < customers.length; i++) {
@@ -311,6 +328,8 @@ async function importCustomer(ws: WorkingSet, ctx: Ctx, cu: ImportCustomer, viaS
     ws.setAttr(customerId, key, value, updatedAtMs);
   }
 
+  if (ctx.keepStored) return adoptStored(ws, ctx, customerId, cu, status, notes, viaSql);
+
   let pending = 0;
   // Oldest period first: when two source subscriptions share a store chain (an Apple resubscribe), the latest state wins.
   const subs = [...(cu.subscriptions ?? [])].sort((a, b) => a.current_period_starts_at - b.current_period_starts_at);
@@ -323,6 +342,40 @@ async function importCustomer(ws: WorkingSet, ctx: Ctx, cu: ImportCustomer, viaS
   for (const p of cu.purchases ?? []) await importPurchase(ws, ctx, customerId, cu, p, notes, viaSql);
 
   return { id: cu.id, status, subscriptions: subs.length, purchases: cu.purchases?.length ?? 0, needs_token_refresh: pending, notes: uniq(notes) };
+}
+
+/**
+ * `keep_stored`: RevenueDot's own state of each subscription and purchase wins (the source may lack a refund or a
+ * renewal change recorded since), so none is written. A stored one the customer holds in the source, found under any key
+ * the import knows for it, whose holder here is a customer no app ever used (a replay of store history made it) brings
+ * that holder into this customer by a merge, with all its rows, revenue and history. A holder an app has used keeps it.
+ */
+async function adoptStored(ws: WorkingSet, ctx: Ctx, customerId: string, cu: ImportCustomer, status: Report["status"], notes: string[], viaSql: ViaSql): Promise<Report> {
+  const holders = new Set<string>();
+  const consider = (label: string, holder: string | undefined) => {
+    if (!holder || holder === customerId) return;
+    if (ws.usedByApp.has(holder)) notes.push(`${label} stays with the customer that holds it, whom an app has used.`);
+    else holders.add(holder);
+  };
+  for (const s of cu.subscriptions ?? []) {
+    const k = ctx.keys.get(s)!;
+    // A failed store lookup (Apple's rate limit, a Google order with no token found) says so: running again may find it.
+    if (k.note) notes.push(k.note);
+    const stored = uniq([k.key, k.guess, k.placeholder].filter((x): x is string => !!x)).map((key) => ws.sub(s.store, key)).find((r) => !!r);
+    if (!stored) { notes.push(`${s.store} ${k.key} was not found here: skipped (keep_stored imports no new subscriptions).`); continue; }
+    consider(`${s.store} ${stored.storeKey}`, stored.customerId);
+  }
+  for (const p of cu.purchases ?? []) {
+    const stored = ws.nonSub(p.store, p.store_purchase_identifier);
+    if (!stored) { notes.push(`${p.store} purchase ${p.store_purchase_identifier} was not found here: skipped (keep_stored imports no new purchases).`); continue; }
+    consider(`${p.store} purchase ${p.store_purchase_identifier}`, stored.customerId);
+  }
+  if (holders.size) {
+    await viaSql(async () => { for (const h of holders) await mergeCustomers(ws.db, h, customerId); });
+    notes.push(`${holders.size} customer${holders.size === 1 ? "" : "s"} no app has used merged into ${cu.id}.`);
+    status = "merged";
+  }
+  return { id: cu.id, status, subscriptions: 0, purchases: 0, needs_token_refresh: 0, notes: uniq(notes) };
 }
 
 /** Maps an imported subscription to the stored fields, with deterministic detection times so re-imports change nothing. */
@@ -445,7 +498,7 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     if (ctx.emit) {
       const customer = ws.customers.get(customerId)!;
       await viaSql(async () => {
-        await applyPurchases(ws.db, customer, [v], { projectId, appId: values.appId, appUserId: cu.id, now, fromDevice: false });
+        await applyPurchases(ws.db, customer, [v], { projectId, appId: values.appId, appUserId: cu.id, now, fromDevice: false, announceHistory: true });
         await ws.db.update(S).set({ appId: values.appId, entitlementIdentifier: v.entitlement, originalPurchaseDate: values.originalPurchaseDate })
           .where(and(eq(S.projectId, projectId), eq(S.store, s.store), eq(S.storeKey, v.storeKey)));
       });
@@ -497,7 +550,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
   if (ctx.emit) {
     const customer = ws.customers.get(customerId)!;
-    await viaSql(() => applyPurchases(ws.db, customer, [v], { projectId, appId: p.app_id ?? null, appUserId: cu.id, now, fromDevice: false }));
+    await viaSql(() => applyPurchases(ws.db, customer, [v], { projectId, appId: p.app_id ?? null, appUserId: cu.id, now, fromDevice: false, announceHistory: true }));
     return;
   }
   const revenueUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);
