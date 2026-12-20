@@ -125,7 +125,19 @@ export async function importAppleTransactions(deps: Deps, app: AppRecord, items:
  */
 const LIVE_WINDOW_MS = 7 * 86_400_000;
 
-async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, it: TransactionItem, env: AppleEnv): Promise<ItemResult> {
+/**
+ * The App Store reconcile's read of a chain an import wrote after its period had ended, with no word from Apple since
+ * (services/apple-history.ts): brought up to Apple's state from Get Transaction History and Get All Subscription
+ * Statuses, as an import by transaction id, with its missing earlier periods in the sales ledger. A change to the
+ * stored period is history too (Apple made it before the import wrote the chain), so it reaches no webhook or
+ * integration. Only a period billed, or a refund made, within Apple's retry window is news, applied live as the
+ * notification would be. Production only, like the reconcile.
+ */
+export async function refreshImportedChain(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, originalTransactionId: string): Promise<ItemResult> {
+  return importOne(deps, app, api, { transaction_id: originalTransactionId }, "production", { quietChanges: true });
+}
+
+async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, it: TransactionItem, env: AppleEnv, o: { quietChanges?: boolean } = {}): Promise<ItemResult> {
   const { db } = deps;
   const now = deps.now();
   const store = appleStoreOf(app);
@@ -143,8 +155,10 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
   const before = await stored(db, app.projectId, p);
   // History only for what Apple can no longer announce. A period billed within Apple's retry window, or a change to the
   // period RevenueDot already has (auto-renew, billing, refund), is news: applied live, as a notification would be, so the
-  // notification that follows finds it applied and nothing is lost or announced twice.
-  const live = p.purchaseDate.getTime() > now.getTime() - LIVE_WINDOW_MS || (!!before && before.transactionId === p.storeTransactionId);
+  // notification that follows finds it applied and nothing is lost or announced twice. With `quietChanges` (the
+  // reconcile of an import-written chain) a change to the stored period is history, and a recent refund news.
+  const recent = (d: Date | null | undefined) => !!d && d.getTime() > now.getTime() - LIVE_WINDOW_MS;
+  const live = recent(p.purchaseDate) || (o.quietChanges ? recent(p.refundedAt) : !!before && before.transactionId === p.storeTransactionId);
   let sales = 0;
   try {
     await applyFromStore(db, {
