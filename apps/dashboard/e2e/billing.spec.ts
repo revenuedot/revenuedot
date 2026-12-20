@@ -199,7 +199,8 @@ test("paused: the red banner, the plan-required panel with the Sandbox views sti
   await expect(page.getByRole("heading", { name: "Customers", level: 1 })).toBeVisible();
 
   // A production delivery held by the gate: "Held", sent when Pro starts, and no Retry.
-  const hook = await json(page.request, "POST", `/v2/projects/${pid}/integrations/webhooks`, { name: "Backend", url: "http://localhost:9/hook" });
+  // Cloud refuses webhook URLs on private networks; .invalid never resolves, so nothing leaves the test.
+  const hook = await json(page.request, "POST", `/v2/projects/${pid}/integrations/webhooks`, { name: "Backend", url: "https://hooks.invalid/hook" });
   await json(page.request, "POST", "/__billing/held", { email: paused.email });
   await page.goto(`/projects/${pid}/integrations/webhooks/${hook.id}`);
   const row = page.getByRole("row").filter({ hasText: "INITIAL_PURCHASE" });
