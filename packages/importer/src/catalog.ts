@@ -52,10 +52,13 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   const problems: Problem[] = [];
   const write = async <T>(fn: () => Promise<T>): Promise<T | null> => (o.dryRun ? null : fn());
 
-  // Apps: matched by store and bundle id / package name; apps without one by store type (and name when several).
+  // Apps: matched by store and bundle id / package name. An app without one matches by name; for stores that have no
+  // such id (Stripe, Paddle, Roku, Test Store), also the only app of that store.
   const rcApps = await rc.apps();
   const ours = await rd.apps();
   const skippedApps = new Set<string>();
+  // Store ids RevenueCat's apps carry: an id-less app never takes over a RevenueDot app that is another app's.
+  const claimed = new Set(rcApps.map((x) => (appIdentifier(x) ? `${x.type}:${appIdentifier(x)}` : "")).filter(Boolean));
   for (const a of rcApps) {
     const identifier = appIdentifier(a);
     map.apps[a.id] = { id: null, type: a.type, name: a.name, identifier };
@@ -64,14 +67,14 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
       continue;
     }
     const sameType = ours.filter((x) => x.type === a.type);
-    // An app of a store that has bundle ids or package names but lacks one matches only by name, never another app's id.
+    const free = (x: RcApp) => { const id = appIdentifier(x); return !id || !claimed.has(`${x.type}:${id}`); };
     let hit = identifier ? sameType.find((x) => appIdentifier(x) === identifier)
-      : sameType.find((x) => x.name === a.name) ?? (sameType.length === 1 && !ID_FIELD[a.type] ? sameType[0] : undefined);
+      : sameType.find((x) => x.name === a.name && free(x)) ?? (sameType.length === 1 && !ID_FIELD[a.type] ? sameType[0] : undefined);
     if (hit) report.apps.matched++;
     else if (ID_FIELD[a.type] && !identifier) {
       // RevenueCat lets an app exist without its bundle id or package name (an app added and never set up); RevenueDot
       // needs it to create the app. Skip it rather than stop the whole import.
-      addProblem(problems, { kind: "skipped", message: `App "${a.name}" (${a.type}) has no ${ID_FIELD[a.type]} in RevenueCat, so it was not created; its products and purchases are skipped. Add the app in RevenueDot with its ${ID_FIELD[a.type]} and run the import again to bring them over.` });
+      addProblem(problems, { kind: "skipped", message: `App "${a.name}" (${a.type}) has no ${ID_FIELD[a.type]} in RevenueCat, so it was not created; its products and purchases are skipped. To bring them over, add the app in RevenueDot with the same name ("${a.name}") and its ${ID_FIELD[a.type]}, then run the import again.` });
       skippedApps.add(a.id);
       continue;
     } else {

@@ -165,6 +165,23 @@ describe("revenuedot import", () => {
     const apps = await e.h.db.select().from(schema.apps);
     expect(apps.some((a) => a.name === "Scanner Android Draft")).toBe(false);
     expect((await e.h.db.select().from(schema.products)).some((p) => p.storeIdentifier === "bare_monthly")).toBe(false);
+
+    // Added in RevenueDot under the same name with a package name, the next run brings its products over.
+    await e.h.db.insert(schema.apps).values({ id: "app_bare", projectId: (await e.h.db.select().from(schema.apps))[0]!.projectId, name: "Scanner Android Draft", type: "play_store", bundleId: "com.example.draft", publicKey: "goog_draftlocal" });
+    const again = await e.run();
+    expect(again.problems.some((p) => p.kind === "skipped" && p.message.includes("Scanner Android Draft"))).toBe(false);
+    expect((await e.h.db.select().from(schema.products)).find((p) => p.storeIdentifier === "bare_monthly")?.appId).toBe("app_bare");
+  });
+
+  it("an app without a package name does not take over a RevenueDot app that belongs to another RevenueCat app, even by name", async () => {
+    e = await setup();
+    const m = e.rc.model;
+    const play = m.apps.find((a) => a.type === "play_store")!;
+    m.apps.push({ object: "app", id: "appa_bare", name: play.name, created_at: T0, type: "play_store", project_id: PROJECT, play_store: { package_name: null } });
+    m.publicKeys.appa_bare = [{ object: "public_api_key", id: "pk_bare", key: "goog_RCdraftKey", environment: "production", app_id: "appa_bare", created_at: T0 }];
+    await e.run();
+    const apps = await e.h.db.select().from(schema.apps);
+    expect(apps.find((a) => a.type === "play_store")!.publicKey).toBe("goog_RCplayShippedKey");
   });
 
   it("verify reports customers whose access differs, and missing customers", async () => {
