@@ -483,9 +483,14 @@ export function sdkRoutes(deps: Deps) {
   r.get("/v1/receipts/amazon/:storeUserId/:receiptId", amazonReceipt);
   r.get("/v1/receipts/amazon/*", amazonReceipt);
 
-  // 23. Remote config: POST is above (RC Container with workflows and ui_config). The GET form is the SDK's JSON fallback
-  // host, never used with a proxy URL: "no configuration".
-  r.get("/v1/config/:domain", (c) => c.body(null, 204));
+  // 23. Remote config: POST is above (RC Container with workflows and ui_config). The GET form is the SDKs' fallback when
+  // the POST fails and nothing is cached (never with a proxy URL): the same configuration as plain JSON, signed over the
+  // body without a nonce; blobs come from /blobs/{ref} (services/remote-config.ts).
+  r.get("/v1/config/:domain", async (c) => {
+    const app = c.get("app");
+    const built = await buildRemoteConfig(deps.db, app.projectId, publicOrigin(c), null, [], { json: true });
+    return new Response(built.body as unknown as BodyInit, { headers: { "content-type": "application/json", "cache-control": "no-store", "x-revenuecat-request-time": String(deps.now().getTime()) } });
+  });
 
   // 31-32. Events and diagnostics: accepted (a 404 would make the SDK resend forever).
   // Paywall, Customer Center and ad events are kept for the charts (services/sdk-events.ts); a bad batch is still a 200.

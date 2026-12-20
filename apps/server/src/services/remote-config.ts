@@ -14,6 +14,11 @@ import { brandColors, projectBrand } from "./brand.js";
  * A checksum is the first 24 bytes of SHA-256 of the payload; a blob ref is that checksum in base64url without padding.
  * Blobs are also kept in `config_blobs` and served at `GET /blobs/{ref}` (the `sources` topic says so) for SDKs that
  * download a blob instead of taking it inline.
+ *
+ * `GET /v1/config/app` is the SDKs' fallback (purchases-ios GetRemoteConfigFallbackOperation, purchases-android
+ * Endpoint.GetRemoteConfigFallback): when the POST fails with a server or network error and the SDK has no cached
+ * configuration, it asks for the same configuration as plain JSON (element 0 alone, `application/json`), signed over the
+ * whole body without a nonce, and downloads the blobs from `/blobs/{ref}`.
  */
 
 const enc = new TextEncoder();
@@ -71,9 +76,10 @@ export interface Built { body: Uint8Array | null; manifest: string }
 
 /**
  * Builds the configuration for a project. `known` is the manifest the SDK sent: when nothing changed the caller answers
- * 204. `prefetched` lists blob refs the SDK already holds, which are not inlined again.
+ * 204. `prefetched` lists blob refs the SDK already holds, which are not inlined again. With `json`, the body is the
+ * configuration JSON alone (the fallback GET), with no blob inline.
  */
-export async function buildRemoteConfig(db: DB, projectId: string, origin: string, known: string | null, prefetched: string[]): Promise<Built> {
+export async function buildRemoteConfig(db: DB, projectId: string, origin: string, known: string | null, prefetched: string[], opts: { json?: boolean } = {}): Promise<Built> {
   const assetBase = `${origin}/assets/${projectId}`;
   const pws = await db.select().from(schema.paywalls).where(eq(schema.paywalls.projectId, projectId));
   const ui = uiConfig(await fontConfig(db, projectId, assetBase), paywallLocales(pws), brandColors(await projectBrand(db, projectId)));
@@ -101,6 +107,7 @@ export async function buildRemoteConfig(db: DB, projectId: string, origin: strin
     await db.insert(schema.configBlobs).values({ ref, data: new TextDecoder().decode(bytes) }).onConflictDoNothing();
   }
   const config = { domain: "app", manifest, active_topics: Object.keys(topics), prefetch_blobs: [], topics };
+  if (opts.json) return { body: enc.encode(JSON.stringify(config)), manifest };
   const inline = [...blobs.entries()].filter(([ref]) => !prefetched.includes(ref)).map(([, b]) => b);
   return { body: await container([enc.encode(JSON.stringify(config)), ...inline]), manifest };
 }

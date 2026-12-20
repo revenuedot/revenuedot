@@ -71,6 +71,23 @@ describe("remote configuration (RC Container)", () => {
     expect(els).toHaveLength(2); // the config and the new workflow; ui_config blobs were already held
   });
 
+  it("answers the fallback GET with the same configuration as plain JSON, its blobs downloadable", async () => {
+    const pw = await publishedPaywall();
+    const els = parseContainer(new Uint8Array(await (await fetchConfig()).arrayBuffer()));
+    const posted = JSON.parse(new TextDecoder().decode(els[0]!.payload));
+    // The SDKs send no body and no manifest on this path, and expect JSON (not an RC Container), even with a manifest cached.
+    const res = await h.fetch("/v1/config/app", { key: h.ids.testKey });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/^application\/json/);
+    const fallback = await res.json() as any;
+    expect(fallback).toEqual(posted);
+    const wf = fallback.topics.workflows[`wf_${pw}`];
+    const dl = await h.fetch(`/blobs/${wf.blob_ref}`, { key: "" });
+    expect(dl.status).toBe(200);
+    expect(ref(new Uint8Array(await dl.arrayBuffer()))).toBe(wf.blob_ref);
+    expect((await h.fetch("/v1/config/app", { key: "" })).status).toBe(401);
+  });
+
   it("leaves out unpublished paywalls and paywalls without an offering, and needs an SDK key", async () => {
     const pw = await publishedPaywall();
     await call("POST", "/v2/projects/{project_id}/paywalls/{paywall_id}/actions/unpublish", { paywall_id: pw });
