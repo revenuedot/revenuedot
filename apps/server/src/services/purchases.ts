@@ -180,15 +180,26 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
     Object.assign(values, { priceAmount: existing.priceAmount, priceCurrency: existing.priceCurrency, priceUsd: existing.priceUsd, priceTax: existing.priceTax });
   }
   // A comeback after a lapse in a period a replay wrote (pending, or unmarked in the replay itself) records the lapse
-  // first: that period's EXPIRATION, dated at its end and delivered nowhere. Only when every earlier notification has
-  // been applied: a live write ahead of the replay cannot tell a lapse from periods the replay has not reached yet.
-  // Otherwise, the expiry sweep announces a lapse when the period ends.
-  if (existing && !existing.refundedAt && newPeriod && (ctx.quiet || ctx.historyApplied) && (isPending(existing.expiredEventAt) || (ctx.quiet && !existing.expiredEventAt))) {
-    const end = existing.gracePeriodExpiresDate && existing.expiresDate && existing.gracePeriodExpiresDate > existing.expiresDate ? existing.gracePeriodExpiresDate : existing.expiresDate;
-    // A renewal starts when the period ends; only a gap of more than an hour is a lapse.
-    if (end && p.purchaseDate.getTime() - end.getTime() > 3_600_000) {
-      const [claimed] = await db.update(subscriptions).set({ expiredEventAt: end }).where(and(eq(subscriptions.id, existing.id), unmarked)).returning({ id: subscriptions.id });
-      if (claimed) await recordExpiration(db, existing, ctx.now, { deliver: false, at: end });
+  // first: that period's EXPIRATION, dated at its end (a renewal starts when the period ends, so only a gap of more than
+  // an hour is a lapse). In a replay, and for a notification it applies live, it is history: delivered nowhere. A live
+  // request on a pending period asks the app's open run: a period that ended after the run was queued is news the
+  // replay never covers (delivered, as the sweep would have); one the replay is already past is history (quiet); one
+  // the replay has not reached yet is left alone, since it cannot tell a lapse from periods still to come.
+  const pendingEnd = existing && !existing.refundedAt && newPeriod && (isPending(existing.expiredEventAt) || (ctx.quiet && !existing.expiredEventAt))
+    ? (existing.gracePeriodExpiresDate && existing.expiresDate && existing.gracePeriodExpiresDate > existing.expiresDate ? existing.gracePeriodExpiresDate : existing.expiresDate)
+    : null;
+  if (existing && pendingEnd && p.purchaseDate.getTime() - pendingEnd.getTime() > 3_600_000) {
+    let deliver: boolean | null = ctx.quiet || ctx.historyApplied ? false : null;
+    if (deliver === null) {
+      const H = schema.appleHistoryImports;
+      const [run] = existing.appId ? await db.select({ cursor: H.cursor, endDate: H.endDate }).from(H)
+        .where(and(eq(H.appId, existing.appId), inArray(H.status, ["queued", "running"]))).limit(1) : [];
+      deliver = !run ? false : pendingEnd > run.endDate ? true : run.cursor && run.cursor >= pendingEnd ? false : null;
+    }
+    if (deliver !== null) {
+      const [claimed] = await db.update(subscriptions).set({ expiredEventAt: pendingEnd }).where(and(eq(subscriptions.id, existing.id), unmarked)).returning({ id: subscriptions.id });
+      // Recorded for the chain's owner now: a receipt post may just have merged the replay's anonymous owner away.
+      if (claimed) await recordExpiration(db, { ...existing, customerId: owner.id }, ctx.now, { deliver, at: pendingEnd });
     }
   }
   const subId = existing?.id ?? newId("sub_", 16);

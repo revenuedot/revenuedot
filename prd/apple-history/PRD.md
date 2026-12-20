@@ -52,8 +52,10 @@ Cloud:
    renewal (it keeps running for everything else); a later period the replay writes takes the mark over, recording a
    lapse's EXPIRATION first when there was a gap; when the run ends (done or failed), a pending period that ended before
    the run was queued gets its EXPIRATION, dated at its end and delivered nowhere, and any other goes back to the sweep.
-   A live write hands a pending chain back to the sweep (and records a lapse only once the replay is past the pending
-   period); pending marks no run will settle (app deleted, project moved) are settled quietly by the tick.
+   A live write (receipt or notification) hands a pending chain back to the sweep; when it is a comeback after a gap,
+   the lapse is recorded too: announced if the pending period ended after the run was queued, quiet if the replay is
+   already past it, and left alone while the replay has yet to reach it. Pending marks no run will settle (app
+   deleted, project moved) are settled quietly by the tick.
 
    While a run is open, a live notification for a purchase RevenueDot does not know creates it even with "Track new
    purchases" off, so a renewal arriving mid-run is never dropped and later rolled back by the replay.
