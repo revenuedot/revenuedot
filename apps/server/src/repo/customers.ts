@@ -197,9 +197,11 @@ export async function loadState(db: DB, customer: CustomerRow, opts: { recoveryB
 export async function mergeCustomers(db: DB, fromId: string, intoId: string): Promise<boolean> {
   if (fromId === intoId) return false;
   // One transaction: a merge that stops halfway would leave balances added to `into` that a retry adds again. `from` is
-  // locked first, so two merges of it at once run one after the other and the second finds it gone.
+  // locked first, so two merges of it at once run one after the other and the second finds it gone. NO KEY UPDATE, not
+  // UPDATE: other requests writing rows that reference `from` (their foreign key check takes KEY SHARE) are not blocked
+  // until the final delete, as before, so a receipt and a notification racing a merge cannot deadlock on it.
   return db.transaction(async (tx) => {
-    const [from] = await tx.select({ id: customers.id }).from(customers).where(eq(customers.id, fromId)).for("update");
+    const [from] = await tx.select({ id: customers.id }).from(customers).where(eq(customers.id, fromId)).for("no key update");
     if (!from) return false;
     await mergeInto(tx as unknown as DB, fromId, intoId);
     return true;
