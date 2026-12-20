@@ -61,7 +61,7 @@ const rowChunks = <X extends object>(rows: X[]) => (rows.length ? chunks(rows, M
 const excluded = <Tb extends object>(table: Tb, cols: readonly (keyof Tb & string)[]) =>
   Object.fromEntries(cols.map((c) => [c, sql.raw(`excluded."${(table[c] as unknown as PgColumn).name}"`)]));
 
-const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "isConsumable", "purchaseDate", "refundedAt", "priceAmount", "priceCurrency", "priceUsd", "countryCode"] as const satisfies readonly (keyof NonSubRow)[];
+const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "isConsumable", "ownershipType", "purchaseDate", "refundedAt", "priceAmount", "priceCurrency", "priceUsd", "countryCode"] as const satisfies readonly (keyof NonSubRow)[];
 /** Columns of a new subscription row the import does not set (database defaults). */
 const SUB_DEFAULTS = {
   priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null,
@@ -545,6 +545,7 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     kind: "non_subscription", store: p.store as Store, productIdentifier: p.product_identifier, storeTransactionId: p.store_purchase_identifier,
     isSandbox: p.environment === "sandbox", isConsumable: p.consumable ?? product?.type === "consumable", purchaseDate: new Date(p.purchased_at),
     refundedAt, price: p.price ?? null, countryCode: p.country ? p.country.toUpperCase() : null,
+    ...(p.ownership === "family_shared" ? { ownershipType: "FAMILY_SHARED" as const } : {}),
   };
   const existing = ws.nonSub(p.store, p.store_purchase_identifier);
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
@@ -553,18 +554,22 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     await viaSql(() => applyPurchases(ws.db, customer, [v], { projectId, appId: p.app_id ?? null, appUserId: cu.id, now, fromDevice: false, announceHistory: true }));
     return;
   }
-  const revenueUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);
+  // A family member's copy is a $0 sale (services/purchases.ts applyOneTime); the row keeps the price for reference.
+  const familyShare = p.ownership === "family_shared";
+  const priceUsd = p.revenue_usd ?? (p.price?.currency === "USD" ? p.price.amount : null);
+  const revenueUsd = familyShare ? 0 : priceUsd;
   const values = {
     projectId, customerId, appId: p.app_id ?? existing?.appId ?? null, store: p.store, productIdentifier: p.product_identifier,
     storeTransactionId: p.store_purchase_identifier, isSandbox: v.isSandbox, isConsumable: v.isConsumable, purchaseDate: v.purchaseDate,
     refundedAt: existing?.refundedAt && refundedAt ? existing.refundedAt : refundedAt, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
-    priceUsd: revenueUsd, countryCode: v.countryCode ?? null,
+    priceUsd, countryCode: v.countryCode ?? null,
+    ownershipType: familyShare ? "FAMILY_SHARED" : existing?.ownershipType ?? "PURCHASED",
   };
   if (!existing || !sameState(existing, values)) ws.putNonSub(existing ? { ...existing, ...values } : { id: newId("", 10), presentedOfferingId: null, refundFlips: 0, ownerFlips: 0, storeVersion: null, ...values });
   const row = (kind: string, sign: number, at: Date): TxnRow => ({
     id: newId("txn_", 16), projectId, customerId, appId: values.appId, store: p.store, storeTransactionId: p.store_purchase_identifier,
     productIdentifier: p.product_identifier, kind, isSandbox: v.isSandbox, purchasedAt: at, revenueUsd: sign * (revenueUsd ?? 0),
-    priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: v.countryCode ?? null, createdAt: ctx.now,
+    priceAmount: familyShare && p.price ? 0 : p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null, countryCode: v.countryCode ?? null, createdAt: ctx.now,
   });
   ws.addTxn(row("one_time", 1, v.purchaseDate));
   if (values.refundedAt) ws.addTxn(row("refund", -1, values.refundedAt));

@@ -445,6 +445,8 @@ export const nonSubscriptions = pgTable("non_subscriptions", {
   storeTransactionId: text("store_transaction_id").notNull(),
   isSandbox: boolean("is_sandbox").notNull().default(false),
   isConsumable: boolean("is_consumable").notNull().default(false),
+  /** PURCHASED, or FAMILY_SHARED for a family member's copy of an App Store non-consumable (a $0 sale; the row keeps Apple's price). */
+  ownershipType: text("ownership_type").notNull().default("PURCHASED"),
   purchaseDate: ts("purchase_date").notNull(),
   refundedAt: ts("refunded_at"),
   priceAmount: doublePrecision("price_amount"),

@@ -512,6 +512,8 @@ async function applyOneTime(db: DB, customer: CustomerRow, p: Extract<VerifiedPu
     refundedAt: p.refundedAt ?? null, priceAmount: p.price?.amount ?? null, priceCurrency: p.price?.currency ?? null,
     priceUsd, countryCode: p.countryCode ?? null,
     presentedOfferingId: existing?.presentedOfferingId ?? ctx.presentedOfferingId ?? null,
+    // What the store said, else what is stored (a StoreKit 1 receipt or another store says nothing about it).
+    ownershipType: p.ownershipType ?? existing?.ownershipType ?? "PURCHASED",
   };
   const prev = existing ? nonSubRowToDomain(existing) : null;
   let id = existing?.id;

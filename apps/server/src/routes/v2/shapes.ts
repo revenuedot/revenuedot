@@ -279,13 +279,15 @@ export function subscriptionShape(s: SubRow, customerAppUserId: string, cat: Cat
 export function purchaseShape(p: NonSubRow, customerAppUserId: string, cat: Catalog) {
   const prod = cat.findProduct(p.productIdentifier, null, p.appId);
   const ents = p.isConsumable ? [] : cat.entitlementsFor(cat.productIdsFor(p.productIdentifier));
-  const gross = p.priceUsd ?? (p.priceCurrency === "USD" ? p.priceAmount ?? 0 : 0);
+  // A family member's copy is a $0 sale (services/purchases.ts applyOneTime): the row keeps the organizer's price Apple reported.
+  const familyShare = p.ownershipType === "FAMILY_SHARED";
+  const gross = familyShare ? 0 : p.priceUsd ?? (p.priceCurrency === "USD" ? p.priceAmount ?? 0 : 0);
   return {
     object: "purchase" as const, id: p.id, customer_id: customerAppUserId, original_customer_id: customerAppUserId,
     product_id: prod?.id ?? p.productIdentifier, purchased_at: p.purchaseDate.getTime(), revenue_in_usd: monetary(gross, p.store, cat.commission.rate({ store: p.store, appId: p.appId, at: p.purchaseDate, kind: "one_time", isSandbox: p.isSandbox, country: p.countryCode }), p.countryCode),
     quantity: 1, status: p.refundedAt ? "refunded" : "owned", presented_offering_id: cat.offeringId(p.presentedOfferingId),
     entitlements: embeddedList(`/v2/projects/${p.projectId}/purchases/${p.id}/entitlements`, ents.map((e) => entitlementShape(e))),
-    environment: p.isSandbox ? "sandbox" : "production", store: p.store, store_purchase_identifier: p.storeTransactionId, ownership: "purchased",
+    environment: p.isSandbox ? "sandbox" : "production", store: p.store, store_purchase_identifier: p.storeTransactionId, ownership: familyShare ? "family_shared" : "purchased",
     ...(p.countryCode ? { country: p.countryCode.toUpperCase() } : {}),
   };
 }

@@ -58,6 +58,19 @@ describe("POST /v2/projects/{id}/import/customers", () => {
     expect((await call("GET", "/v2/projects/{project_id}/customers/{customer_id}/events", { customer_id: "user_b" })).body.items).toEqual([]);
   });
 
+  it("a family member's copy of a one-time purchase imports as family_shared with $0 revenue", async () => {
+    const customer = testStoreCustomer({ subscriptions: [], purchases: [
+      { app_id: "app_ios", store: "app_store", product_identifier: "lifetime", purchased_at: T - DAY, store_purchase_identifier: "2000000777", environment: "production", status: "owned", ownership: "family_shared", price: { amount: 49.99, currency: "USD" }, revenue_usd: 49.99 },
+      { app_id: "app_ios", store: "app_store", product_identifier: "lifetime", purchased_at: T - DAY, store_purchase_identifier: "2000000778", environment: "production", status: "owned", price: { amount: 49.99, currency: "USD" }, revenue_usd: 49.99 },
+    ] });
+    expect((await call("POST", IMPORT, {}, { ext: true, json: { customers: [customer] } })).status).toBe(200);
+    const purchases = await call("GET", "/v2/projects/{project_id}/customers/{customer_id}/purchases", { customer_id: "user_b" });
+    const by = Object.fromEntries(purchases.body.items.map((p: any) => [p.store_purchase_identifier, [p.ownership, p.revenue_in_usd.gross]]));
+    expect(by).toEqual({ "2000000777": ["family_shared", 0], "2000000778": ["purchased", 49.99] });
+    const ledger = await h.db.select().from(schema.transactions);
+    expect(Object.fromEntries(ledger.map((t) => [t.storeTransactionId, t.revenueUsd]))).toEqual({ "2000000777": 0, "2000000778": 49.99 });
+  });
+
   it("a later receipt post for the imported subscription records no INITIAL_PURCHASE", async () => {
     await call("POST", IMPORT, {}, { ext: true, json: { customers: [testStoreCustomer()] } });
     const res = await h.fetch("/v1/receipts", { method: "POST", key: h.ids.testKey, json: { app_user_id: "user_b", fetch_token: TOKEN, product_id: "pro_monthly", price: 9.99, currency: "USD" } });

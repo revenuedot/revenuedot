@@ -379,6 +379,13 @@
       "when": 1797752873798,
       "tag": "0056_app_legacy_public_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797762698922,
+      "tag": "0057_nonsub_ownership",
+      "breakpoints": true
     }
   ]
 }

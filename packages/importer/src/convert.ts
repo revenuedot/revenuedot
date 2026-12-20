@@ -49,6 +49,7 @@ export interface ImportPurchase {
   environment: "production" | "sandbox";
   purchased_at: number;
   store_purchase_identifier: string;
+  ownership?: "purchased" | "family_shared";
   status: "owned" | "refunded";
   consumable?: boolean;
   price?: { amount: number; currency: string } | null;
@@ -146,6 +147,7 @@ export function toImportCustomer(b: RcCustomerBundle, map: CatalogMap, tokens?: 
     purchases.push({
       source_id: p.id, app_id: prod.appId, store: STORES.has(p.store) ? p.store : "external", product_identifier: prod.storeIdentifier,
       environment: p.environment, purchased_at: p.purchased_at, store_purchase_identifier: p.store_purchase_identifier,
+      ...(p.ownership === "family_shared" ? { ownership: "family_shared" as const } : {}),
       status: p.status === "refunded" ? "refunded" : "owned", consumable: prod.type === "consumable",
       revenue_usd: p.revenue_in_usd?.gross ?? null, country: p.country ?? null,
     });
