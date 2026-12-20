@@ -245,6 +245,43 @@ describe("revenuedot import", () => {
     expect((await db.select().from(schema.packageProducts).where(eq(schema.packageProducts.packageId, pkg!.id))).map((x) => x.productId)).toEqual([await productId("pro_annual")]);
   });
 
+  it("a re-run never takes over a RevenueDot object it did not create: one made in RevenueDot, or by an --ids run", async () => {
+    e = await setup();
+    await e.run();
+    const env = e;
+    const db = env.h.db;
+    const rd = async (method: string, path: string, json?: unknown) => {
+      const r = await env.h.fetch(`/v2/projects/${env.h.ids.project}${path}`, { method, key: env.h.ids.secretKey, ...(json === undefined ? {} : { json }) });
+      const body = await r.json().catch(() => null);
+      if (r.status >= 300) throw new Error(`${method} ${path}: ${r.status} ${JSON.stringify(body)}`);
+      return body as any;
+    };
+    const offering = async (key: string) => (await db.select().from(schema.offerings)).find((o) => o.lookupKey === key)!;
+    const sale = env.rc.model.offerings.find((o) => o.id === "ofrng_sale")!;
+
+    // An offering and a product made in RevenueDot; RevenueCat later adds the same lookup key and store id (archived).
+    const mine = await rd("POST", "/offerings", { lookup_key: "spring", display_name: "Spring (RevenueDot)", metadata: { mine: true } });
+    const minePkg = await rd("POST", `/offerings/${mine.id}/packages`, { lookup_key: "$rc_annual", display_name: "Mine", position: 3 });
+    const myProduct = await rd("POST", "/products", { store_identifier: "pro_weekly", app_id: "app_ios", type: "subscription", display_name: "Weekly (RevenueDot)" });
+    env.rc.model.products.push({ ...env.rc.model.products.find((p) => p.id === "prod_ios_m")!, id: "prod_ios_w", store_identifier: "pro_weekly", state: "inactive" });
+    env.rc.model.offerings.push({ ...sale, id: "ofrng_spring", lookup_key: "spring", display_name: "Spring", is_current: false, metadata: { theirs: true },
+      packages: [{ ...sale.packages[0]!, id: "pkge_spring_y", display_name: "Annual", position: 0 }] });
+    // An --ids run (which never writes the state file) creates RevenueCat's new offering; it is then edited in RevenueDot.
+    env.rc.model.offerings.push({ ...sale, id: "ofrng_summer", lookup_key: "summer", display_name: "Summer", is_current: false, metadata: { season: "summer" },
+      packages: [{ ...sale.packages[0]!, id: "pkge_summer_y" }] });
+    await env.run({ ids: ["user_apple"] });
+    expect(await offering("summer")).toMatchObject({ metadata: { season: "summer" } });
+    // (spring and pro_weekly were matched above, not created, so they stay as RevenueDot made them.)
+    await rd("POST", `/offerings/${(await offering("summer")).id}`, { metadata: { season: "edited in RevenueDot" } });
+
+    const r = await env.run({ publicKeys: false });
+    expect(r.catalog.offerings.updated).toBe(0);
+    expect(await offering("spring")).toMatchObject({ displayName: "Spring (RevenueDot)", metadata: { mine: true } });
+    expect((await db.select().from(schema.packages)).find((p) => p.id === minePkg.id)).toMatchObject({ displayName: "Mine", position: 3 });
+    expect((await db.select().from(schema.products)).find((p) => p.id === myProduct.id)!.state).toBe("active");
+    expect(await offering("summer")).toMatchObject({ metadata: { season: "edited in RevenueDot" } });
+  });
+
   it("stops when RevenueDot cannot say whether the project was imported, instead of treating it as new", async () => {
     e = await setup();
     await e.run();

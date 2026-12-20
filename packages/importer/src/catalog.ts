@@ -4,7 +4,7 @@
 import { HttpError } from "./http.js";
 import type { RevenueCatClient, RcApp, RcPackage, RcProduct } from "./revenuecat.js";
 import type { RevenueDotClient } from "./revenuedot.js";
-import { addProblem, emptyCatalog, type CatalogMap, type Problem } from "./state.js";
+import { addProblem, emptyCatalog, type CatalogMap, type PendingCatalog, type Problem } from "./state.js";
 
 export interface CatalogCounts { created: number; matched: number; updated: number }
 export type CatalogReport = Record<"apps" | "publicKeys" | "products" | "entitlements" | "offerings" | "packages", CatalogCounts>;
@@ -55,6 +55,10 @@ interface Opts {
   previous?: CatalogMap | null;
   /** Report each difference from RevenueCat that a re-run keeps (off for `import owners`, which only reads the catalog). */
   noteKept?: boolean;
+  /** RevenueCat ids of objects an earlier run created before it stopped in the catalog step (state file). */
+  pending?: PendingCatalog | null;
+  /** Called after each object this run creates, so the state file can list it until the catalog step finishes. */
+  onCreated?: (kind: keyof PendingCatalog, rcId: string) => void | Promise<void>;
 }
 
 /**
@@ -72,9 +76,14 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   // run knows too; nothing is ever attached to it.
   const deletedId = (prev: { id: string | null } | undefined, exists: (id: string) => boolean) => (keep && prev?.id && !exists(prev.id) ? prev.id : null);
   const gone = new Set<string>();
-  // Importer-added on a re-run: this run created it, or the last finished catalog (state file) never mapped it, so a run that
-  // stopped part-way created it; what that run left out (attachments, packages) is finished now.
-  const unmapped = (prev: Record<string, { id: string | null }> | undefined, rcId: string) => !!o.previous && !prev?.[rcId]?.id;
+  // Importer-added on a re-run: this run created it, or an earlier run created it and stopped before the catalog step finished
+  // (the state file lists it as pending); what that run left out (attachments, packages, archiving) is finished now.
+  const pending = (kind: keyof PendingCatalog, rcId: string) => keep && !!o.pending?.[kind]?.includes(rcId);
+  const created = async <T>(kind: keyof PendingCatalog, rcId: string, fn: () => Promise<T>): Promise<T | null> => {
+    const made = await write(fn);
+    if (made) await o.onCreated?.(kind, rcId);
+    return made;
+  };
 
   // Apps: matched by store and bundle id / package name. An app without one matches by name; for stores that have no
   // such id (Stripe, Paddle, Roku, Test Store), also the only app of that store.
@@ -142,7 +151,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
 
   // Products: matched by app and store identifier.
   const ourProducts = await rd.products();
-  const madeProducts = new Set<string>(); // RevenueDot ids of the importer-added products (see `unmapped`)
+  const madeProducts = new Set<string>(); // RevenueDot ids of the importer-added products (see `pending`)
   for (const p of await rc.products()) {
     if (skippedApps.has(p.app_id)) continue;
     const app = map.apps[p.app_id];
@@ -150,7 +159,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
     if (!app || !SUPPORTED_APPS.has(app.type)) continue;
     let hit = app.id ? ourProducts.find((x) => x.app_id === app.id && x.store_identifier === p.store_identifier) : undefined;
     const deleted = hit ? null : deletedId(o.previous?.products[p.id], (id) => ourProducts.some((x) => x.id === id));
-    if (hit) { report.products.matched++; if (keep && unmapped(o.previous?.products, p.id)) madeProducts.add(hit.id); }
+    if (hit) { report.products.matched++; if (pending("products", p.id)) madeProducts.add(hit.id); }
     else if (deleted) {
       map.products[p.id]!.id = deleted;
       gone.add(deleted);
@@ -159,7 +168,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
     } else {
       const body: Record<string, unknown> = { store_identifier: p.store_identifier, app_id: app.id, type: p.type, display_name: p.display_name ?? null };
       if (p.type === "subscription" && p.subscription?.duration) body.subscription = { duration: p.subscription.duration };
-      hit = (app.id ? await write(() => rd.post<RcProduct>("/products", body)) : null) ?? undefined;
+      hit = (app.id ? await created("products", p.id, () => rd.post<RcProduct>("/products", body)) : null) ?? undefined;
       if (hit) { ourProducts.push(hit); madeProducts.add(hit.id); }
       report.products.created++;
     }
@@ -176,7 +185,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   const ourEnts = await rd.entitlements();
   for (const e of await rc.entitlements()) {
     let hit = ourEnts.find((x) => x.lookup_key === e.lookup_key);
-    let made = !!hit && unmapped(o.previous?.entitlements, e.id);
+    let made = !!hit && pending("entitlements", e.id);
     const deleted = hit ? null : deletedId(o.previous?.entitlements[e.id], (id) => ourEnts.some((x) => x.id === id));
     if (hit) report.entitlements.matched++;
     else if (deleted) {
@@ -184,7 +193,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
       kept(`Entitlement ${e.lookup_key} was deleted in RevenueDot after an earlier import, so it stays deleted.`);
       continue;
     } else {
-      hit = (await write(() => rd.post<typeof ourEnts[number]>("/entitlements", { lookup_key: e.lookup_key, display_name: e.display_name }))) ?? undefined;
+      hit = (await created("entitlements", e.id, () => rd.post<typeof ourEnts[number]>("/entitlements", { lookup_key: e.lookup_key, display_name: e.display_name }))) ?? undefined;
       report.entitlements.created++;
       made = true;
     }
@@ -212,7 +221,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
     pk.products?.next_page ? rc.packageProducts(pk.id) : pk.products?.items ?? rc.packageProducts(pk.id);
   for (const off of rcOfferings) {
     let hit = ourOfferings.find((x) => x.lookup_key === off.lookup_key);
-    let made = !!hit && unmapped(o.previous?.offerings, off.id);
+    let made = !!hit && pending("offerings", off.id);
     const deleted = hit ? null : deletedId(o.previous?.offerings[off.id], (id) => ourOfferings.some((x) => x.id === id));
     if (deleted) {
       map.offerings[off.id] = { id: deleted, lookupKey: off.lookup_key };
@@ -262,7 +271,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
       const changed = hit.display_name !== off.display_name || JSON.stringify(hit.metadata ?? null) !== JSON.stringify(off.metadata ?? null);
       if (changed) { await write(() => rd.post(`/offerings/${hit!.id}`, { display_name: off.display_name, metadata: off.metadata ?? null })); report.offerings.updated++; }
     } else {
-      hit = (await write(() => rd.post<typeof ourOfferings[number]>("/offerings", { lookup_key: off.lookup_key, display_name: off.display_name, metadata: off.metadata ?? null }))) ?? undefined;
+      hit = (await created("offerings", off.id, () => rd.post<typeof ourOfferings[number]>("/offerings", { lookup_key: off.lookup_key, display_name: off.display_name, metadata: off.metadata ?? null }))) ?? undefined;
       report.offerings.created++;
       made = true;
     }

@@ -91,11 +91,21 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
   const status = await rd.importStatus().catch((e) => { if (e instanceof HttpError && e.status === 404) return null; throw e; });
   const keepExisting = typeof status?.imported_at === "number" || !!previous;
   log(`Catalog: RevenueCat project ${o.rcProject} -> RevenueDot project ${project.id} (${project.name})${dryRun ? " [dry run]" : ""}${keepExisting && !o.catalogReadOnly ? "; already imported, so only what is new in RevenueCat is added" : ""}`);
+  // --restart starts the customers over but keeps the catalog map, so a run that stops early still knows what was deleted.
+  if (o.restart && previous && !o.ids) state.catalog = { ...previous };
+  const pendingBefore = earlier?.catalogPending ?? null;
   const catalog = await importCatalog(rc, rd, {
     dryRun: dryRun || !!o.catalogReadOnly, publicKeys: !o.catalogReadOnly && (o.publicKeys ?? true), log: o.catalogReadOnly ? () => {} : log,
-    keepExisting, previous, noteKept: !o.catalogReadOnly,
+    keepExisting, previous, noteKept: !o.catalogReadOnly, pending: pendingBefore,
+    // Each object this run creates is saved as pending at once, so a run that stops in the catalog step is finished by the next.
+    onCreated: (kind, rcId) => {
+      const p = (state!.catalogPending ??= { products: [...(pendingBefore?.products ?? [])], entitlements: [...(pendingBefore?.entitlements ?? [])], offerings: [...(pendingBefore?.offerings ?? [])] });
+      if (!p[kind].includes(rcId)) p[kind].push(rcId);
+      save();
+    },
   });
   state.catalog = { ...catalog.map, done: true };
+  delete state.catalogPending;
   for (const p of catalog.problems) addProblem(state.problems, p);
   save();
   const c = catalog.report;
