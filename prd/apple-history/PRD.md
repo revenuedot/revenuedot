@@ -99,6 +99,8 @@ Cloud:
      that creates the named customer dates it at Apple's time, so it never counts as seen today. An unknown purchase is
      created on `app_user_id`, else on the transaction's `appAccountToken`, else on a new anonymous customer.
    - Refused with 409 while a history import of the app runs (the replay settles its own pending marks when it ends).
+     What an earlier replay left pending (it failed, or its settle ran out of time) is settled against that run's end
+     date first, as a new history import does; 409 when that takes longer than 10 seconds.
      Apple's rate limit stops the call: the rest come back `failed` with `retryable: true`.
    - CLI 0.3.6: `npx revenuedot import apple --app <id> --transactions ids.csv` (CSV `transaction_id,app_user_id`, JSON,
      or one id per line), or `--rc-project <proj> --rc-export active.csv`: the customers of a RevenueCat customer export

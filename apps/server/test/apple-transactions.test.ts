@@ -5,7 +5,7 @@ import type { Deps } from "../src/context.js";
 import { createSecretKey } from "../src/services/auth.js";
 import { importAppleTransactions } from "../src/services/apple-transactions.js";
 import { HISTORY_SOURCE } from "../src/services/purchases.js";
-import { IMPORT_PENDING, settleOrphanedPending } from "../src/services/expiration.js";
+import { IMPORT_PENDING, REPLAY_PENDING, settleOrphanedPending } from "../src/services/expiration.js";
 import { withStoreSecrets } from "../src/services/store-secrets.js";
 import { tick } from "../src/services/tick.js";
 import { defaultStores } from "../src/stores/index.js";
@@ -246,6 +246,29 @@ describe("what Apple may still announce is news", () => {
     const [row] = await subs(h);
     expect(row).toMatchObject({ id: "sub_rc", storeKey: "7000000001" });
     expect(row!.unsubscribeDetectedAt).toEqual(detected);
+  });
+
+  it("settles what a failed history import left pending first, so a long-ended chain is not announced now", async () => {
+    const m1 = transaction({ transactionId: "7700000001", productId: "pro_monthly", purchaseDate: NOW - 190 * DAY, originalPurchaseDate: NOW - 190 * DAY, expiresDate: NOW - 160 * DAY, signedDate: NOW - 190 * DAY });
+    const mock = mockApple([{ txs: [m1], status: { "7700000001": { status: 2, renewal: renewalInfo({ originalTransactionId: "7700000001", autoRenewStatus: 0 }) } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const app = await appRow(h, deps);
+    await importAppleTransactions(deps, app, [{ transaction_id: "7700000001", app_user_id: "u-m" }]);
+    const [row] = await subs(h);
+    // As a replay that failed before it could settle the chain would leave it.
+    await h.db.update(schema.subscriptions).set({ expiredEventAt: REPLAY_PENDING }).where(eq(schema.subscriptions.id, row!.id));
+    await h.db.delete(schema.events);
+    await h.db.insert(schema.appleHistoryImports).values({ id: "ahi_f", projectId: "proj1", appId: APP_ID, trigger: "api", status: "failed", startDate: new Date(NOW - 180 * DAY), endDate: new Date(NOW - DAY), nextAttemptAt: new Date(NOW - DAY) });
+    const [r] = await importAppleTransactions(deps, app, [{ transaction_id: "7700000001", app_user_id: "u-m" }]);
+    expect(r!.active).toBe(false);
+    expect((await subs(h))[0]!.expiredEventAt?.getTime()).toBe(NOW - 160 * DAY);
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION");
+    expect(exp.map((e) => e.eventTimestampMs)).toEqual([NOW - 160 * DAY]);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
   });
 
   it("leaves an import's own mark to the import, and settles one a failed import left after 10 minutes", async () => {

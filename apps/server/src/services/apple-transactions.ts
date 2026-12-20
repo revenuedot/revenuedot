@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { schema } from "@revenuedot/db";
 import type { AppRecord, Deps } from "../context.js";
 import { Codes, RCError } from "../errors.js";
@@ -6,7 +6,7 @@ import { AppleApiClientError, AppleRateLimitError, type AppleEnv } from "../stor
 import { appleApiFor, applePurchaseForTransaction, appleStoreOf } from "../stores/apple/index.js";
 import { fromTransaction } from "../stores/apple/map.js";
 import type { VerifiedPurchase, VerifiedSubscription } from "../stores/types.js";
-import { IMPORT_PENDING, settlePendingChain } from "./expiration.js";
+import { IMPORT_PENDING, settlePendingChain, settleReplayedChains } from "./expiration.js";
 import { applyFromStore, recordPastRefund, recordPastSale } from "./purchases.js";
 
 /**
@@ -68,6 +68,14 @@ export async function importAppleTransactions(deps: Deps, app: AppRecord, items:
   const [open] = await deps.db.select({ id: schema.appleHistoryImports.id }).from(schema.appleHistoryImports)
     .where(and(eq(schema.appleHistoryImports.appId, app.id), inArray(schema.appleHistoryImports.status, ["queued", "running"]))).limit(1);
   if (open) throw new TransactionImportError("busy", "An import of Apple's notification history is running for this app. Try again when it is done.");
+  // What an earlier replay left pending (it failed, or its settle ran out of time) is settled against that run's end date
+  // first, as a new history import does: a live write here would hand such a long-ended chain to the sweep, which would
+  // announce its EXPIRATION now.
+  const [last] = await deps.db.select({ endDate: schema.appleHistoryImports.endDate }).from(schema.appleHistoryImports)
+    .where(eq(schema.appleHistoryImports.appId, app.id)).orderBy(desc(schema.appleHistoryImports.createdAt)).limit(1);
+  const started = Date.now();
+  const left = await settleReplayedChains(deps.db, app.id, last?.endDate ?? null, () => Date.now() - started < 10_000);
+  if (!left.complete) throw new TransactionImportError("busy", "The last import of Apple's notification history is still settling the subscriptions it replayed. Try again in a minute.");
 
   const seen = new Map<string, TransactionItem>();
   for (const it of items) if (!seen.has(it.transaction_id)) seen.set(it.transaction_id, it);
