@@ -52,9 +52,13 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   const problems: Problem[] = [];
   const write = async <T>(fn: () => Promise<T>): Promise<T | null> => (o.dryRun ? null : fn());
 
-  // Apps: matched by store and bundle id / package name; apps without one by store type (and name when several).
+  // Apps: matched by store and bundle id / package name. An app without one matches by name; for stores that have no
+  // such id (Stripe, Paddle, Roku, Test Store), also the only app of that store.
   const rcApps = await rc.apps();
   const ours = await rd.apps();
+  const skippedApps = new Set<string>();
+  // Store ids RevenueCat's apps carry: an id-less app never takes over a RevenueDot app that is another app's.
+  const claimed = new Set(rcApps.map((x) => (appIdentifier(x) ? `${x.type}:${appIdentifier(x)}` : "")).filter(Boolean));
   for (const a of rcApps) {
     const identifier = appIdentifier(a);
     map.apps[a.id] = { id: null, type: a.type, name: a.name, identifier };
@@ -63,9 +67,17 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
       continue;
     }
     const sameType = ours.filter((x) => x.type === a.type);
-    let hit = identifier ? sameType.find((x) => appIdentifier(x) === identifier) : sameType.find((x) => x.name === a.name) ?? (sameType.length === 1 ? sameType[0] : undefined);
+    const free = (x: RcApp) => { const id = appIdentifier(x); return !id || !claimed.has(`${x.type}:${id}`); };
+    let hit = identifier ? sameType.find((x) => appIdentifier(x) === identifier)
+      : sameType.find((x) => x.name === a.name && free(x)) ?? (sameType.length === 1 && !ID_FIELD[a.type] ? sameType[0] : undefined);
     if (hit) report.apps.matched++;
-    else {
+    else if (ID_FIELD[a.type] && !identifier) {
+      // RevenueCat lets an app exist without its bundle id or package name (an app added and never set up); RevenueDot
+      // needs it to create the app. Skip it rather than stop the whole import.
+      addProblem(problems, { kind: "skipped", message: `App "${a.name}" (${a.type}) has no ${ID_FIELD[a.type]} in RevenueCat, so it was not created; its products and purchases are skipped. To bring them over, add the app in RevenueDot with the same name ("${a.name}") and its ${ID_FIELD[a.type]}, then run the import again.` });
+      skippedApps.add(a.id);
+      continue;
+    } else {
       const body: Record<string, unknown> = { name: a.name, type: a.type };
       if (identifier) body[a.type] = { [ID_FIELD[a.type]!]: identifier };
       // Roku's channel id and name and Paddle's sandbox flag are not secret, so they come over too.
@@ -101,6 +113,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   // Products: matched by app and store identifier.
   const ourProducts = await rd.products();
   for (const p of await rc.products()) {
+    if (skippedApps.has(p.app_id)) continue;
     const app = map.apps[p.app_id];
     map.products[p.id] = { id: null, storeIdentifier: p.store_identifier, appId: app?.id ?? null, rcAppId: p.app_id, type: p.type };
     if (!app || !SUPPORTED_APPS.has(app.type)) continue;
