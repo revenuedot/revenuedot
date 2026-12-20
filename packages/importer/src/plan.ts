@@ -24,7 +24,7 @@ export async function buildPlan(rd: RevenueDotClient, o: { to: string; rcProject
     title: "Import the catalog and customers",
     lines: [
       status && status.customers > 0 ? `Done: ${status.customers} customers and ${status.subscriptions} subscriptions are in RevenueDot project ${project.id}.` : `Run: ${importCmd} (it asks for both secret keys)`,
-      "Re-running the same command is safe: it updates what changed and creates nothing twice.",
+      "Re-running the same command is safe: it adds what is new in RevenueCat, creates nothing twice and never undoes a catalog change made in RevenueDot.",
     ],
   });
 

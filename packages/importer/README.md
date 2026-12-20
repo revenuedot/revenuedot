@@ -97,7 +97,7 @@ This prints the cutover steps for your project, with your app ids and URLs fille
 
 1. **Run side by side.** Point App Store Server Notifications at RevenueDot and set each app's forwarding URL to RevenueCat's notification URL, so RevenueCat keeps working. For Google Play, add a second push subscription to your Pub/Sub topic that points at RevenueDot.
 2. **Ship an app update** that sets the SDK's proxy URL to your RevenueDot server (`Purchases.proxyURL` on iOS and Android, `Purchases.setProxyURL` in React Native and Flutter). Your SDK keys stay the same: the import kept them.
-3. **Keep re-running the import** while older app versions still talk to RevenueCat. It is idempotent, so a daily run is safe.
+3. **Keep re-running the import** while older app versions still talk to RevenueCat. It is idempotent, so a daily run is safe, and it never undoes a catalog change you made in RevenueDot (see below).
 4. **Finish:** when verify shows no differences, remove the forwarding URLs, create your webhooks in RevenueDot and turn off RevenueCat's.
 
 Do not add webhooks in RevenueDot before step 4, or both systems will send them for the same purchase.
@@ -111,7 +111,7 @@ Do not add webhooks in RevenueDot before step 4, or both systems will send them 
 | Store credentials | **Not exportable.** The report lists what to re-enter |
 | Products | Matched by app and store product id; archived ones stay archived |
 | Entitlements | Matched by identifier; product attachments added |
-| Offerings and packages | Matched by identifier; metadata, positions, product attachments and the current offering follow RevenueCat |
+| Offerings and packages | Matched by identifier; on the first import, metadata, positions, product attachments and the current offering follow RevenueCat |
 | Customers | First seen and last seen dates, platform, country, app version |
 | Aliases | Every app user id; customers RevenueDot already has under any of them are merged into one |
 | Attributes | With their original update times |
@@ -120,6 +120,8 @@ Do not add webhooks in RevenueDot before step 4, or both systems will send them 
 | Promotional access | As promotional grants for the same entitlements |
 | Revenue history | One row per store transaction, for charts |
 | Targeting rules, experiments, paywalls, integrations | Not yet |
+
+**Re-runs keep your RevenueDot catalog.** Once a project holds an import, a re-run only adds what is new in RevenueCat: apps, products, entitlements and offerings (with their packages) that RevenueDot lacks, plus a new product's entitlement and its place in an existing package that has no product for its app. Nothing RevenueDot already has is renamed, re-ordered, re-attached, archived or made current, and targeting rules are never touched. Objects you deleted in RevenueDot stay deleted when you pass the same `--state` file. The report's notes list each difference from RevenueCat it kept.
 
 ## Google Play purchase tokens
 

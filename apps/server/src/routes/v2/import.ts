@@ -260,8 +260,11 @@ export function importRoutes(r: V2Router, deps: Deps) {
     const subscriptions = await count(db.select({ n: sql<number>`count(*)` }).from(schema.subscriptions).where(eq(schema.subscriptions.projectId, projectId)));
     const pending = await db.select({ app: schema.subscriptions.appId, n: sql<number>`count(*)` }).from(schema.subscriptions)
       .where(and(eq(schema.subscriptions.projectId, projectId), like(schema.subscriptions.storeKey, `${NEEDS_TOKEN}%`))).groupBy(schema.subscriptions.appId);
+    const [project] = await db.select({ importedAt: schema.projects.rcImportAt }).from(schema.projects).where(eq(schema.projects.id, projectId)).limit(1);
     return c.json({
       object: "import_status", customers, subscriptions,
+      // A re-run of the importer reads this to keep the catalog the user has edited since the first import.
+      imported_at: project?.importedAt ? project.importedAt.getTime() : null,
       needs_token_refresh: pending.reduce((a, x) => a + Number(x.n), 0),
       needs_token_refresh_by_app: Object.fromEntries(pending.map((x) => [x.app ?? "unknown", Number(x.n)])),
     });

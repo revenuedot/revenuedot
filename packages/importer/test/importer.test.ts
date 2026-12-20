@@ -110,6 +110,109 @@ describe("revenuedot import", () => {
     expect(await dump(e.h.db)).toEqual(before);
   });
 
+  it("a re-run keeps every catalog change made in RevenueDot after the first import, and adds only what is new in RevenueCat", async () => {
+    e = await setup();
+    await e.run();
+    const env = e;
+    const rd = async (method: string, path: string, json?: unknown) => {
+      const r = await env.h.fetch(`/v2/projects/${env.h.ids.project}${path}`, { method, key: env.h.ids.secretKey, ...(json === undefined ? {} : { json }) });
+      const body = await r.json().catch(() => null);
+      if (r.status >= 300) throw new Error(`${method} ${path}: ${r.status} ${JSON.stringify(body)}`);
+      return body as any;
+    };
+    const db = env.h.db;
+    const offering = async (key: string) => (await db.select().from(schema.offerings)).find((o) => o.lookupKey === key);
+    const product = async (store: string, app = "app_ios") => (await db.select().from(schema.products)).find((p) => p.storeIdentifier === store && p.appId === app)!;
+    const [pro] = await db.select().from(schema.entitlements).where(eq(schema.entitlements.lookupKey, "pro"));
+    const attached = async () => (await db.select().from(schema.entitlementProducts).where(eq(schema.entitlementProducts.entitlementId, pro!.id))).map((x) => x.productId).sort();
+
+    // Decisions made in RevenueDot after the import: a new offering made current (with a placement rule pointing at it),
+    // the sale's metadata and the default offering's packages edited, a product detached, an archived product reactivated,
+    // and an imported offering deleted.
+    const trial = await rd("POST", "/offerings", { lookup_key: "yearly_trial", display_name: "Yearly trial", metadata: { preselected_package: "$rc_annual" } });
+    await rd("POST", `/offerings/${trial.id}`, { is_current: true });
+    await db.insert(schema.targetingRules).values({ id: "trgt_everyone", projectId: env.h.ids.project, name: "Everyone", offeringId: trial.id, placements: { regular: trial.id }, position: 0, state: "active", revision: 1 });
+    const sale = (await offering("sale"))!;
+    await rd("POST", `/offerings/${sale.id}`, { metadata: { discount: 30, headline: "Edited in RevenueDot" } });
+    const def = (await offering("default"))!;
+    const monthly = (await db.select().from(schema.packages)).find((p) => p.offeringId === def.id && p.lookupKey === "$rc_monthly")!;
+    await rd("POST", `/packages/${monthly.id}`, { display_name: "Monthly (edited)", position: 5 });
+    const lifetime = await product("lifetime");
+    await rd("POST", `/entitlements/${pro!.id}/actions/detach_products`, { product_ids: [lifetime.id] });
+    const old = await product("old_monthly");
+    expect(old.state).toBe("inactive");
+    await rd("POST", `/products/${old.id}/actions/unarchive`, {});
+    // RevenueCat keeps its own changes meanwhile: a new product in a new offering it makes current, and other sale metadata.
+    env.rc.model.products.push({ ...env.rc.model.products.find((p) => p.id === "prod_ios_y")!, id: "prod_ios_y2", store_identifier: "pro_annual_2", display_name: "Pro annual 2" });
+    env.rc.model.entitlements.find((x) => x.id === "entl_pro")!.product_ids.push("prod_ios_y2");
+    env.rc.model.offerings.forEach((o) => { o.is_current = false; });
+    env.rc.model.offerings.push({ ...env.rc.model.offerings.find((o) => o.id === "ofrng_sale")!, id: "ofrng_winter", lookup_key: "winter", display_name: "Winter", is_current: true, metadata: { season: "winter" },
+      packages: [{ object: "package", id: "pkge_winter_y", lookup_key: "$rc_annual", display_name: "Annual", position: 0, created_at: T0, products: [{ product_id: "prod_ios_y2", eligibility_criteria: "all" }] }] });
+    env.rc.model.offerings.find((o) => o.id === "ofrng_sale")!.metadata = { discount: 60, headline: "RevenueCat's new headline" };
+    // Deleted last, once nothing points at it.
+    await rd("DELETE", `/offerings/${def.id}`);
+
+    const kept = async () => {
+      expect((await offering("yearly_trial"))!.isCurrent).toBe(true);
+      expect((await db.select().from(schema.offerings)).filter((o) => o.isCurrent).map((o) => o.lookupKey)).toEqual(["yearly_trial"]);
+      expect((await offering("sale"))!.metadata).toEqual({ discount: 30, headline: "Edited in RevenueDot" });
+      expect(await attached()).not.toContain(lifetime.id);
+      expect((await product("old_monthly")).state).toBe("active");
+      const [rule] = await db.select().from(schema.targetingRules).where(eq(schema.targetingRules.id, "trgt_everyone"));
+      expect(rule).toMatchObject({ offeringId: trial.id, placements: { regular: trial.id }, state: "active", revision: 1 });
+    };
+
+    // A dry run shows what a re-run adds, and names each difference it keeps.
+    const before = await dump(db);
+    const dry = await env.run({ dryRun: true, publicKeys: false });
+    expect(dry.catalogKeptExisting).toBe(true);
+    expect(dry.catalog.offerings).toEqual({ created: 1, matched: 1, updated: 0 });
+    expect(dry.catalog.products).toEqual({ created: 1, matched: 9, updated: 0 });
+    const notes = dry.problems.filter((p) => p.kind === "note").map((p) => p.message);
+    expect(notes).toEqual(expect.arrayContaining([
+      "RevenueDot's current offering is yearly_trial, RevenueCat's is winter; kept RevenueDot's.",
+      "Offering sale: its name or metadata differ from RevenueCat; kept RevenueDot's. A re-run never changes an offering RevenueDot already has.",
+      "Offering default was deleted in RevenueDot after an earlier import, so it stays deleted.",
+      "Product old_monthly (Scanner iOS) is archived in RevenueCat and active in RevenueDot; kept RevenueDot's.",
+      "Entitlement pro: RevenueCat attaches 1 product(s) RevenueDot's does not; kept RevenueDot's.",
+    ]));
+    expect(formatReport(dry)).toContain("Already imported before: only what is new in RevenueCat is added");
+    expect(await dump(db)).toEqual(before);
+
+    // The re-run with the same state file adds RevenueCat's new product and offering and changes nothing else.
+    const again = await env.run();
+    expect(again.catalog.offerings).toEqual({ created: 1, matched: 1, updated: 0 });
+    await kept();
+    expect(await offering("default")).toBeUndefined();
+    const winter = (await offering("winter"))!;
+    expect(winter).toMatchObject({ isCurrent: false, metadata: { season: "winter" } });
+    const y2 = await product("pro_annual_2");
+    expect(await attached()).toContain(y2.id); // a new product gets its entitlement, so its buyers get access
+    const [winterPkg] = await db.select().from(schema.packages).where(eq(schema.packages.offeringId, winter.id));
+    expect((await db.select().from(schema.packageProducts).where(eq(schema.packageProducts.packageId, winterPkg!.id))).map((x) => x.productId)).toEqual([y2.id]);
+
+    // --ids (no state file written) and a run with another state file keep the same decisions: RevenueDot says it was imported.
+    const settled = await dump(db);
+    await env.run({ ids: ["user_apple"] });
+    expect((await dump(db)).offerings).toEqual(settled.offerings);
+    await kept();
+    const other = join(mkdtempSync(join(tmpdir(), "rd-import-")), "other-state.json");
+    await env.run({ statePath: other, publicKeys: false });
+    await kept();
+    // Without the earlier state file a deletion cannot be told from an offering new in RevenueCat, so it comes back (not current).
+    expect((await offering("default"))!.isCurrent).toBe(false);
+    expect((await offering("winter"))!.isCurrent).toBe(false);
+  });
+
+  it("a first import into a project that already has offerings still makes RevenueCat's current offering current", async () => {
+    e = await setup();
+    // The harness project starts with a current "default" offering and no import.
+    expect((await e.h.db.select().from(schema.offerings)).find((o) => o.isCurrent)!.lookupKey).toBe("default");
+    const r = await e.run();
+    expect(r.catalogKeptExisting).toBe(false);
+    expect((await e.h.db.select().from(schema.offerings)).filter((o) => o.isCurrent).map((o) => o.lookupKey)).toEqual(["sale"]);
+  });
+
   it("waits out 429 rate limits for the time in Retry-After", async () => {
     e = await setup();
     e.rc.rateLimit("/v2/projects/{project_id}/customers", 2, 3);
