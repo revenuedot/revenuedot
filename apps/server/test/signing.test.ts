@@ -332,6 +332,23 @@ describe("signed responses from the server", () => {
     expect(verifyAs(current, new Uint8Array())).toEqual({ ok: true });
   });
 
+  it("signs the remote config fallback (GET) over its JSON body, without a nonce, as both SDKs verify it", async () => {
+    h = await harness();
+    const keys = await generateSigningKeyPair();
+    const call = serverWith(keys.privateKey);
+    const now = h.now();
+    // A static signature on this path (needsNonceForSigning false): no nonce and no headers hash
+    // (purchases-ios HTTPRequest+Signing.swift), the default X-Is-Sandbox header and an empty ETag. Android sends neither header.
+    const ios = await call({ path: "/v1/config/app", headers: { "X-Is-Sandbox": "true", "X-RevenueCat-ETag": "" } });
+    expect(ios.res.status).toBe(200);
+    expect(ios.res.headers.get("content-type")).toMatch(/^application\/json/);
+    expect(JSON.parse(new TextDecoder().decode(ios.body))).toMatchObject({ domain: "app", active_topics: ["sources", "ui_config", "workflows"] });
+    expect(check(ios, keys.publicKey, {}, now)).toEqual({ ok: true });
+    expect(check(ios, keys.publicKey, { body: new Uint8Array() }, now)).toEqual({ ok: false, reason: "payload_signature_mismatch" });
+    const android = await call({ path: "/v1/config/app" });
+    expect(check(android, keys.publicKey, {}, now)).toEqual({ ok: true });
+  });
+
   it("fails verification for a tampered body, another nonce, another path, another key and a wrong root key", async () => {
     h = await harness();
     const keys = await generateSigningKeyPair();
