@@ -59,6 +59,8 @@ interface Opts {
   pending?: PendingCatalog | null;
   /** Called before each object this run creates, so the state file can list it until the catalog step finishes. */
   onCreated?: (kind: keyof PendingCatalog, rcId: string) => void | Promise<void>;
+  /** Called when RevenueDot refused such a create, so nothing was made and the state file stops listing it. */
+  onRefused?: (kind: keyof PendingCatalog, rcId: string) => void | Promise<void>;
 }
 
 /**
@@ -80,9 +82,15 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   // (the state file lists it as pending); what that run left out (attachments, packages, archiving) is finished now.
   const pending = (kind: keyof PendingCatalog, rcId: string) => keep && !!o.pending?.[kind]?.includes(rcId);
   // Recorded before the request: a create whose answer is lost (and whose retry then meets "already exists") is still known.
+  // A refusal (4xx other than 409) created nothing, so the record is dropped again.
   const created = async <T>(kind: keyof PendingCatalog, rcId: string, fn: () => Promise<T>): Promise<T | null> => {
     if (!o.dryRun) await o.onCreated?.(kind, rcId);
-    return write(fn);
+    try {
+      return await write(fn);
+    } catch (e) {
+      if (e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 409) await o.onRefused?.(kind, rcId);
+      throw e;
+    }
   };
 
   // Apps: matched by store and bundle id / package name. An app without one matches by name; for stores that have no

@@ -103,6 +103,10 @@ export async function runImport(o: ImportOptions): Promise<ImportReport> {
       if (!p[kind].includes(rcId)) p[kind].push(rcId);
       save();
     },
+    onRefused: (kind, rcId) => {
+      const p = state!.catalogPending;
+      if (p) { p[kind] = p[kind].filter((x) => x !== rcId); save(); }
+    },
   });
   state.catalog = { ...catalog.map, done: true };
   delete state.catalogPending;

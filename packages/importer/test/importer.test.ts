@@ -303,6 +303,13 @@ describe("revenuedot import", () => {
     await env.run({ publicKeys: false });
     expect(await env.h.db.select().from(schema.packages).where(eq(schema.packages.offeringId, made!.id))).toHaveLength(1);
     expect(loadState(env.statePath)!.catalogPending).toBeUndefined();
+
+    // A create RevenueDot refuses made nothing, so it is not left pending (an offering made by hand later stays the user's).
+    env.rc.model.offerings.push({ ...sale, id: "ofrng_autumn", lookup_key: "autumn", display_name: "Autumn", is_current: false, packages: [] });
+    const refusing: typeof base = async (url, init) =>
+      init?.method === "POST" && new URL(url).pathname.endsWith("/offerings") ? new Response(JSON.stringify({ type: "parameter_error", message: "no" }), { status: 422, headers: { "content-type": "application/json" } }) : base(url, init);
+    await expect(env.run({ targetHttp: { fetch: refusing, sleep: async () => {} }, publicKeys: false })).rejects.toThrow(/422/);
+    expect(loadState(env.statePath)!.catalogPending?.offerings ?? []).not.toContain("ofrng_autumn");
   });
 
   it("stops when RevenueDot cannot say whether the project was imported, instead of treating it as new", async () => {
