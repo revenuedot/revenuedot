@@ -505,7 +505,7 @@ export function setupRoutes(r: V2Router, deps: Deps) {
     let d = queued;
     if (deps.fetch || deps.kick) {
       const fetchImpl = deps.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
-      d = (await deliverOneNow(db, queued.id, fetchImpl, now)) ?? queued;
+      d = (await deliverOneNow(db, queued.id, fetchImpl, now, undefined, deps.edition === "cloud")) ?? queued;
     }
     const status = apiDeliveryStatus(d.status);
     if (status === "pending") deps.kick?.();

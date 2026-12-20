@@ -3,6 +3,7 @@ import { z } from "zod";
 import { newId } from "@revenuedot/core";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
+import { webhookUrlProblem } from "../../services/webhooks.js";
 import { body, notFound, paginate, paramError, scope, type V2Router } from "./common.js";
 
 /** RevenueCat's v2 event type names (lower case). We store the webhook payload names (upper case). */
@@ -61,6 +62,13 @@ export function integrationRoutes(r: V2Router, deps: Deps) {
     const [a] = await db.select({ id: schema.apps.id }).from(schema.apps).where(and(eq(schema.apps.projectId, projectId), eq(schema.apps.id, appId))).limit(1);
     if (!a) throw paramError("app_id does not match an app in this project.", "app_id");
   };
+  // The server POSTs to this URL and shows the answer in the delivery log, so it may not point at the server's own
+  // network: metadata addresses never, private and loopback ones only on a self-hosted server (services/outbound.ts).
+  const checkUrl = (u: string | undefined) => {
+    if (u === undefined) return;
+    const problem = webhookUrlProblem(u, deps.edition === "cloud");
+    if (problem) throw paramError(`url ${problem}.`, "url");
+  };
   const types = (t: readonly string[] | undefined) => (t === undefined ? undefined : t.length ? t.map((x) => x.toUpperCase()) : null);
 
   r.get(P, scope("project_configuration:integrations:read"), async (c) => {
@@ -70,6 +78,7 @@ export function integrationRoutes(r: V2Router, deps: Deps) {
 
   r.post(P, scope("project_configuration:integrations:read_write"), async (c) => {
     const b = await body(c, Create);
+    checkUrl(b.url);
     const projectId = c.get("projectId");
     await checkApp(projectId, b.app_id);
     const [row] = await db.insert(schema.webhooks).values({
@@ -84,6 +93,7 @@ export function integrationRoutes(r: V2Router, deps: Deps) {
   r.post(`${P}/:webhook_integration_id`, scope("project_configuration:integrations:read_write"), async (c) => {
     const w = await find(c.get("projectId"), c.req.param("webhook_integration_id"));
     const b = await body(c, Update);
+    checkUrl(b.url);
     await checkApp(w.projectId, b.app_id);
     const et = types(b.event_types);
     const [row] = await db.update(schema.webhooks).set({

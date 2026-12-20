@@ -139,7 +139,7 @@ export async function tick(db: DB, now: Date, fetchImpl: typeof fetch = fetch, o
     try { gate = await runGate({ db, now, mailer: opts.mailer, publicUrl: opts.publicUrl, config: opts.billing ?? null, holdOnly: opts.edition !== "cloud" }); } catch (e) { console.error("tick: go-live gate failed", e); }
   }
   const skip = gated ? (eventId: SQLWrapper) => pausedEvent(eventId, now) : undefined;
-  const sent = await deliverDue(db, fetchImpl, now, 50, 20_000, opts.signal, skip);
+  const sent = await deliverDue(db, fetchImpl, now, 50, 20_000, opts.signal, skip, opts.strictUrls);
   // Draining (SIGTERM): the long steps below (integrations, exports, AdMob, full exports and moves) wait for the next run.
   const draining = () => opts.signal?.aborted === true;
   // A bad REVENUEDOT_ENCRYPTION_KEY leaves deliveries and exports queued (not failed) until the key is fixed.
