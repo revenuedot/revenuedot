@@ -24,7 +24,9 @@ const notReplaying = (appId: AnyColumn | SQL): SQL =>
  * integrations; `at` dates the event when the period ended (the row is written `now`).
  */
 export async function recordExpiration(db: DB, s: typeof subscriptions.$inferSelect, now: Date, opts: { deliver?: boolean; at?: Date } = {}) {
-  const [customer] = await db.select().from(customers).where(eq(customers.id, s.customerId));
+  // The chain's owner as stored now: a receipt post may have merged the owner the caller read into another customer.
+  const [current] = await db.select({ customerId: subscriptions.customerId }).from(subscriptions).where(eq(subscriptions.id, s.id));
+  const [customer] = await db.select().from(customers).where(eq(customers.id, current?.customerId ?? s.customerId));
   if (!customer) return;
   const aliases = await db.select({ a: customerAliases.appUserId }).from(customerAliases).where(eq(customerAliases.customerId, customer.id));
   const appUserId = aliases.find((a) => !a.a.startsWith("$RCAnonymousID:"))?.a ?? customer.originalAppUserId;
