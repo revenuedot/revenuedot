@@ -1,5 +1,5 @@
 {
-  "id": "72f35842-9cac-4aa0-a217-7cd5e82fd424",
+  "id": "e08b0cc5-5d37-490b-81e8-23258bcf9f4c",
   "prevId": "11f6bd91-5785-4279-be19-da7b2452ed6d",
   "version": "7",
   "dialect": "postgresql",
@@ -12425,6 +12425,33 @@
           ],
           "isUnique": false,
           "where": "\"subscriptions\".\"store\" IN ('app_store', 'mac_app_store') AND \"subscriptions\".\"is_sandbox\" = false",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "subscriptions_store_tx": {
+          "name": "subscriptions_store_tx",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "store",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "store_transaction_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

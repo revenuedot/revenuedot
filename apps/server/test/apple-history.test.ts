@@ -493,6 +493,26 @@ describe("importing history: what review found", () => {
     });
   }
 
+  it("records a comeback's lapse once when the receipt and Apple's notification arrive together", async () => {
+    const p1 = transaction({ transactionId: "9400000001", purchaseDate: NOW - 30 * DAY + HOUR, originalPurchaseDate: NOW - 30 * DAY + HOUR, expiresDate: NOW + HOUR, signedDate: NOW - 30 * DAY + HOUR });
+    const mock = mockApple({ history: [await note("SUBSCRIBED", "INITIAL_BUY", p1, NOW - 30 * DAY + HOUR), ...(await history()).slice(0, 3)], rateLimitOnce: 2 });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await queueAppleHistoryImport(deps, await app(h), "api");
+    await processAppleHistoryImports(deps, h.now());
+    const p2 = transaction({ transactionId: "9400000002", originalTransactionId: "9400000001", originalPurchaseDate: NOW - 30 * DAY + HOUR, purchaseDate: NOW + 4 * HOUR, expiresDate: NOW + 30 * DAY, signedDate: NOW + 4 * HOUR });
+    h.setNow(NOW + 4 * HOUR);
+    const [a, b] = await Promise.all([
+      h.notify(await notificationBody(pki, "SUBSCRIBED", "RESUBSCRIBE", p2, renewalInfo({ originalTransactionId: "9400000001" }), { signedDate: h.now().getTime() })),
+      h.postReceipt("$RCAnonymousID:94000000000000000000000000000001", await signJws(p2, pki)),
+    ]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const exp = (await h.db.select().from(schema.events)).filter((e) => e.type === "EXPIRATION" && (e.payload as any).event.original_transaction_id === "9400000001");
+    expect(exp).toHaveLength(1);
+  });
+
   it("records a replayed refund decline Refund Control never saw, and never overwrites an outcome", async () => {
     const r = transaction({ transactionId: "8600000001", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });
     const s2 = transaction({ transactionId: "8600000011", purchaseDate: T0, originalPurchaseDate: T0, expiresDate: T0 + 30 * DAY, signedDate: T0 });

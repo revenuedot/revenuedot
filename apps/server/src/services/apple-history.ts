@@ -192,13 +192,13 @@ export async function workRun(deps: Deps, runId: string, now: Date, budgetMs: nu
     await save(settled.complete ? { status: "done", finishedAt: deps.now(), nextAttemptAt: deps.now() } : { nextAttemptAt: deps.now() });
     return work;
   } catch (e) {
-    await failed(db, run, e, deps.now());
+    await failed(db, run, e, deps.now(), () => timeLeft() > 1000);
     return work;
   }
 }
 
 /** Decides what an error means for the run: wait for Apple's rate limit, retry later, or give up. */
-async function failed(db: DB, started: HistoryImport, e: unknown, now: Date) {
+async function failed(db: DB, started: HistoryImport, e: unknown, now: Date, more: () => boolean = () => true) {
   const save = (set: RunUpdate) => db.update(H).set(set).where(eq(H.id, started.id));
   // The row as this tick left it (pages it applied reset `attempts`; it may hold a newer pagination token).
   const [run] = await db.select().from(H).where(eq(H.id, started.id));
@@ -216,8 +216,9 @@ async function failed(db: DB, started: HistoryImport, e: unknown, now: Date) {
   const final = (e instanceof RCError && e.code === Codes.INVALID_APPLE_SUBSCRIPTION_KEY) || e instanceof AppleApiClientError || run.attempts + 1 >= MAX_ATTEMPTS;
   if (!(e instanceof RCError) && !(e instanceof AppleApiClientError)) console.error(`apple history import ${run.id}`, e);
   if (final) {
-    // A failed run still settles what it replayed, so the expiry sweep never announces those periods late.
-    await settleReplayedChains(db, run.appId, run.endDate, () => true).catch((x) => console.error(`apple history import ${run.id}: settling failed`, x));
+    // A failed run still settles what it replayed, within the tick's budget; what is left the tick settles as orphans
+    // (services/expiration.ts settleOrphanedPending) once the run is no longer open.
+    await settleReplayedChains(db, run.appId, run.endDate, more).catch((x) => console.error(`apple history import ${run.id}: settling failed`, x));
     await save({ status: "failed", lastError: message, finishedAt: now });
     return;
   }

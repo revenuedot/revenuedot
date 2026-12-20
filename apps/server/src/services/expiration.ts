@@ -58,6 +58,7 @@ export async function settleReplayedChains(db: DB, appId: string | null, before:
     const batch = await db.select().from(S).where(and(appId ? eq(S.appId, appId) : sql`true`, eq(S.expiredEventAt, REPLAY_PENDING))).limit(200);
     if (!batch.length) return { count, complete: true };
     for (const s of batch) {
+      if (!more()) return { count, complete: false };
       const end = s.gracePeriodExpiresDate && s.expiresDate && s.gracePeriodExpiresDate > s.expiresDate ? s.gracePeriodExpiresDate : s.expiresDate;
       const history = !!end && !s.refundedAt && end <= (before ?? now);
       await db.transaction(async (tx) => {

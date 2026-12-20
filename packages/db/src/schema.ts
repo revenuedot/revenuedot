@@ -424,6 +424,8 @@ export const subscriptions = pgTable("subscriptions", {
 }, (t) => [uniqueIndex("subscriptions_store_key").on(t.projectId, t.store, t.storeKey), index("subscriptions_customer").on(t.customerId), index("subscriptions_project_updated").on(t.projectId, t.updatedAt, t.id),
   // The App Store reconcile's candidates: production App Store chains by the end of their period.
   index("subscriptions_apple_expiry").on(t.expiresDate).where(sql`${t.store} IN ('app_store', 'mac_app_store') AND ${t.isSandbox} = false`),
+  // A chain by any of its transactions (imported-chain adoption, which a history replay runs for every notification).
+  index("subscriptions_store_tx").on(t.projectId, t.store, t.storeTransactionId),
   // Periods an App Store history replay wrote and has not settled yet (expired_event_at = the epoch: services/expiration.ts).
   index("subscriptions_replay_pending").on(t.appId).where(sql`${t.expiredEventAt} = '1970-01-01T00:00:00Z'::timestamptz`)]);
 

@@ -197,9 +197,15 @@ async function applySubscription(db: DB, poster: CustomerRow, p: Extract<Verifie
       deliver = !run ? false : pendingEnd > run.endDate ? true : run.cursor && run.cursor >= pendingEnd ? false : null;
     }
     if (deliver !== null) {
-      const [claimed] = await db.update(subscriptions).set({ expiredEventAt: pendingEnd }).where(and(eq(subscriptions.id, existing.id), unmarked)).returning({ id: subscriptions.id });
-      // Recorded for the chain's owner now: a receipt post may just have merged the replay's anonymous owner away.
-      if (claimed) await recordExpiration(db, { ...existing, customerId: owner.id }, ctx.now, { deliver, at: pendingEnd });
+      // One request records it: the claim needs the period it read to still be stored (a receipt and Apple's notification
+      // for the same comeback can run at once), and the mark and the event commit together.
+      const lapsed = { ...existing, customerId: owner.id };
+      await db.transaction(async (tx) => {
+        const [claimed] = await tx.update(subscriptions).set({ expiredEventAt: pendingEnd })
+          .where(and(eq(subscriptions.id, existing.id), eq(subscriptions.purchaseDate, existing.purchaseDate), unmarked)).returning({ id: subscriptions.id });
+        // Recorded for the chain's owner now: a receipt post may just have merged the replay's anonymous owner away.
+        if (claimed) await recordExpiration(tx as unknown as DB, lapsed, ctx.now, { deliver, at: pendingEnd });
+      });
     }
   }
   const subId = existing?.id ?? newId("sub_", 16);
