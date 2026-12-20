@@ -3,7 +3,9 @@ import { createHash, createPublicKey, randomBytes, verify as edVerify } from "no
 import { harness, type Harness } from "../../../packages/contract/src/harness.js";
 import { createApp } from "../src/app.js";
 import { defaultStores } from "../src/stores/index.js";
-import { generateSigningKeyPair, publicKeyFromSeed, ResponseSigner } from "../src/services/signing.js";
+import { Hono } from "hono";
+import { generateSigningKeyPair, publicKeyFromSeed, ResponseSigner, responseSigning } from "../src/services/signing.js";
+import { container } from "../src/services/remote-config.js";
 
 /**
  * Contract tests for response signing ("Trusted Entitlements" in the RevenueCat SDKs).
@@ -291,6 +293,43 @@ describe("signed responses from the server", () => {
 
     // Browsers may read the signature header.
     expect(ios.res.headers.get("Access-Control-Expose-Headers")).toContain("X-Signature");
+  });
+
+  it("signs remote config the way the SDK verifies it: element 0's payload, no request-body hash", async () => {
+    const keys = await generateSigningKeyPair();
+    const now = new Date("2026-12-20T00:00:00Z");
+    const config = new TextEncoder().encode('{"workflows":{}}');
+    const blob = new TextEncoder().encode("blob bytes that are not signed");
+    const app = new Hono();
+    app.use("/v1/*", responseSigning(new ResponseSigner(keys.privateKey, { now: () => now }), () => now));
+    app.post("/v1/config/:domain", async (c) => (c.req.header("x-test-empty") ? c.body(null, 204)
+      : new Response(await container([config, blob]) as unknown as BodyInit, { headers: { "content-type": "application/x-rc-format" } })));
+    const send = async (headers: Record<string, string> = {}) => {
+      const n = nonce();
+      const res = await app.fetch(new Request("http://localhost/v1/config/app", { method: "POST", body: JSON.stringify({ manifest: null }),
+        // iOS sends X-Headers-Hash on every request (X-Is-Sandbox is a default header) and checks it; Android sends neither.
+        headers: { Authorization: "Bearer appl_testkey123", "X-Nonce": n, "content-type": "application/json", "X-Post-Params-Hash": "manifest:sha256:00ff",
+          "X-Is-Sandbox": "true", "X-Headers-Hash": headersHashHeader([["X-Is-Sandbox", "true"]]), ...headers } }));
+      return { res, n, body: new Uint8Array(await res.arrayBuffer()) };
+    };
+    const headersHash = headersHashHeader([["X-Is-Sandbox", "true"]]);
+    const verifyAs = (r: Awaited<ReturnType<typeof send>>, body: Uint8Array, postParamsHash?: string, hh: string | undefined = headersHash) => verifySignature({
+      signature: r.res.headers.get("X-Signature"), rootPublicKey: keys.publicKey, now, apiKey: "appl_testkey123", nonce: r.n, path: "/v1/config/app",
+      postParamsHash, headersHash: hh, requestTime: r.res.headers.get("X-RevenueCat-Request-Time") ?? "", body,
+    });
+    const full = await send();
+    expect(full.res.status).toBe(200);
+    // The whole container goes out unchanged; the signature covers only the configuration element, without the body hash.
+    expect(full.body.length).toBeGreaterThan(config.length + blob.length);
+    expect(verifyAs(full, config)).toEqual({ ok: true });
+    expect(verifyAs(full, full.body)).toEqual({ ok: false, reason: "payload_signature_mismatch" });
+    expect(verifyAs(full, config, "manifest:sha256:00ff")).toEqual({ ok: false, reason: "payload_signature_mismatch" });
+    // The headers hash stays in the message (iOS checks it).
+    expect(verifyAs(full, config, undefined, "")).toEqual({ ok: false, reason: "payload_signature_mismatch" });
+    // 204 (the SDK's manifest is current): an empty payload, still without the body hash.
+    const current = await send({ "x-test-empty": "1" });
+    expect(current.res.status).toBe(204);
+    expect(verifyAs(current, new Uint8Array())).toEqual({ ok: true });
   });
 
   it("fails verification for a tampered body, another nonce, another path, another key and a wrong root key", async () => {
