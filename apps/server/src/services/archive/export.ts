@@ -234,7 +234,7 @@ async function membersOf(db: DB, projectId: string) {
 /** The manifest: format, schema, project, every table with its files and checksum, secrets, and what is left out. */
 async function finishManifest(rt: ArchiveRuntime, run: ExportRow, tables: ArchiveTableEntry[]) {
   const [project] = await rt.db.select().from(schema.projects).where(eq(schema.projects.id, run.projectId));
-  const apps = await rt.db.select({ id: schema.apps.id, name: schema.apps.name, type: schema.apps.type, public_key: schema.apps.publicKey }).from(schema.apps).where(eq(schema.apps.projectId, run.projectId));
+  const apps = await rt.db.select({ id: schema.apps.id, name: schema.apps.name, type: schema.apps.type, public_key: schema.apps.publicKey, legacy_public_keys: schema.apps.legacyPublicKeys }).from(schema.apps).where(eq(schema.apps.projectId, run.projectId));
   const [domain] = await rt.db.select({ slug: schema.webDomains.slug, custom: schema.webDomains.customDomain }).from(schema.webDomains).where(eq(schema.webDomains.projectId, run.projectId));
   const [verified] = await rt.db.select({ slug: schema.verifiedPages.slug }).from(schema.verifiedPages).where(eq(schema.verifiedPages.projectId, run.projectId));
   const secretColumns = [...tableInfos().values()].flatMap((t) => Object.keys(t.secrets ?? {}).map((c) => `${t.name}.${c}`));

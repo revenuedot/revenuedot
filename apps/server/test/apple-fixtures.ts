@@ -223,7 +223,7 @@ export interface AppleHarness {
 }
 
 export const APP_ID = "app_ios";
-const KEY = "appl_testkey123";
+export const KEY = "appl_testkey123";
 
 export async function appleHarness(o: { credentials?: Record<string, unknown>; fetch?: FetchFn; forwardUrl?: string; bundleId?: string | null; apiUrl?: string } = {}): Promise<AppleHarness> {
   const { db, close } = await openTestDb();
