@@ -291,6 +291,7 @@ export function formatVerify(r: VerifyReport): string {
     ...(r.customers.notListedByRevenueCat ? [`  Not listed by RevenueCat ${r.customers.notListedByRevenueCat} RevenueCat customers its customer list leaves out, found by id and checked`] : []),
     `  Active subscriptions  RevenueCat ${r.activeSubscriptions.revenuecat}, RevenueDot ${r.activeSubscriptions.revenuedot}`,
     `  Active entitlements   RevenueCat ${r.activeEntitlements.revenuecat}, RevenueDot ${r.activeEntitlements.revenuedot}`,
+    ...(r.warnings?.length ? ["", "Warnings", ...r.warnings.map((w) => `  - ${w}`)] : []),
   ];
   if (r.mismatches.length) {
     out.push("", "Differences");

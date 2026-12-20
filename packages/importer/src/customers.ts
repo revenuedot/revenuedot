@@ -98,25 +98,30 @@ export async function importCustomers(rc: RevenueCatClient, rd: RevenueDotClient
     return { googleWithoutToken };
   }
   if (!s.walked) {
+    // RevenueCat's next-page cursor, not the last listed id: the two differ for customers listed under another id.
+    const cursors = new Set<string>();
     for (;;) {
       const page = await rc.customersPage(s.after, o.pageSize ?? DEFAULT_PAGE_SIZE);
       let items = page.items;
       if (o.limit !== undefined) items = items.slice(0, Math.max(0, o.limit - seen));
       if (!items.length) break;
       await importIds(items.map((c) => c.id));
-      s.after = items[items.length - 1]!.id;
+      const whole = items.length === page.items.length;
+      s.after = whole && page.cursor ? page.cursor : items[items.length - 1]!.id;
       seen += items.length;
       if (!o.dryRun) o.save();
       report();
       if (!page.next || (o.limit !== undefined && seen >= o.limit)) break;
+      if (cursors.has(s.after)) { o.log("RevenueCat's customer list looped (a cursor came back); the catch-up below imports what the walk missed."); break; }
+      cursors.add(s.after);
     }
   }
   const finished = o.limit === undefined;
   if (finished && !o.dryRun) {
     s.walked = true;
     o.save();
-    const rcIds = await revenueCatIds(rc, (n) => o.progress(`catch-up: listing RevenueCat customers, ${n} so far`));
-    const rdIds = await revenueDotIds(rd, (n) => o.progress(`catch-up: listing RevenueDot customers, ${n} so far`));
+    const rcIds = await revenueCatIds(rc, (n) => o.progress(`catch-up: listing RevenueCat customers, ${n} so far`), (why) => o.log(`Catch-up: RevenueCat's customer list ${why}.`));
+    const rdIds = await revenueDotIds(rd, (n) => o.progress(`catch-up: listing RevenueDot customers, ${n} so far`), (why) => o.log(`Catch-up: RevenueDot's customer list ${why}.`));
     const candidates = [...rcIds].filter((id) => !rdIds.has(id));
     // RevenueDot lists a merged customer under one id; the others are aliases it still finds.
     const missing = (await pool(candidates, o.concurrency, async (id) => {

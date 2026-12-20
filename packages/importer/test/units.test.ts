@@ -3,7 +3,7 @@
 // Docs: https://revenuedot.app/docs/migrate
 import { describe, expect, it } from "vitest";
 import { HttpError, TimeoutError, pool, requestJson, retryAfterMs } from "../src/http.js";
-import { RevenueCatClient } from "../src/revenuecat.js";
+import { RevenueCatClient, cursorOf } from "../src/revenuecat.js";
 import { parseTokenCsv, toImportCustomer } from "../src/convert.js";
 import { emptyCatalog } from "../src/state.js";
 import { MAX_STALE_PAGES, listCustomerIds } from "../src/verify.js";
@@ -64,6 +64,13 @@ describe("RevenueCatClient", () => {
     expect(rc.nextUrl(null)).toBeNull();
     expect(() => rc.nextUrl("https://evil.example.com/v2/x")).toThrow(/another host/);
   });
+
+  it("reads the next page's cursor from next_page, which can be another id than the last listed one", () => {
+    expect(cursorOf("https://api.revenuecat.com/v2/projects/p/customers?limit=50&starting_after=%24RCAnonymousID%3Aab12")).toBe("$RCAnonymousID:ab12");
+    expect(cursorOf("/v2/projects/p/customers?starting_after=user_1")).toBe("user_1");
+    expect(cursorOf("https://api.revenuecat.com/v2/projects/p/customers?limit=50")).toBeNull();
+    expect(cursorOf(null)).toBeNull();
+  });
 });
 
 describe("listCustomerIds", () => {
@@ -75,13 +82,25 @@ describe("listCustomerIds", () => {
     expect(seen).toEqual([null, "b", "c"]);
   });
 
+  it("follows each page's cursor when it differs from the last id", async () => {
+    const pages: Record<string, { ids: string[]; more: boolean; cursor?: string }> = { "": { ids: ["a", "b"], more: true, cursor: "$anon_b" }, $anon_b: { ids: ["c"], more: false } };
+    const seen: (string | null)[] = [];
+    const stops: string[] = [];
+    const ids = await listCustomerIds(async (after) => { seen.push(after); return pages[after ?? ""]!; }, undefined, (why) => stops.push(why));
+    expect([...ids]).toEqual(["a", "b", "c"]);
+    expect(seen).toEqual([null, "$anon_b"]);
+    expect(stops).toEqual([]);
+  });
+
   it("stops when a cursor comes back instead of looping forever", async () => {
     // After "d" the list answers the same page again and again, still with a next page.
     const pages: Record<string, { ids: string[]; more: boolean }> = { "": { ids: ["a", "b"], more: true }, b: { ids: ["c", "d"], more: true }, d: { ids: ["c", "d"], more: true } };
     let calls = 0;
-    const ids = await listCustomerIds(async (after) => { calls++; if (calls > 50) throw new Error("looped"); return pages[after ?? ""]!; });
+    const stops: string[] = [];
+    const ids = await listCustomerIds(async (after) => { calls++; if (calls > 50) throw new Error("looped"); return pages[after ?? ""]!; }, undefined, (why) => stops.push(why));
     expect([...ids]).toEqual(["a", "b", "c", "d"]);
     expect(calls).toBe(3);
+    expect(stops).toEqual(["the list looped (a cursor came back), so it stopped at 4 ids and may be incomplete"]);
   });
 
   it("stops after MAX_STALE_PAGES pages in a row with no new id, even when every cursor is new", async () => {

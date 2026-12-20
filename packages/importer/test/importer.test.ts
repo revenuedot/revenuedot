@@ -242,6 +242,21 @@ describe("revenuedot import", () => {
     expect(v.mismatches.map((x) => [x.customer, x.kind])).toEqual([["user_apple", "entitlement_expiry"]]);
   });
 
+  it("walks RevenueCat's customer list by its own next-page cursor, which can name a customer by another id", async () => {
+    e = await setup();
+    e.rc.maxPage = 4;
+    // Like RevenueCat (ChatPub, 2026-12-20): the cursor is a customer's original anonymous id, not the listed id. A walk
+    // by the last listed id starts over from the first page forever.
+    e.rc.customerCursor = (c) => `$RCAnonymousID:${c.id}`;
+    const r = await e.run();
+    expect(r.customers).toMatchObject({ pass: 1, imported: 14, complete: true });
+    expect(r.customers.caughtUp ?? 0).toBe(0);
+    const v = await verify(e);
+    expect(v.customers).toMatchObject({ revenuecat: 14, revenuedot: 14, missingInRevenueDot: 0 });
+    expect(v.mismatches).toEqual([]);
+    expect(v.warnings).toBeUndefined();
+  });
+
   it("a customer RevenueCat's list order moves behind the cursor during the walk is imported by the catch-up", async () => {
     e = await setup();
     const m = e.rc.model;

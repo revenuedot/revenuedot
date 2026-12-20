@@ -3,6 +3,12 @@
 // Docs: https://revenuedot.app/docs/migrate
 import { HttpError, requestJson, type HttpOptions } from "./http.js";
 
+/** The `starting_after` of a `next_page` URL, or null. */
+export function cursorOf(next: string | null | undefined): string | null {
+  if (!next) return null;
+  try { return new URL(next, "https://api.revenuecat.com").searchParams.get("starting_after"); } catch { return null; }
+}
+
 /** The fields of RevenueCat's API v2 objects the importer reads (all timestamps are ms since epoch). */
 export interface RcList<T> { object: "list"; items: T[]; next_page?: string | null; url?: string }
 export interface RcApp {
@@ -109,8 +115,14 @@ export class RevenueCatClient {
   packages(offeringId: string) { return this.all<RcPackage>(`/offerings/${encodeURIComponent(offeringId)}/packages`, { expand: "items.product" }); }
   packageProducts(packageId: string) { return this.all<{ product: RcProduct; eligibility_criteria: string }>(`/packages/${encodeURIComponent(packageId)}/products`); }
 
-  customersPage(after: string | null, limit = 100) {
-    return this.page<RcCustomer>("/customers", { limit, starting_after: after ?? undefined });
+  /**
+   * One page of customers. `cursor` is the `starting_after` of RevenueCat's own `next_page`: it can name a customer by
+   * another id (such as its original anonymous id) instead of the last listed id, and walking on by the last id then
+   * reads earlier pages again forever (ChatPub, 2026-12-20: 4,848 customers listed over and over, out of 40,000+).
+   */
+  async customersPage(after: string | null, limit = 100): Promise<{ items: RcCustomer[]; next: string | null; cursor: string | null }> {
+    const p = await this.page<RcCustomer>("/customers", { limit, starting_after: after ?? undefined });
+    return { ...p, cursor: cursorOf(p.next) ?? p.items[p.items.length - 1]?.id ?? null };
   }
   customer(id: string) { return this.get<RcCustomer>(`/customers/${encodeURIComponent(id)}`, { expand: "attributes" }); }
   attributes(id: string) { return this.all<RcAttribute>(`/customers/${encodeURIComponent(id)}/attributes`); }
