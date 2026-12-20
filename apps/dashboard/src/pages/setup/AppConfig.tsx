@@ -1233,7 +1233,7 @@ function AppForm({ app, s }: { app: App; s: StoreSettings }) {
               <p>Promotional offers are signed on the server with the In-App Purchase key above, so the SDK's promotional offers work without your own backend.</p>
             </Disclosure>
             <Disclosure title="StoreKit testing in Xcode" sub={cr.xcode_certificate.configured ? "Certificate saved" : "For purchases made in the simulator"}>
-              <p>Purchases made with a StoreKit Configuration file in Xcode are signed by Xcode, not Apple. To accept them, export the certificate in Xcode (Debug → StoreKit → Manage Transactions → Editor → Save Public Certificate) and paste it here as PEM text.</p>
+              <p>Purchases made with a StoreKit Configuration file in Xcode are signed by Xcode, not Apple. To accept them, export the certificate in Xcode (Debug → StoreKit → Manage Transactions → Editor → Save Public Certificate) and paste it here as PEM text. An app that buys with StoreKit 1 sends receipts signed by Xcode's "StoreKit" certificate instead (the one inside a test receipt); paste both certificates one after the other.</p>
               <Field label="StoreKit test certificate" htmlFor="f-xcodeCert" error={errors.xcodeCert} hint={cr.xcode_certificate.configured ? "A certificate is saved. Paste a new one to replace it." : undefined}>
                 <textarea id="f-xcodeCert" className="textarea" rows={4} placeholder="-----BEGIN CERTIFICATE-----" value={d.xcodeCert} onChange={(e) => set({ xcodeCert: e.target.value })} />
               </Field>

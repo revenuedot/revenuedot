@@ -3,9 +3,9 @@ import type { AppRow, ReceiptInput, StoreAdapter, VerifiedPurchase } from "../ty
 import { Codes, RCError } from "../../errors.js";
 import { base64ToBytes } from "./asn1.js";
 import { AppStoreServerApi, AppleApiClientError, appleCredentials, type AppleCredentials, type AppleEnv, type FetchFn } from "./api.js";
-import { JwsError, looksLikeJws, pemToDer, verifyAppleJws } from "./jws.js";
+import { JwsError, looksLikeJws, pemsToDer, verifyAppleJws } from "./jws.js";
 import { AUTO_RENEWABLE, alpha2, fromTransaction, latestPerChain, type AppleRenewalInfo, type AppleTransaction } from "./map.js";
-import { parseAppReceipt, type AppReceipt } from "./receipt.js";
+import { parseAppReceipt, receiptSignedBy, type AppReceipt } from "./receipt.js";
 
 export { setAppleRootsForTesting } from "./jws.js";
 
@@ -32,11 +32,15 @@ export const appleStoreOf = (app: Pick<AppRow, "type">): Store => (app.type === 
 export const expectedBundleId = (app: AppRow): string | null =>
   (typeof app.credentials?.bundle_id === "string" && app.credentials.bundle_id) || app.bundleId || null;
 
-/** The StoreKit test certificate exported from Xcode (`credentials.xcode_certificate`, PEM or base64 DER). */
+/**
+ * The StoreKit test certificates exported from Xcode (`credentials.xcode_certificate`: one or more PEM certificates, or
+ * one base64 DER). StoreKit 2 transactions are signed by the simulator's "StoreKit Testing in Xcode" certificate (the
+ * x5c root of a test transaction's JWS); StoreKit 1 receipts by Xcode's "StoreKit" certificate (the one in the receipt).
+ */
 export function xcodeRootsOf(app: AppRow): Uint8Array[] {
   const c = app.credentials?.xcode_certificate;
   if (typeof c !== "string" || !c.trim()) return [];
-  try { return [pemToDer(c)]; } catch { return []; }
+  try { return pemsToDer(c); } catch { return []; }
 }
 
 export async function verifyTransactionJws(jws: string, o: { bundleId: string | null; xcodeRoots: Uint8Array[]; now: Date; source: Source }): Promise<AppleTransaction> {
@@ -166,6 +170,14 @@ async function verifyAppReceipt(ctx: Ctx, bytes: Uint8Array, input: ReceiptInput
   let receipt: AppReceipt;
   try { receipt = parseAppReceipt(bytes); } catch { throw invalid("The receipt is not a valid App Store receipt."); }
   if (ctx.bundleId && receipt.bundleId !== ctx.bundleId) throw invalid(`The receipt is for bundle id ${receipt.bundleId}, not ${ctx.bundleId}.`);
+  if (receipt.environment === "Xcode") {
+    // StoreKit testing in Xcode: no App Store record exists, so the receipt itself is the source, trusted only when its
+    // PKCS#7 signature verifies against a certificate saved on the app. Purchases from it are sandbox.
+    if (!(await receiptSignedBy(bytes, ctx.xcodeRoots, ctx.now()))) {
+      throw invalid("Xcode receipts are signed by the StoreKit test certificate, not the App Store. Save that certificate as the app's xcode_certificate to accept them (sandbox only).");
+    }
+    return fromReceipt(ctx, receipt, input, catalog);
+  }
   if (receipt.environment !== null && receipt.environment !== "Production" && receipt.environment !== "ProductionSandbox") {
     throw invalid(`${receipt.environment} receipts are not signed by the App Store.`);
   }
