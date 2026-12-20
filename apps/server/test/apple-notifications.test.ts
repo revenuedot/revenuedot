@@ -8,6 +8,8 @@ import {
 } from "./apple-fixtures.js";
 import { fromTransaction, type AppleRenewalInfo, type AppleTransaction } from "../src/stores/apple/map.js";
 import { recordPastSale } from "../src/services/purchases.js";
+import { recordDueExpirations } from "../src/services/tick.js";
+import { mergeCustomers } from "../src/repo/customers.js";
 
 let pki: Pki;
 let h: AppleHarness | undefined;
@@ -92,11 +94,26 @@ describe("App Store Server Notifications V2", () => {
       await h.customerInfo(UPPER);
       h.setNow(T0 + 30 * DAY);
       const events = await send("DID_RENEW", undefined, transaction({ transactionId: "2000000002", originalTransactionId: "2000000001", purchaseDate: T0 + 30 * DAY, expiresDate: T0 + 60 * DAY, signedDate: T0 + 30 * DAY, appAccountToken: lower }));
-      expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["RENEWAL", UPPER]]);
+      expect(events.map((e) => [e.type, e.app_user_id])).toEqual([["SUBSCRIBER_ALIAS", lower], ["RENEWAL", UPPER]]);
       const rows = await aliasesOf();
       expect(new Set(rows.map(([, c]) => c)).size).toBe(1);
       expect(rows.map(([a]) => a).sort()).toEqual([UPPER, lower].sort());
       expect((await h.customerInfo(UPPER)).subscriber.subscriptions.pro_monthly).toBeTruthy();
+      // The merge is in the customer's history, and later events keep naming the app's id (the twin's alias is older).
+      const all = await h.db.select().from(schema.events);
+      expect(all.filter((e) => e.type === "SUBSCRIBER_ALIAS").map((e) => (e.payload as any).event.app_user_id)).toEqual([lower]);
+      h.setNow(T0 + 61 * DAY);
+      await recordDueExpirations(h.db, h.now());
+      expect((await h.newEvents()).filter((e) => e.type === "EXPIRATION").map((e) => e.app_user_id)).toEqual([UPPER]);
+    });
+
+    it("merges a twin once when two lookups of its token run at once", async () => {
+      h = await appleHarness({ credentials: { track_new_purchases: true } });
+      await send("SUBSCRIBED", "INITIAL_BUY", transaction({ appAccountToken: lower }));
+      await h.customerInfo(UPPER);
+      const [twin] = await h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.appUserId, lower));
+      const [app] = await h.db.select().from(schema.customerAliases).where(eq(schema.customerAliases.appUserId, UPPER));
+      expect((await Promise.all([mergeCustomers(h.db, twin!.customerId, app!.customerId), mergeCustomers(h.db, twin!.customerId, app!.customerId)])).sort()).toEqual([false, true]);
     });
 
     it("keeps two customers an app has used apart", async () => {

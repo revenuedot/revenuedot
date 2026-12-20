@@ -9,6 +9,7 @@ import type { VerifiedPurchase, VerifiedSubscription } from "../stores/types.js"
 import { IMPORT_PENDING, settlePendingChain, settleReplayedChains } from "./expiration.js";
 import { applyFromStore, recordPastRefund, recordPastSale } from "./purchases.js";
 import { appUserIdForToken } from "../repo/customers.js";
+import { recordSubscriberAlias } from "./events.js";
 
 /**
  * Import by transaction id (prd/apple-history/PRD.md): App Store purchases another system knows by id (a RevenueCat
@@ -150,7 +151,9 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
   try {
     await applyFromStore(db, {
       projectId: app.projectId, appId: app.id, purchase: p, now, createIfUnknown: true, fetch: deps.fetch,
-      appUserIdHint: it.app_user_id || (found.appAccountToken ? await appUserIdForToken(db, app.projectId, found.appAccountToken) : null), adoptUnusedOwner: !!it.app_user_id, customerSince: p.purchaseDate,
+      appUserIdHint: it.app_user_id || (found.appAccountToken ? await appUserIdForToken(db, app.projectId, found.appAccountToken, {
+        onMerge: (into) => recordSubscriberAlias(db, { projectId: app.projectId, appId: app.id, customerId: into, appUserId: found.appAccountToken!, sandbox: env !== "production", now, deliver: false }),
+      }) : null), adoptUnusedOwner: !!it.app_user_id, customerSince: p.purchaseDate,
       ...(live ? {} : { quiet: true, at: p.purchaseDate, pendingMark: IMPORT_PENDING }),
     });
     const owner = await stored(db, app.projectId, p);
