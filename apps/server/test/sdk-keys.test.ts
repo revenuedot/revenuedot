@@ -43,6 +43,10 @@ describe("POST /v2/projects/{id}/apps/{app}/public_api_keys", () => {
     expect(await resolveKey(h.db, "appl_unknown")).toBeNull();
     expect((await sdk(h, "appl_unknown")).status).toBe(401);
 
+    // The app's URL scheme still comes from the key shipped builds registered it with.
+    const app = await (await call(`/v2/projects/proj1/apps/${APP_ID}`)).json() as { custom_url_scheme: string };
+    expect(app.custom_url_scheme).toBe(`rc-${KEY.replace(/^[a-z]+_/, "").slice(0, 10).toLowerCase()}`);
+
     const list = await (await call(`/v2/projects/proj1/apps/${APP_ID}/public_api_keys`)).json() as { items: { key: string; legacy: boolean; id: string }[] };
     expect(list.items.map((k) => [k.key, k.legacy, k.id])).toEqual([[issued.key, false, `pk_${APP_ID}`], [KEY, true, `pk_${APP_ID}_${KEY.slice(-8)}`]]);
   });
