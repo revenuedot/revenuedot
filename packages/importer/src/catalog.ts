@@ -55,6 +55,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   // Apps: matched by store and bundle id / package name; apps without one by store type (and name when several).
   const rcApps = await rc.apps();
   const ours = await rd.apps();
+  const skippedApps = new Set<string>();
   for (const a of rcApps) {
     const identifier = appIdentifier(a);
     map.apps[a.id] = { id: null, type: a.type, name: a.name, identifier };
@@ -65,7 +66,13 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
     const sameType = ours.filter((x) => x.type === a.type);
     let hit = identifier ? sameType.find((x) => appIdentifier(x) === identifier) : sameType.find((x) => x.name === a.name) ?? (sameType.length === 1 ? sameType[0] : undefined);
     if (hit) report.apps.matched++;
-    else {
+    else if (ID_FIELD[a.type] && !identifier) {
+      // RevenueCat lets an app exist without its bundle id or package name (an app added and never set up); RevenueDot
+      // needs it to create the app. Skip it rather than stop the whole import.
+      addProblem(problems, { kind: "skipped", message: `App "${a.name}" (${a.type}) has no ${ID_FIELD[a.type]} in RevenueCat, so it was not created; its products and purchases are skipped. Add the app in RevenueDot with its ${ID_FIELD[a.type]} and run the import again to bring them over.` });
+      skippedApps.add(a.id);
+      continue;
+    } else {
       const body: Record<string, unknown> = { name: a.name, type: a.type };
       if (identifier) body[a.type] = { [ID_FIELD[a.type]!]: identifier };
       // Roku's channel id and name and Paddle's sandbox flag are not secret, so they come over too.
@@ -101,6 +108,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
   // Products: matched by app and store identifier.
   const ourProducts = await rd.products();
   for (const p of await rc.products()) {
+    if (skippedApps.has(p.app_id)) continue;
     const app = map.apps[p.app_id];
     map.products[p.id] = { id: null, storeIdentifier: p.store_identifier, appId: app?.id ?? null, rcAppId: p.app_id, type: p.type };
     if (!app || !SUPPORTED_APPS.has(app.type)) continue;
