@@ -1,11 +1,12 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
-// This file: unit tests for the importer's HTTP retries, pagination guard and RevenueCat-to-RevenueDot conversion.
+// This file: unit tests for the importer's HTTP retries, pagination guards and RevenueCat-to-RevenueDot conversion.
 // Docs: https://revenuedot.app/docs/migrate
 import { describe, expect, it } from "vitest";
 import { HttpError, TimeoutError, pool, requestJson, retryAfterMs } from "../src/http.js";
 import { RevenueCatClient } from "../src/revenuecat.js";
 import { parseTokenCsv, toImportCustomer } from "../src/convert.js";
 import { emptyCatalog } from "../src/state.js";
+import { MAX_STALE_PAGES, listCustomerIds } from "../src/verify.js";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
@@ -62,6 +63,39 @@ describe("RevenueCatClient", () => {
     expect(rc.nextUrl("https://api.revenuecat.com/v2/projects/p/apps?starting_after=b")).toBe("https://api.revenuecat.com/v2/projects/p/apps?starting_after=b");
     expect(rc.nextUrl(null)).toBeNull();
     expect(() => rc.nextUrl("https://evil.example.com/v2/x")).toThrow(/another host/);
+  });
+});
+
+describe("listCustomerIds", () => {
+  it("lists every page once and keeps unique ids", async () => {
+    const pages: Record<string, { ids: string[]; more: boolean }> = { "": { ids: ["a", "b"], more: true }, b: { ids: ["b", "c"], more: true }, c: { ids: ["d"], more: false } };
+    const seen: (string | null)[] = [];
+    const ids = await listCustomerIds(async (after) => { seen.push(after); return pages[after ?? ""]!; });
+    expect([...ids]).toEqual(["a", "b", "c", "d"]);
+    expect(seen).toEqual([null, "b", "c"]);
+  });
+
+  it("stops when a cursor comes back instead of looping forever", async () => {
+    // After "d" the list answers the same page again and again, still with a next page.
+    const pages: Record<string, { ids: string[]; more: boolean }> = { "": { ids: ["a", "b"], more: true }, b: { ids: ["c", "d"], more: true }, d: { ids: ["c", "d"], more: true } };
+    let calls = 0;
+    const ids = await listCustomerIds(async (after) => { calls++; if (calls > 50) throw new Error("looped"); return pages[after ?? ""]!; });
+    expect([...ids]).toEqual(["a", "b", "c", "d"]);
+    expect(calls).toBe(3);
+  });
+
+  it("stops after MAX_STALE_PAGES pages in a row with no new id, even when every cursor is new", async () => {
+    const letters = "abcdefghijklmnopqrstuvwxyz".split("");
+    let calls = 0;
+    const ids = await listCustomerIds(async (after) => {
+      calls++;
+      if (calls > 100) throw new Error("looped");
+      if (after === null) return { ids: letters, more: true };
+      // Each page repeats one id already seen, a different one every time, so no cursor comes back for 26 pages.
+      return { ids: [letters[calls - 2]!], more: true };
+    });
+    expect(calls).toBe(1 + MAX_STALE_PAGES);
+    expect(ids.size).toBe(26);
   });
 });
 

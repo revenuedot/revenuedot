@@ -41,20 +41,33 @@ export interface VerifyOptions {
 
 const fmt = (ms: number | null) => (ms === null ? "never" : new Date(ms).toISOString());
 
+/** Pages in a row that add no new id before a list walk stops (RevenueCat's list can loop back on itself). */
+export const MAX_STALE_PAGES = 10;
+
 /**
  * Every unique customer id of a paginated list. RevenueCat orders its list by activity, so a customer that is active
  * during a long walk can move and turn up again; listing ids only takes minutes, and the set drops repeats.
+ * RevenueCat's list can also loop: past some point every page repeats ids already seen and still has a next page
+ * (ChatPub, 2026-12-20: stuck at 4,848 ids for over 20 minutes). The walk stops when a cursor comes back or after
+ * MAX_STALE_PAGES pages in a row with no new id.
  */
 export async function listCustomerIds(next: (after: string | null) => Promise<{ ids: string[]; more: boolean }>, progress?: (n: number) => void): Promise<Set<string>> {
   const ids = new Set<string>();
+  const cursors = new Set<string>();
   let after: string | null = null;
+  let stale = 0;
   for (;;) {
     const page = await next(after);
     if (!page.ids.length) break;
+    const before = ids.size;
     for (const id of page.ids) ids.add(id);
     progress?.(ids.size);
     if (!page.more) break;
-    after = page.ids[page.ids.length - 1]!;
+    stale = ids.size === before ? stale + 1 : 0;
+    const cursor = page.ids[page.ids.length - 1]!;
+    if (cursors.has(cursor) || stale >= MAX_STALE_PAGES) break;
+    cursors.add(cursor);
+    after = cursor;
   }
   return ids;
 }
