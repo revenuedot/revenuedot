@@ -40,6 +40,8 @@ export class FakeRevenueCat {
   unlisted = new Set<string>();
   /** Called after each list page is served (a test can reorder the model the way live activity does). */
   onList?: (template: string, items: Obj[]) => void;
+  /** The customer list's cursor for a customer (RevenueCat's real `next_page` can name a customer by another id). */
+  customerCursor?: (c: Obj) => string;
 
   constructor(public model: RcModel, public key: string, private spec: Spec | null) {}
 
@@ -163,7 +165,11 @@ export class FakeRevenueCat {
         body = this.list(r, (pk?.products ?? []).map((x) => ({ product: product(x.product_id), eligibility_criteria: x.eligibility_criteria })), (x) => x.product.id);
         break;
       }
-      case "/customers": body = this.list(r, m.customers.filter((c) => !this.unlisted.has(c.id)).map((c) => customerShape(c, false))); break;
+      case "/customers": {
+        const page = this.list(r, m.customers.filter((c) => !this.unlisted.has(c.id)), this.customerCursor);
+        body = { ...page, items: page.items.map((c) => customerShape(c, false)) };
+        break;
+      }
       case "/customers/{customer_id}": { const c = cust(); if (!c) return this.send(res, r, 404, this.error(404, "resource_missing", "Customer not found.")); body = customerShape(c, true); break; }
       case "/customers/{customer_id}/aliases": body = this.list(r, cust()?.aliases ?? []); break;
       case "/customers/{customer_id}/attributes": body = this.list(r, cust()?.attributes ?? [], (x) => x.name); break;

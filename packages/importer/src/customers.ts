@@ -98,25 +98,42 @@ export async function importCustomers(rc: RevenueCatClient, rd: RevenueDotClient
     return { googleWithoutToken };
   }
   if (!s.walked) {
+    // RevenueCat's next-page cursor, not the last listed id: the two differ for customers listed under another id.
+    const cursors = new Set<string>();
     for (;;) {
-      const page = await rc.customersPage(s.after, o.pageSize ?? DEFAULT_PAGE_SIZE);
+      // A trial run asks only for what it still needs, so a page is never cut and the resume point stays RevenueCat's cursor.
+      const size = o.pageSize ?? DEFAULT_PAGE_SIZE;
+      const page = await rc.customersPage(s.after, o.limit === undefined ? size : Math.max(1, Math.min(size, o.limit - seen)));
       let items = page.items;
       if (o.limit !== undefined) items = items.slice(0, Math.max(0, o.limit - seen));
       if (!items.length) break;
       await importIds(items.map((c) => c.id));
-      s.after = items[items.length - 1]!.id;
+      const whole = items.length === page.items.length;
+      s.after = whole && page.cursor ? page.cursor : items[items.length - 1]!.id;
       seen += items.length;
       if (!o.dryRun) o.save();
       report();
       if (!page.next || (o.limit !== undefined && seen >= o.limit)) break;
+      if (cursors.has(s.after)) {
+        const message = "RevenueCat's customer list looped during the walk (a cursor came back); the catch-up imports the customers it missed.";
+        o.log(message);
+        addProblem(state.problems, { kind: "note", message });
+        break;
+      }
+      cursors.add(s.after);
     }
   }
   const finished = o.limit === undefined;
   if (finished && !o.dryRun) {
     s.walked = true;
     o.save();
-    const rcIds = await revenueCatIds(rc, (n) => o.progress(`catch-up: listing RevenueCat customers, ${n} so far`));
-    const rdIds = await revenueDotIds(rd, (n) => o.progress(`catch-up: listing RevenueDot customers, ${n} so far`));
+    const listStopped = (side: string) => (why: string) => {
+      const message = `Catch-up: ${side}'s customer list: ${why}.`;
+      o.log(message);
+      addProblem(state.problems, { kind: "note", message });
+    };
+    const rcIds = await revenueCatIds(rc, (n) => o.progress(`catch-up: listing RevenueCat customers, ${n} so far`), listStopped("RevenueCat"));
+    const rdIds = await revenueDotIds(rd, (n) => o.progress(`catch-up: listing RevenueDot customers, ${n} so far`), listStopped("RevenueDot"));
     const candidates = [...rcIds].filter((id) => !rdIds.has(id));
     // RevenueDot lists a merged customer under one id; the others are aliases it still finds.
     const missing = (await pool(candidates, o.concurrency, async (id) => {

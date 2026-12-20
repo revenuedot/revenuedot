@@ -1,11 +1,13 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
-// This file: unit tests for the importer's HTTP retries, pagination guard and RevenueCat-to-RevenueDot conversion.
+// This file: unit tests for the importer's HTTP retries, pagination guards and RevenueCat-to-RevenueDot conversion.
 // Docs: https://revenuedot.app/docs/migrate
 import { describe, expect, it } from "vitest";
 import { HttpError, TimeoutError, pool, requestJson, retryAfterMs } from "../src/http.js";
-import { RevenueCatClient } from "../src/revenuecat.js";
+import { RevenueCatClient, cursorOf } from "../src/revenuecat.js";
 import { parseTokenCsv, toImportCustomer } from "../src/convert.js";
 import { emptyCatalog } from "../src/state.js";
+import { MAX_STALE_PAGES, listCustomerIds, type VerifyReport } from "../src/verify.js";
+import { formatVerify } from "../src/cli.js";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
@@ -62,6 +64,72 @@ describe("RevenueCatClient", () => {
     expect(rc.nextUrl("https://api.revenuecat.com/v2/projects/p/apps?starting_after=b")).toBe("https://api.revenuecat.com/v2/projects/p/apps?starting_after=b");
     expect(rc.nextUrl(null)).toBeNull();
     expect(() => rc.nextUrl("https://evil.example.com/v2/x")).toThrow(/another host/);
+  });
+
+  it("reads the next page's cursor from next_page, which can be another id than the last listed one", () => {
+    expect(cursorOf("https://api.revenuecat.com/v2/projects/p/customers?limit=50&starting_after=%24RCAnonymousID%3Aab12")).toBe("$RCAnonymousID:ab12");
+    expect(cursorOf("/v2/projects/p/customers?starting_after=user_1")).toBe("user_1");
+    expect(cursorOf("https://api.revenuecat.com/v2/projects/p/customers?limit=50")).toBeNull();
+    expect(cursorOf(null)).toBeNull();
+  });
+});
+
+describe("listCustomerIds", () => {
+  it("lists every page once and keeps unique ids", async () => {
+    const pages: Record<string, { ids: string[]; more: boolean }> = { "": { ids: ["a", "b"], more: true }, b: { ids: ["b", "c"], more: true }, c: { ids: ["d"], more: false } };
+    const seen: (string | null)[] = [];
+    const ids = await listCustomerIds(async (after) => { seen.push(after); return pages[after ?? ""]!; });
+    expect([...ids]).toEqual(["a", "b", "c", "d"]);
+    expect(seen).toEqual([null, "b", "c"]);
+  });
+
+  it("follows each page's cursor when it differs from the last id", async () => {
+    const pages: Record<string, { ids: string[]; more: boolean; cursor?: string }> = { "": { ids: ["a", "b"], more: true, cursor: "$anon_b" }, $anon_b: { ids: ["c"], more: false } };
+    const seen: (string | null)[] = [];
+    const stops: string[] = [];
+    const ids = await listCustomerIds(async (after) => { seen.push(after); return pages[after ?? ""]!; }, undefined, (why) => stops.push(why));
+    expect([...ids]).toEqual(["a", "b", "c"]);
+    expect(seen).toEqual([null, "$anon_b"]);
+    expect(stops).toEqual([]);
+  });
+
+  it("stops when a cursor comes back instead of looping forever", async () => {
+    // After "d" the list answers the same page again and again, still with a next page.
+    const pages: Record<string, { ids: string[]; more: boolean }> = { "": { ids: ["a", "b"], more: true }, b: { ids: ["c", "d"], more: true }, d: { ids: ["c", "d"], more: true } };
+    let calls = 0;
+    const stops: string[] = [];
+    const ids = await listCustomerIds(async (after) => { calls++; if (calls > 50) throw new Error("looped"); return pages[after ?? ""]!; }, undefined, (why) => stops.push(why));
+    expect([...ids]).toEqual(["a", "b", "c", "d"]);
+    expect(calls).toBe(3);
+    expect(stops).toEqual(["the list looped (a cursor came back), so it stopped at 4 ids and may be incomplete"]);
+  });
+
+  it("stops after MAX_STALE_PAGES pages in a row with no new id, even when every cursor is new", async () => {
+    const letters = "abcdefghijklmnopqrstuvwxyz".split("");
+    let calls = 0;
+    const ids = await listCustomerIds(async (after) => {
+      calls++;
+      if (calls > 100) throw new Error("looped");
+      if (after === null) return { ids: letters, more: true };
+      // Each page repeats one id already seen, a different one every time, so no cursor comes back for 26 pages.
+      return { ids: [letters[calls - 2]!], more: true };
+    });
+    expect(calls).toBe(1 + MAX_STALE_PAGES);
+    expect(ids.size).toBe(26);
+  });
+});
+
+describe("formatVerify", () => {
+  it("says incomplete, never \"No differences\", when a customer list was cut short", () => {
+    const r: VerifyReport = {
+      customers: { revenuecat: 4, revenuedot: 4, checked: 4, missingInRevenueDot: 0, onlyInRevenueDot: 0, notListedByRevenueCat: 0 },
+      onlyInRevenueDot: [], activeSubscriptions: { revenuecat: 1, revenuedot: 1 }, activeEntitlements: { revenuecat: 1, revenuedot: 1 },
+      mismatches: [], mismatchedCustomers: 0,
+    };
+    expect(formatVerify(r)).toMatch(/^No differences: 4 customers match\./);
+    const cut = formatVerify({ ...r, warnings: ["RevenueCat's customer list: the list looped (a cursor came back), so it stopped at 4 ids and may be incomplete."] });
+    expect(cut).toMatch(/^Incomplete: 4 customers match/);
+    expect(cut).toContain("Warnings\n  - RevenueCat's customer list: the list looped");
   });
 });
 

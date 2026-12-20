@@ -27,7 +27,7 @@ export interface ImportState {
   customers: {
     /** Full passes over the source's customer list; a re-run after a complete pass starts the next one. */
     pass: number;
-    /** Last source customer id of the last imported page (the resume point). */
+    /** The resume point: RevenueCat's cursor after the last imported page (its `next_page` `starting_after`, else that page's last id). */
     after: string | null;
     complete: boolean;
     pages: number;

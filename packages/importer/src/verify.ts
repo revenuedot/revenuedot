@@ -28,6 +28,8 @@ export interface VerifyReport {
   activeEntitlements: { revenuecat: number; revenuedot: number };
   mismatches: Mismatch[];
   mismatchedCustomers: number;
+  /** Why a customer list was cut short, when it was (the counts above may then be incomplete). */
+  warnings?: string[];
 }
 
 export interface VerifyOptions {
@@ -41,29 +43,49 @@ export interface VerifyOptions {
 
 const fmt = (ms: number | null) => (ms === null ? "never" : new Date(ms).toISOString());
 
+/** Pages in a row that add no new id before a list walk stops (a list that loops back on itself). */
+export const MAX_STALE_PAGES = 10;
+
 /**
  * Every unique customer id of a paginated list. RevenueCat orders its list by activity, so a customer that is active
- * during a long walk can move and turn up again; listing ids only takes minutes, and the set drops repeats.
+ * during a long walk can move and turn up again; listing ids only takes minutes, and the set drops repeats. Each page
+ * gives the cursor for the next one (RevenueCat's own `starting_after`, else the last id). As a guard against a list
+ * that loops, the walk stops when a cursor comes back or after MAX_STALE_PAGES pages in a row with no new id, and
+ * says so through `onStop`, so a short list is never mistaken for a complete one.
  */
-export async function listCustomerIds(next: (after: string | null) => Promise<{ ids: string[]; more: boolean }>, progress?: (n: number) => void): Promise<Set<string>> {
+export async function listCustomerIds(
+  next: (after: string | null) => Promise<{ ids: string[]; more: boolean; cursor?: string | null }>,
+  progress?: (n: number) => void,
+  onStop?: (why: string) => void,
+): Promise<Set<string>> {
   const ids = new Set<string>();
+  const cursors = new Set<string>();
   let after: string | null = null;
+  let stale = 0;
   for (;;) {
     const page = await next(after);
     if (!page.ids.length) break;
+    const before = ids.size;
     for (const id of page.ids) ids.add(id);
     progress?.(ids.size);
     if (!page.more) break;
-    after = page.ids[page.ids.length - 1]!;
+    stale = ids.size === before ? stale + 1 : 0;
+    const cursor = page.cursor ?? page.ids[page.ids.length - 1]!;
+    if (cursors.has(cursor) || stale >= MAX_STALE_PAGES) {
+      onStop?.(`the list looped (${cursors.has(cursor) ? "a cursor came back" : `${stale} pages in a row added no new id`}), so it stopped at ${ids.size} ids and may be incomplete`);
+      break;
+    }
+    cursors.add(cursor);
+    after = cursor;
   }
   return ids;
 }
 
-export const revenueCatIds = (rc: RevenueCatClient, progress?: (n: number) => void) =>
-  listCustomerIds(async (after) => { const p = await rc.customersPage(after); return { ids: p.items.map((c) => c.id), more: !!p.next }; }, progress);
+export const revenueCatIds = (rc: RevenueCatClient, progress?: (n: number) => void, onStop?: (why: string) => void) =>
+  listCustomerIds(async (after) => { const p = await rc.customersPage(after); return { ids: p.items.map((c) => c.id), more: !!p.next, cursor: p.cursor }; }, progress, onStop);
 
-export const revenueDotIds = (rd: RevenueDotClient, progress?: (n: number) => void) =>
-  listCustomerIds(async (after) => { const p = await rd.customersPage(after); return { ids: p.items.map((c) => c.id), more: !!p.next_page }; }, progress);
+export const revenueDotIds = (rd: RevenueDotClient, progress?: (n: number) => void, onStop?: (why: string) => void) =>
+  listCustomerIds(async (after) => { const p = await rd.customersPage(after); return { ids: p.items.map((c) => c.id), more: !!p.next_page }; }, progress, onStop);
 
 /**
  * For every RevenueCat customer, checked once: the set of active entitlements (by lookup key), each one's expiry, and
@@ -74,13 +96,15 @@ export async function verifyImport(rc: RevenueCatClient, rd: RevenueDotClient, o
   const tolerance = o.toleranceMs ?? 1000;
   const rcEnts = new Map((await rc.entitlements()).map((e) => [e.id, e.lookup_key]));
   const rdEnts = new Map((await rd.entitlements()).map((e) => [e.id, e.lookup_key]));
-  const rcIds = await revenueCatIds(rc, (n) => o.progress?.(`verify: listing RevenueCat customers, ${n} so far`));
-  const rdIds = await revenueDotIds(rd, (n) => o.progress?.(`verify: listing RevenueDot customers, ${n} so far`));
+  const warnings: string[] = [];
+  const rcIds = await revenueCatIds(rc, (n) => o.progress?.(`verify: listing RevenueCat customers, ${n} so far`), (why) => warnings.push(`RevenueCat's customer list: ${why}.`));
+  const rdIds = await revenueDotIds(rd, (n) => o.progress?.(`verify: listing RevenueDot customers, ${n} so far`), (why) => warnings.push(`RevenueDot's customer list: ${why}.`));
   const report: VerifyReport = {
     customers: { revenuecat: rcIds.size, revenuedot: rdIds.size, checked: 0, missingInRevenueDot: 0, onlyInRevenueDot: 0, notListedByRevenueCat: 0 },
     onlyInRevenueDot: [],
     activeSubscriptions: { revenuecat: 0, revenuedot: 0 },
     activeEntitlements: { revenuecat: 0, revenuedot: 0 }, mismatches: [], mismatchedCustomers: 0,
+    ...(warnings.length ? { warnings } : {}),
   };
   const bad = new Set<string>();
   const add = (m: Mismatch) => { report.mismatches.push(m); bad.add(m.customer); };
