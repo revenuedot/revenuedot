@@ -30,8 +30,9 @@ export interface Ctx {
   keys: Map<ImportSub, KeyInfo>;
   emit: boolean;
   /**
-   * `keep_stored`: a subscription or purchase already stored keeps its state, and its holder unless that is a customer no
-   * app ever used (then it moves to the imported customer, with its revenue rows).
+   * `keep_stored`: only the customer's ids and attributes are written. A stored subscription or purchase of the customer
+   * held by a customer no app ever used makes that customer part of this one (a merge: rows, revenue and history move);
+   * nothing else about subscriptions or purchases changes, and ones not stored are skipped.
    */
   keepStored?: boolean;
 }
@@ -327,6 +328,8 @@ async function importCustomer(ws: WorkingSet, ctx: Ctx, cu: ImportCustomer, viaS
     ws.setAttr(customerId, key, value, updatedAtMs);
   }
 
+  if (ctx.keepStored) return adoptStored(ws, ctx, customerId, cu, status, notes, viaSql);
+
   let pending = 0;
   // Oldest period first: when two source subscriptions share a store chain (an Apple resubscribe), the latest state wins.
   const subs = [...(cu.subscriptions ?? [])].sort((a, b) => a.current_period_starts_at - b.current_period_starts_at);
@@ -339,6 +342,38 @@ async function importCustomer(ws: WorkingSet, ctx: Ctx, cu: ImportCustomer, viaS
   for (const p of cu.purchases ?? []) await importPurchase(ws, ctx, customerId, cu, p, notes, viaSql);
 
   return { id: cu.id, status, subscriptions: subs.length, purchases: cu.purchases?.length ?? 0, needs_token_refresh: pending, notes: uniq(notes) };
+}
+
+/**
+ * `keep_stored`: RevenueDot's own state of each subscription and purchase wins (the source may lack a refund or a
+ * renewal change recorded since), so none is written. A stored one the customer holds in the source, found under any key
+ * the import knows for it, whose holder here is a customer no app ever used (a replay of store history made it) brings
+ * that holder into this customer by a merge, with all its rows, revenue and history. A holder an app has used keeps it.
+ */
+async function adoptStored(ws: WorkingSet, ctx: Ctx, customerId: string, cu: ImportCustomer, status: Report["status"], notes: string[], viaSql: ViaSql): Promise<Report> {
+  const holders = new Set<string>();
+  const consider = (label: string, holder: string | undefined) => {
+    if (!holder || holder === customerId) return;
+    if (ws.usedByApp.has(holder)) notes.push(`${label} stays with the customer that holds it, whom an app has used.`);
+    else holders.add(holder);
+  };
+  for (const s of cu.subscriptions ?? []) {
+    const k = ctx.keys.get(s)!;
+    const stored = uniq([k.key, k.guess, k.placeholder].filter((x): x is string => !!x)).map((key) => ws.sub(s.store, key)).find((r) => !!r);
+    if (!stored) { notes.push(`${s.store} ${k.key} is not stored here: skipped (keep_stored imports no new subscriptions).`); continue; }
+    consider(`${s.store} ${stored.storeKey}`, stored.customerId);
+  }
+  for (const p of cu.purchases ?? []) {
+    const stored = ws.nonSub(p.store, p.store_purchase_identifier);
+    if (!stored) { notes.push(`${p.store} purchase ${p.store_purchase_identifier} is not stored here: skipped (keep_stored imports no new purchases).`); continue; }
+    consider(`${p.store} purchase ${p.store_purchase_identifier}`, stored.customerId);
+  }
+  if (holders.size) {
+    await viaSql(async () => { for (const h of holders) await mergeCustomers(ws.db, h, customerId); });
+    notes.push(`${holders.size} customer${holders.size === 1 ? "" : "s"} no app has used merged into ${cu.id}.`);
+    status = "merged";
+  }
+  return { id: cu.id, status, subscriptions: 0, purchases: 0, needs_token_refresh: 0, notes: uniq(notes) };
 }
 
 /** Maps an imported subscription to the stored fields, with deterministic detection times so re-imports change nothing. */
@@ -425,16 +460,6 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     const v = toVerified(s, i === 0 ? k : { ...k, key: `${k.key}:${ent}` }, notes);
     if (ent) v.entitlement = ent;
     const existing = ws.sub(s.store, v.storeKey);
-    // keep_stored: RevenueDot's own state of the chain wins (the source may lack a refund or a renewal change recorded
-    // since). Only its holder can change, and only away from a customer no app ever used; its revenue rows follow it.
-    if (existing && ctx.keepStored) {
-      if (existing.customerId === customerId) continue;
-      if (ws.usedByApp.has(existing.customerId)) { notes.push(`${s.store} ${v.storeKey} stays with the customer that holds it, whom an app has used.`); continue; }
-      notes.push(`${s.store} ${v.storeKey} moved from a customer no app has used to ${cu.id}.`);
-      ws.patchSub(existing.id, { customerId });
-      for (const t of uniq([existing.storeTransactionId, s.store_subscription_identifier, ...(s.transactions ?? []).map((x) => x.id)])) if (t) ws.ownTxn(s.store, t, customerId);
-      continue;
-    }
     if (existing && existing.customerId !== customerId) notes.push(`${s.store} ${v.storeKey} moved from another customer to ${cu.id}.`);
     // Live traffic already recorded a newer period: keep it, only fix the owner and the chain's start.
     if (existing && existing.purchaseDate > v.purchaseDate) {
@@ -520,15 +545,6 @@ async function importPurchase(ws: WorkingSet, ctx: Ctx, customerId: string, cu: 
     refundedAt, price: p.price ?? null, countryCode: p.country ? p.country.toUpperCase() : null,
   };
   const existing = ws.nonSub(p.store, p.store_purchase_identifier);
-  // keep_stored: the stored purchase keeps its state; only its holder can change, away from a customer no app ever used.
-  if (existing && ctx.keepStored) {
-    if (existing.customerId === customerId) return;
-    if (ws.usedByApp.has(existing.customerId)) { notes.push(`${p.store} purchase ${p.store_purchase_identifier} stays with the customer that holds it, whom an app has used.`); return; }
-    notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from a customer no app has used to ${cu.id}.`);
-    ws.putNonSub({ ...existing, customerId });
-    ws.ownTxn(p.store, p.store_purchase_identifier, customerId);
-    return;
-  }
   if (existing && existing.customerId !== customerId) notes.push(`${p.store} purchase ${p.store_purchase_identifier} moved from another customer to ${cu.id}.`);
   if (ctx.emit) {
     const customer = ws.customers.get(customerId)!;

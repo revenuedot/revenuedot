@@ -122,10 +122,11 @@ const ImportBody = z.object({
   resolve_store_ids: z.boolean().default(true),
   /**
    * Default false: the import writes the source's state of each subscription and purchase, and moves one another
-   * customer holds to the imported customer. True keeps every subscription and purchase already stored as it is (its
-   * state here may be newer than the source's, such as a refund the source never saw), with one exception: one held
-   * by a customer no app ever used (such as one an Apple history import made) moves to the imported customer.
-   * New ones are imported as usual. `import owners` sets it.
+   * customer holds to the imported customer. True writes only the customer's ids and attributes: RevenueDot's own
+   * state of subscriptions and purchases wins (it may know a refund the source never saw). A stored one the customer
+   * holds in the source, whose holder here is a customer no app ever used (such as one an Apple history import made),
+   * merges that holder into the imported customer, with its rows, revenue and history. Ones not stored are skipped.
+   * `import owners` sets it.
    */
   keep_stored: z.boolean().default(false),
 });
@@ -196,7 +197,7 @@ export function importRoutes(r: V2Router, deps: Deps) {
     return c.json({ object: "public_api_key", id: `pk_${app.id}`, key, environment: app.type === "test_store" ? "sandbox" : "production", app_id: app.id, created_at: app.createdAt.getTime() });
   });
 
-  // Production App Store and Google Play chains, oldest id first, with each owner's app user ids. `access_since` (ms)
+  // Production App Store and Google Play chains in id order, with each owner's app user ids. `access_since` (ms)
   // keeps chains whose access runs past that time (or never ends). `owner_seen_in_app` is false for a customer no app has
   // ever used: with only anonymous ids, that is one a replay of store history made. Read-only.
   r.get(`${P}/store_chains`, scope("customer_information:customers:read"), async (c) => {

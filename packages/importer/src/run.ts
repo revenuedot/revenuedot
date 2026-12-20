@@ -121,7 +121,7 @@ export function formatReport(r: ImportReport): string {
   section("Skipped", by("skipped"));
   section("Errors", by("error"));
   section("Notes", by("note"));
-  out.push("", `Next: npx revenuedot import verify (same flags), then npx revenuedot import plan for the cutover steps.`);
+  if (!r.catalogReadOnly) out.push("", `Next: npx revenuedot import verify (same flags), then npx revenuedot import plan for the cutover steps.`);
   if (r.statePath) out.push(`State: ${r.statePath}`);
   return out.join("\n");
 }

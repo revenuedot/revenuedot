@@ -50,6 +50,8 @@ describe("revenuedot import owners", () => {
       ends_at: T0 - 270 * DAY, gives_access: false, status: "expired", auto_renewal_status: "will_not_renew", store_subscription_identifier: "5000000001",
       transactions: [{ ...apple.subscriptions[0]!.transactions![0]!, id: "5000000001", purchased_at: T0 - 300 * DAY, expiration_date: T0 - 270 * DAY, effective_expiration_date: T0 - 270 * DAY }] });
     const appsBefore = await e.h.db.select().from(schema.apps);
+    const subsBefore = (await e.h.db.select().from(schema.subscriptions)).length;
+    const salesBefore = (await e.h.db.select().from(schema.transactions)).length;
     const rc = new RevenueCatClient({ apiKey: RC_KEY, projectId: PROJECT, baseUrl: e.rc.url, http: { sleep: async () => {} } });
     const owners = await findOwners(rc, rd, { accessSince: null });
     expect(owners).toMatchObject({ chains: 3, same: 0, adopted: 1, unknown: 0, ids: ["user_apple"] });
@@ -77,8 +79,14 @@ describe("revenuedot import owners", () => {
     expect(await holder(await e.h.db.select().from(schema.subscriptions).where(eq(schema.subscriptions.storeKey, "5000000001")))).toEqual(["restorer"]);
     expect(await holder(await e.h.db.select().from(schema.nonSubscriptions).where(eq(schema.nonSubscriptions.storeTransactionId, "4000000009")))).toEqual(["restorer"]);
     expect(await e.h.db.select().from(schema.webhookDeliveries)).toEqual([]);
-    // The catalog and SDK keys are only read: nothing created, no key replaced.
+    // The catalog and SDK keys are only read: nothing created, no key replaced. No subscription or sale is added either:
+    // RevenueDot's own rows stand, and the replay customer's revenue came over with it.
     expect(await e.h.db.select().from(schema.apps)).toEqual(appsBefore);
+    expect((await e.h.db.select().from(schema.subscriptions)).length).toBe(subsBefore);
+    expect((await e.h.db.select().from(schema.transactions)).length).toBe(salesBefore);
+    const sales = await e.h.db.select().from(schema.transactions).where(eq(schema.transactions.storeTransactionId, "2000000001"));
+    expect(sales.every((t) => t.customerId === sub!.customerId)).toBe(true);
+    expect(aliases).toContain(REPLAY);
 
     // Run again: every chain is now held by its RevenueCat customer, and the import changes nothing more.
     const again = await findOwners(rc, rd, { accessSince: null });
