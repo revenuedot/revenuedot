@@ -64,7 +64,9 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
       continue;
     }
     const sameType = ours.filter((x) => x.type === a.type);
-    let hit = identifier ? sameType.find((x) => appIdentifier(x) === identifier) : sameType.find((x) => x.name === a.name) ?? (sameType.length === 1 ? sameType[0] : undefined);
+    // An app of a store that has bundle ids or package names but lacks one matches only by name, never another app's id.
+    let hit = identifier ? sameType.find((x) => appIdentifier(x) === identifier)
+      : sameType.find((x) => x.name === a.name) ?? (sameType.length === 1 && !ID_FIELD[a.type] ? sameType[0] : undefined);
     if (hit) report.apps.matched++;
     else if (ID_FIELD[a.type] && !identifier) {
       // RevenueCat lets an app exist without its bundle id or package name (an app added and never set up); RevenueDot
