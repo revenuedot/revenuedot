@@ -99,6 +99,32 @@ describe("metrics history", () => {
     expect(trials.body.values.find((v: any) => v.date === "2026-08-25").value).toBe(0);
   });
 
+  it("counts a customer's own purchase after their family copy ended, leaves out family revenue booked at the organizer's price, and keeps environments apart", async () => {
+    const { customer: c } = await getOrCreateCustomer(h.db, "proj1", "was_family", h.now());
+    const at = (d: string) => new Date(`${d}T00:00:00Z`);
+    // A family copy Jul 20 → Aug 20, booked at the organizer's $10 (as before family copies were written at $0), then
+    // the customer's own $10 subscription Aug 20 → Sep 20. A sandbox family copy of the same product runs today.
+    await h.db.insert(schema.subscriptions).values([
+      { id: "f1", projectId: "proj1", customerId: c.id, appId: "app_ios", store: "app_store", storeKey: "k_f1", productIdentifier: "pro_monthly", isSandbox: false,
+        purchaseDate: at("2026-07-20"), originalPurchaseDate: at("2026-07-20"), expiresDate: at("2026-08-20"), periodType: "normal", ownershipType: "FAMILY_SHARED", storeTransactionId: "t_f1", priceUsd: 10 },
+      { id: "o1", projectId: "proj1", customerId: c.id, appId: "app_ios", store: "app_store", storeKey: "k_o1", productIdentifier: "pro_monthly", isSandbox: false,
+        purchaseDate: at("2026-08-20"), originalPurchaseDate: at("2026-08-20"), expiresDate: at("2026-09-20"), periodType: "normal", ownershipType: "PURCHASED", storeTransactionId: "t_o1", priceUsd: 10, priceAmount: 10, priceCurrency: "USD" },
+      { id: "sf", projectId: "proj1", customerId: c.id, appId: "app_ios", store: "app_store", storeKey: "k_sf", productIdentifier: "pro_monthly", isSandbox: true,
+        purchaseDate: at("2026-08-10"), originalPurchaseDate: at("2026-08-10"), expiresDate: at("2026-09-30"), periodType: "normal", ownershipType: "FAMILY_SHARED", storeTransactionId: "t_sf", priceUsd: 10 },
+    ]);
+    const row = (id: string, from: string, to: string) => ({ id, projectId: "proj1", customerId: c.id, appId: "app_ios", store: "app_store", storeTransactionId: `t_${id}`,
+      productIdentifier: "pro_monthly", kind: "purchase", purchasedAt: at(from), expiresAt: at(to), revenueUsd: 10 });
+    await h.db.insert(schema.transactions).values([row("f1", "2026-08-06", "2026-08-20"), row("o1", "2026-08-20", "2026-09-20")]);
+    const m = Object.fromEntries((await call("GET", `${P}/metrics/overview`)).body.metrics.map((x: any) => [x.id, x.value]));
+    expect(m).toMatchObject({ active_subscriptions: 1, mrr: 10, revenue: 10 });
+    const byDate = (r: any) => Object.fromEntries(r.body.values.map((v: any) => [v.date, v.value]));
+    const subs = byDate(await history("metric=active_subscriptions&days=28"));
+    expect(subs["2026-08-10"]).toBe(0);
+    expect(subs["2026-08-25"]).toBe(1);
+    const rev = await history("metric=revenue&days=28");
+    expect(rev.body.value).toBe(10);
+  });
+
   it("validates metric, days and environment", async () => {
     expect((await history("metric=churn")).body).toMatchObject({ object: "error", type: "parameter_error", param: "metric" });
     expect((await history("metric=mrr&days=0")).body.param).toBe("days");

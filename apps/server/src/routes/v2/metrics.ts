@@ -14,6 +14,26 @@ const DAY = 86400_000;
  */
 export const monthlyFactor = mrrFactor;
 
+/**
+ * Family Sharing copies of a project's purchases in one environment, as a test of ledger rows: a row of a customer's
+ * family-shared product bought while that copy ran ([original purchase, end)). The member made no payment, so these rows
+ * count in no subscription, trial, MRR or revenue figure, as RevenueCat counts them. Rows booked before family copies were
+ * written at $0 still carry the organizer's price; this leaves them out too. A purchase of the same product the customer
+ * makes once the copy ended is theirs and counts.
+ */
+export async function familyRows(db: DB, projectId: string, sandbox: boolean): Promise<(x: { customerId: string; store: string; productIdentifier: string; purchasedAt: Date }) => boolean> {
+  const S = schema.subscriptions;
+  const rows = await db.select({ c: S.customerId, store: S.store, product: S.productIdentifier, from: S.originalPurchaseDate, to: S.expiresDate }).from(S)
+    .where(and(eq(S.projectId, projectId), eq(S.isSandbox, sandbox), eq(S.ownershipType, "FAMILY_SHARED")));
+  if (!rows.length) return () => false;
+  const byKey = new Map<string, { from: number; to: number }[]>();
+  for (const r of rows) {
+    const k = `${r.c}:${r.store}:${r.product}`;
+    byKey.set(k, [...(byKey.get(k) ?? []), { from: r.from.getTime(), to: r.to?.getTime() ?? Infinity }]);
+  }
+  return (x) => (byKey.get(`${x.customerId}:${x.store}:${x.productIdentifier}`) ?? []).some((w) => x.purchasedAt.getTime() >= w.from && x.purchasedAt.getTime() < w.to);
+}
+
 export interface OverviewValues {
   active_trials: number; active_subscriptions: number; mrr: number; revenue: number; new_customers: number; active_users: number;
 }
@@ -24,7 +44,7 @@ export interface OverviewValues {
  * - active_subscriptions: paid subscriptions that currently give access (no trials, no promotional grants, no refunds).
  * - Family Sharing copies count in neither, nor in MRR: the member made no payment (as RevenueCat's charts, and ours, count).
  * - mrr: those paid subscriptions' USD price normalised to one month by the product's duration.
- * - revenue: USD sum of transactions (refunds negative) in the last 28 days.
+ * - revenue: USD sum of transactions (refunds negative) in the last 28 days, Family Sharing copies left out.
  * - new_customers / active_users: customers first seen / last seen in the last 28 days.
  * Subscriptions and revenue count one environment (production by default).
  */
@@ -34,7 +54,7 @@ export async function overviewValues(db: DB, projectId: string, now: Date, envir
   const [subs, products, txns, custs] = await Promise.all([
     db.select().from(schema.subscriptions).where(and(eq(schema.subscriptions.projectId, projectId), eq(schema.subscriptions.isSandbox, sandbox))),
     db.select().from(schema.products).where(eq(schema.products.projectId, projectId)),
-    db.select({ usd: schema.transactions.revenueUsd }).from(schema.transactions)
+    db.select({ usd: schema.transactions.revenueUsd, customerId: schema.transactions.customerId, store: schema.transactions.store, productIdentifier: schema.transactions.productIdentifier, purchasedAt: schema.transactions.purchasedAt }).from(schema.transactions)
       .where(and(eq(schema.transactions.projectId, projectId), eq(schema.transactions.isSandbox, sandbox), gte(schema.transactions.purchasedAt, since), lte(schema.transactions.purchasedAt, now))),
     db.select({ firstSeen: schema.customers.firstSeen, lastSeen: schema.customers.lastSeen }).from(schema.customers).where(eq(schema.customers.projectId, projectId)),
   ]);
@@ -45,6 +65,7 @@ export async function overviewValues(db: DB, projectId: string, now: Date, envir
     }
     return null;
   };
+  const family = await familyRows(db, projectId, sandbox);
   let trials = 0, active = 0, mrr = 0;
   for (const s of subs) {
     if (s.refundedAt || s.store === "promotional" || s.ownershipType === "FAMILY_SHARED") continue;
@@ -59,7 +80,7 @@ export async function overviewValues(db: DB, projectId: string, now: Date, envir
   }
   return {
     active_trials: trials, active_subscriptions: active, mrr: round2(mrr),
-    revenue: round2(txns.reduce((a, t) => a + t.usd, 0)),
+    revenue: round2(txns.reduce((a, t) => a + (family(t) ? 0 : t.usd), 0)),
     new_customers: custs.filter((c) => c.firstSeen >= since && c.firstSeen <= now).length,
     active_users: custs.filter((c) => c.lastSeen >= since && c.lastSeen <= now).length,
   };

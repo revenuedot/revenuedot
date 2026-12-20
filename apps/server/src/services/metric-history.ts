@@ -1,6 +1,6 @@
 import { and, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { schema, type DB } from "@revenuedot/db";
-import { monthlyFactor, overviewValues, type OverviewValues } from "../routes/v2/metrics.js";
+import { familyRows, monthlyFactor, overviewValues, type OverviewValues } from "../routes/v2/metrics.js";
 
 const DAY = 86400_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -73,17 +73,16 @@ const pick = (s: Snapshot, metric: "active_trials" | "active_subscriptions" | "m
  */
 async function ledger(db: DB, projectId: string, now: Date, sandbox: boolean, from: Date) {
   const T = schema.transactions;
-  const txns = await db.select().from(T).where(and(eq(T.projectId, projectId), eq(T.isSandbox, sandbox), lte(T.purchasedAt, now),
-    or(gte(T.purchasedAt, from), gte(T.expiresAt, from), isNull(T.expiresAt))));
+  // Family Sharing copies are left out of every figure, as the live cards leave them out (routes/v2/metrics.ts familyRows).
+  const family = await familyRows(db, projectId, sandbox);
+  const txns = (await db.select().from(T).where(and(eq(T.projectId, projectId), eq(T.isSandbox, sandbox), lte(T.purchasedAt, now),
+    or(gte(T.purchasedAt, from), gte(T.expiresAt, from), isNull(T.expiresAt))))).filter((x) => !family(x));
   const products = await db.select().from(schema.products).where(eq(schema.products.projectId, projectId));
   const refundAt = new Map<string, number>();
   for (const x of txns) if (x.kind === "refund") refundAt.set(`${x.store}:${x.storeTransactionId}`, x.purchasedAt.getTime());
   // A reversed refund gives the period back (the refund row stays in the ledger, the reversal cancels it out).
   for (const x of txns) if (x.kind === "refund_reversal") refundAt.delete(`${x.store}:${x.storeTransactionId}`);
-  // Family Sharing copies are left out, as the live cards and the charts leave them out (charts/reference-sql.ts LEDGER).
-  const family = new Set((await db.select({ c: schema.subscriptions.customerId, store: schema.subscriptions.store, product: schema.subscriptions.productIdentifier }).from(schema.subscriptions)
-    .where(and(eq(schema.subscriptions.projectId, projectId), eq(schema.subscriptions.ownershipType, "FAMILY_SHARED")))).map((r) => `${r.c}:${r.store}:${r.product}`));
-  const periods = txns.filter((x) => (x.kind === "trial" || x.kind === "purchase" || x.kind === "renewal") && x.store !== "promotional" && !family.has(`${x.customerId}:${x.store}:${x.productIdentifier}`));
+  const periods = txns.filter((x) => (x.kind === "trial" || x.kind === "purchase" || x.kind === "renewal") && x.store !== "promotional");
   const factor = (x: typeof periods[number]) => {
     const p = products.find((q) => q.storeIdentifier === x.productIdentifier && q.appId === x.appId) ?? products.find((q) => q.storeIdentifier === x.productIdentifier);
     return monthlyFactor(p?.duration) ?? (x.expiresAt ? 30 * DAY / Math.max(DAY, x.expiresAt.getTime() - x.purchasedAt.getTime()) : 0);
