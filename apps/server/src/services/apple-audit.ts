@@ -188,7 +188,7 @@ type Read =
  * history, which names its original transaction id.
  */
 async function readChain(api: Api, app: AppRecord, otid: string, now: Date, keys: string[] = [otid]): Promise<Read> {
-  const res = await api.subscriptionStatuses("production", otid);
+  const res = await api.subscriptionStatusesOrNoRecord("production", otid);
   const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "apple" as const };
   type Last = NonNullable<NonNullable<StatusesResponse["data"]>[number]["lastTransactions"]>[number];
   const all: Last[] = (res?.data ?? []).flatMap((g) => g.lastTransactions ?? []);
@@ -329,6 +329,14 @@ async function recheck(ctx: Ctx, otid: string, error: string | null = null): Pro
     if (read.rateLimitMs) ctx.limited = read.rateLimitMs;
     return { remaining: [{ field: "chain", stored: row ? "stored" : null, apple: "unread" }], healed: false, error: read.message, retry: true, appleStatus: null, subscriptionId: row?.id ?? null };
   }
+  if (read.kind === "absent" && row) {
+    // Apple has no record of a stored chain, read twice (Apple Accounts deleted since, for one). One RevenueDot gives no
+    // access to differs in nothing a customer could see: nothing is left to fix, and it counts as unknown to Apple. One
+    // that gives access is a difference.
+    const access = storedFacts(row, ctx.deps.now()).access;
+    return { remaining: access ? [{ field: "chain", stored: "gives access", apple: "unknown" }] : [], healed: false, retry: false, appleStatus: null, subscriptionId: row.id,
+      error: access ? "Apple has no record of this chain in production, and RevenueDot gives access to it." : "Apple has no record of this chain in production; RevenueDot gives no access to it." };
+  }
   if (read.kind !== "ok") {
     return { remaining: [{ field: "chain", stored: row ? "stored" : null, apple: read.kind === "absent" ? "unknown" : "error" }], healed: false, error: read.kind === "error" ? read.message : error, retry: false, appleStatus: null, subscriptionId: row?.id ?? null };
   }
@@ -386,7 +394,9 @@ async function importMissing(ctx: Ctx, ids: { id: string; oneTime: boolean }[], 
   await ctx.deps.db.insert(F).values(rows);
   c.missing += rows.length;
   c.missingHealed += rows.filter((r) => r.healed).length;
-  c.remaining += rows.filter((r) => !r.healed).length;
+  // Nothing left to fix (imported, then unknown to Apple's status read, giving no access): no difference left.
+  c.remaining += rows.filter((r) => !r.healed && (r.remaining as FieldDiff[]).length > 0).length;
+  for (const r of rows) if (!r.healed && !(r.remaining as FieldDiff[]).length) c.diffs.unknown_to_apple = (c.diffs.unknown_to_apple ?? 0) + 1;
   c.diffs.missing_chain = (c.diffs.missing_chain ?? 0) + rows.length;
 }
 
@@ -458,7 +468,11 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
     const otid = otidOf(row);
     if (read.kind === "error") { c.errors++; todo.push({ row, otid, kind: "error", fields: [{ field: "chain", stored: "stored", apple: "error" }], read }); continue; }
     c.checked++;
-    if (read.kind === "absent") { todo.push({ row, otid, kind: "absent", fields: [{ field: "chain", stored: "stored", apple: "unknown" }], read }); continue; }
+    if (read.kind === "absent") {
+      // Apple has no record of it: a difference until the pass's recheck reads it again (absentOutcome).
+      todo.push({ row, otid, kind: "absent", fields: [{ field: "chain", stored: storedFacts(row, now).access ? "gives access" : "no access", apple: "unknown" }], read });
+      continue;
+    }
     if (read.kind !== "ok") continue;
     const fields = compareChain(appleFacts(read.status, read.tx, read.ri), storedFacts(row, now));
     if ((dupes.get(otid) ?? 0) > 1) fields.push({ field: "duplicate_rows", stored: dupes.get(otid), apple: 1 });
@@ -471,14 +485,17 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
   // Heal what differs (a chain Apple does not know, or one with only extra rows, cannot be healed from Apple).
   const outs = await pool(todo, HEALS_AT_ONCE, async (t): Promise<Outcome> => {
     const status = t.read.kind === "ok" ? t.read.status : null;
-    if (t.kind === "absent" || t.kind === "duplicate") return { remaining: t.fields, healed: false, error: t.kind === "absent" ? "Apple does not know this chain in production." : "Several rows hold this chain.", retry: false, appleStatus: status, subscriptionId: t.row.id };
+    if (t.kind === "absent") return { remaining: t.fields, healed: false, retry: false, appleStatus: status, subscriptionId: t.row.id, error: "Apple has no record of this chain in production; read again at the end of the pass." };
+    if (t.kind === "duplicate") return { remaining: t.fields, healed: false, error: "Several rows hold this chain.", retry: false, appleStatus: status, subscriptionId: t.row.id };
     if (t.kind === "error") return { remaining: t.fields, healed: false, error: t.read.kind === "error" ? t.read.message : null, retry: false, appleStatus: null, subscriptionId: t.row.id };
     return heal(ctx, t.otid, t.fields);
   });
   const findings = todo.map((t, i) => findingOf(ctx, t.otid, t.kind, t.fields, { ...outs[i]!, subscriptionId: outs[i]!.subscriptionId ?? t.row.id, appleStatus: outs[i]!.appleStatus ?? (t.read.kind === "ok" ? t.read.status : null) }));
   if (findings.length) await ctx.deps.db.insert(F).values(findings);
   c.healed += findings.filter((f) => f.healed).length;
-  c.remaining += findings.filter((f) => !f.healed).length;
+  // Nothing left to fix (a heal that found the chain unknown to Apple, giving no access): no difference left.
+  c.remaining += findings.filter((f) => !f.healed && (f.remaining as FieldDiff[]).length > 0).length;
+  for (const f of findings) if (!f.healed && !(f.remaining as FieldDiff[]).length) c.diffs.unknown_to_apple = (c.diffs.unknown_to_apple ?? 0) + 1;
   // Other chains Apple listed with these (the customer's other subscription groups, family copies) that RevenueDot lacks.
   const others = [...new Set(reads.slice(0, done).flatMap((r) => (r.kind === "ok" || r.kind === "absent" ? r.others : [])))];
   if (others.length && ctx.limited === null) await importMissing(ctx, (await unknownChains(ctx, others)).map((id) => ({ id, oneTime: false })), c);
@@ -488,7 +505,7 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
 /** The end of a pass: what is still different (or was not healed for a rate limit) is read and healed once more. */
 async function recheckPhase(ctx: Ctx, c: Counters): Promise<boolean> {
   while (ctx.timeLeft() > 2000 && ctx.limited === null) {
-    const open = await ctx.deps.db.select().from(F).where(and(eq(F.runId, ctx.run.id), eq(F.healed, false), lte(F.attempts, 1), inArray(F.kind, ["diff", "missing", "error", "absent"])))
+    const open = await ctx.deps.db.select().from(F).where(and(eq(F.runId, ctx.run.id), eq(F.healed, false), lte(F.attempts, 1), inArray(F.kind, ["diff", "missing", "error", "absent"]), sql`jsonb_array_length(${F.remaining}) > 0`))
       .orderBy(asc(F.attempts), asc(F.id)).limit(PAGE);
     if (!open.length) return true;
     const outs = await pool(open, HEALS_AT_ONCE, async (f): Promise<Outcome> => {
@@ -511,6 +528,10 @@ async function recheckPhase(ctx: Ctx, c: Counters): Promise<boolean> {
       if (o.healed) {
         c.remaining--;
         if (f.kind === "missing") c.missingHealed++; else c.healed++;
+      } else if (!o.remaining.length) {
+        // Nothing left to fix (a chain unknown to Apple that gives no access): no difference left.
+        c.remaining--;
+        c.diffs.unknown_to_apple = (c.diffs.unknown_to_apple ?? 0) + 1;
       }
     }
     if (outs.some((o) => o.deferred)) return false;
@@ -579,7 +600,7 @@ export async function workAuditRun(deps: Deps, runId: string, now: Date, budgetM
     if (phase === "done") return save({ phase, cursor: null, status: "done", attempts: 0, finishedAt: deps.now(), nextAttemptAt: deps.now() });
     return save({ phase, cursor, attempts, nextAttemptAt: deps.now() });
   } catch (e) {
-    if (e instanceof KeyRefused) return save({ status: "failed", lastError: e.message, finishedAt: deps.now(), nextAttemptAt: deps.now() });
+    if (e instanceof KeyRefused || (e instanceof RCError && e.code === Codes.INVALID_APPLE_SUBSCRIPTION_KEY)) return save({ status: "failed", lastError: e.message, finishedAt: deps.now(), nextAttemptAt: deps.now() });
     const message = e instanceof Error ? e.message : String(e);
     if (e instanceof AppleRateLimitError) return save({ lastError: message, nextAttemptAt: new Date(deps.now().getTime() + Math.max(60_000, e.retryAfterMs ?? 0)) });
     if (!(e instanceof RCError) && !(e instanceof AppleApiClientError)) console.error(`apple audit ${run.id} failed`, e);

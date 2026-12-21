@@ -16,6 +16,9 @@ const MESSAGING_HOSTS: Record<AppleEnv, string> = {
   sandbox: "https://api.storekit-sandbox.apple.com",
 };
 const TIMEOUT_MS = 15_000;
+/** Apple's 404 error codes that mean the transaction (or its account) does not exist: TransactionIdNotFound, AccountNotFound, OriginalTransactionIdNotFound. */
+const NO_RECORD = new Set([4040010, 4040001, 4040005]);
+const APP_NOT_FOUND = 4040003;
 /**
  * Get Notification History can take ~20 s even for an empty answer (measured 2026-12-20 on an app that never had a
  * notification URL: 180-day window 20-21 s, 30-day window 3.6 s), so it gets more time than the other calls.
@@ -95,7 +98,7 @@ export class AppStoreServerApi {
     return this.call<T>(`${HOSTS[env]}${path}`, method, body, timeoutMs);
   }
 
-  private async call<T>(url: string, method: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<T | null> {
+  private async call<T>(url: string, method: string, body?: unknown, timeoutMs = TIMEOUT_MS, onNotFound?: (errorCode: number | null) => void): Promise<T | null> {
     const headers: Record<string, string> = { Authorization: `Bearer ${await this.jwt()}` };
     if (body !== undefined) headers["content-type"] = "application/json";
     // Called as a plain function: Workers' global fetch throws "Illegal invocation" when called as a method of this object.
@@ -120,7 +123,12 @@ export class AppStoreServerApi {
         }
         throw new AppleRateLimitError(waitMs);
       }
-      if (res.status === 404) { await discard(res); return null; }
+      if (res.status === 404) {
+        if (!onNotFound) { await discard(res); return null; }
+        const nf = await res.json().catch(() => ({})) as { errorCode?: number };
+        onNotFound(typeof nf.errorCode === "number" ? nf.errorCode : null);
+        return null;
+      }
       if (res.status === 401) { await discard(res); throw new RCError(500, Codes.INVALID_APPLE_SUBSCRIPTION_KEY, "The App Store rejected the in-app purchase key (key_id, issuer_id or private_key is wrong)."); }
       if (res.status >= 500) { await discard(res); throw new RCError(503, Codes.STORE_PROBLEM, `The App Store answered HTTP ${res.status}. Try again later.`); }
       if (!res.ok) {
@@ -196,6 +204,20 @@ export class AppStoreServerApi {
 
   subscriptionStatuses(env: AppleEnv, transactionId: string): Promise<StatusesResponse | null> {
     return this.get<StatusesResponse>(env, `/inApps/v1/subscriptions/${encodeURIComponent(transactionId)}`);
+  }
+
+  /**
+   * Get All Subscription Statuses where a 404 must mean "Apple has no record" (the daily App Store audit): null only for
+   * Apple's TransactionIdNotFound, AccountNotFound and OriginalTransactionIdNotFound errors. Apple's retryable 404s (and
+   * a 404 without an Apple error code) are a 503 to try again; AppNotFoundError (the key's bundle id is not an app of
+   * the account) is the key's problem (7234). https://developer.apple.com/documentation/appstoreserverapi/error-codes
+   */
+  subscriptionStatusesOrNoRecord(env: AppleEnv, transactionId: string): Promise<StatusesResponse | null> {
+    return this.call<StatusesResponse>(`${HOSTS[env]}/inApps/v1/subscriptions/${encodeURIComponent(transactionId)}`, "GET", undefined, TIMEOUT_MS, (code) => {
+      if (code !== null && NO_RECORD.has(code)) return;
+      if (code === APP_NOT_FOUND) throw new RCError(500, Codes.INVALID_APPLE_SUBSCRIPTION_KEY, "The App Store does not know the In-App Purchase key's bundle id as an app of this account (AppNotFoundError).");
+      throw new RCError(503, Codes.STORE_PROBLEM, `The App Store answered 404 with error ${code ?? "none"}, which Apple asks to retry. Try again later.`);
+    });
   }
 
   /** Look Up Order ID: the signed transactions on an App Store order (the id on the customer's receipt email). Status 0 valid, 1 invalid. */

@@ -45,6 +45,11 @@ expiry sweep had run.
    is read and healed once more (`recheck`).
 5. **Findings.** Each chain that differed is an `apple_audit_findings` row: kind (diff, missing, absent, duplicate,
    error), Apple's status, the fields as found (stored and Apple's value), the fields still different, healed.
+   A stored chain Apple has no record of in production (Get All Subscription Statuses and Get Transaction History
+   answer 404; seen for 2024 chains of Ad Blocker, ChatPub and SuperScan, unknown under every Circo bundle id and in
+   the sandbox, most likely Apple Accounts deleted since) cannot be compared. When RevenueDot gives it no access, nothing
+   differs that a customer could see: it is an `absent` finding with nothing left (`remaining` []), counted as
+   `unknown_to_apple` in `differences_by_field`, not in the pass's `remaining`. One that gives access is a difference.
 6. **Alert.** When every app's pass of the day is done, the verdict goes to `REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL`:
    a ping when nothing is left different, `/fail` when something is, a pass failed, or one has not finished by
    22:00 UTC. A verdict that changes later the same day is sent again (`apple_audit_days`). Apps with no production
