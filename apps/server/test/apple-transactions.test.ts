@@ -601,3 +601,34 @@ describe("App Store reconcile of chains an import wrote after their period ended
     expect((await txns(h)).find((x) => x.storeTransactionId === "8400000002")!.source).not.toBe(HISTORY_SOURCE);
   });
 });
+
+describe("import by transaction id: a correction of an imported chain is no news", () => {
+  it("records a refund from 2023 that a RevenueCat import lacked as history, delivered nowhere, booked once", async () => {
+    const HOUR = 3_600_000;
+    const y1 = transaction({ transactionId: "8900000001", productId: "pro_annual", purchaseDate: NOW - 700 * DAY, originalPurchaseDate: NOW - 700 * DAY, expiresDate: NOW - 335 * DAY, price: 39990, revocationDate: NOW - 650 * DAY, revocationReason: 0, signedDate: NOW - 650 * DAY });
+    const mock = mockApple([{ txs: [y1], status: { "8900000001": { status: 5, renewal: renewalInfo({ originalTransactionId: "8900000001", productId: "pro_annual", autoRenewProductId: "pro_annual", autoRenewStatus: 0 }) } } }]);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    await withHook(h);
+    h.setNow(NOW - HOUR);
+    const { key } = await createSecretKey(h.db, "proj1", "import");
+    const res = await h.request("/v2/projects/proj1/import/customers", { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ customers: [{
+      id: "user-y", first_seen_at: y1.purchaseDate, last_seen_at: y1.purchaseDate,
+      subscriptions: [{ source_id: "sub_rc_y", app_id: APP_ID, store: "app_store", product_identifier: "pro_annual", environment: "production", starts_at: y1.purchaseDate,
+        current_period_starts_at: y1.purchaseDate, current_period_ends_at: NOW - 650 * DAY, status: "expired", auto_renewal_status: "will_not_renew",
+        store_subscription_identifier: "8900000001", original_transaction_id: "8900000001", price: { amount: 39.99, currency: "USD" },
+        transactions: [{ id: "8900000001", purchased_at: y1.purchaseDate, revenue_usd: 39.99 }] }],
+    }] }) });
+    expect(res.status).toBe(200);
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    const [r] = await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "8900000001" }]);
+    expect(r).toMatchObject({ status: "updated" });
+    const [s] = await subs(h);
+    expect(s!.refundedAt?.getTime()).toBe(NOW - 650 * DAY);
+    await tick(h.db, h.now(), mock.fetch as unknown as typeof fetch);
+    expect(await h.db.select().from(schema.webhookDeliveries)).toEqual([]);
+    const refunds = (await txns(h)).filter((t) => t.kind === "refund");
+    expect(refunds).toHaveLength(1);
+  });
+});
+
