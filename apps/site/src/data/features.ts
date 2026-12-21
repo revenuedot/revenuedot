@@ -1889,14 +1889,14 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
     slug: "ai-connectors",
     section: "features",
     name: "AI connectors",
-    card: "Connect ChatGPT, Claude, Cursor and Codex to your project with one URL and OAuth, with 38 tools.",
+    card: "Connect ChatGPT, Claude, Cursor and Codex to your project with one URL and OAuth, with 39 tools.",
     label: "Feature",
     title: "Set up in-app subscriptions with an AI coding agent and MCP server",
     metaTitle: "AI Coding Agent Setup for In-App Subscriptions",
     metaDescription:
-      "Use Claude Code, Cursor, Codex or ChatGPT to set up in-app subscriptions end to end via RevenueDot's 38-tool MCP server, Agent Skills plugin and Test Store.",
+      "Use Claude Code, Cursor, Codex or ChatGPT to set up in-app subscriptions end to end via RevenueDot's 39-tool MCP server, Agent Skills plugin and Test Store.",
     answer:
-      "Yes: an AI coding agent (Claude Code, Cursor or Codex) can set up in-app subscriptions end to end using RevenueDot's hosted MCP server at https://mcp.revenuedot.app/mcp, the revenuedot/agent-skills plugin and the built-in Test Store. Its 38 tools create products, entitlements, offerings and webhooks, verify purchases without an App Store Connect or Play Console account, and inspect live revenue. You still sign Apple and Google developer agreements, upload store keys in the dashboard and submit the app.",
+      "Yes: an AI coding agent (Claude Code, Cursor or Codex) can set up in-app subscriptions end to end using RevenueDot's hosted MCP server at https://mcp.revenuedot.app/mcp, the revenuedot/agent-skills plugin and the built-in Test Store. Its 39 tools create products, entitlements, offerings and webhooks, verify purchases without an App Store Connect or Play Console account, and inspect live revenue. You still sign Apple and Google developer agreements, upload store keys in the dashboard and submit the app.",
     shot: {
       src: "screens/ai-light.png",
       dark: "screens/ai-dark.png",
@@ -1905,7 +1905,7 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
     },
     points: [
       { title: "One URL", text: "The same server is the RevenueDot connector for Claude and the plugin for ChatGPT and Codex." },
-      { title: "38 tools", text: "Catalog setup, customer lookup, grants, webhooks, store connection checks and revenue reads." },
+      { title: "39 tools", text: "Catalog setup, live App Store product setup checks, customer lookup, grants, webhooks, store connection checks and revenue reads." },
       { title: "You choose the access", text: "Read only, read and change, and a separate Money actions checkbox for refunds and cancels." },
       { title: "No secrets in chat", text: "No tool accepts a store key, a password or an API key. You add those in the dashboard." },
     ],
@@ -1919,7 +1919,7 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
           head: ["Step", "Handled by the AI agent", "Handled by you"],
           rows: [
             ["SDK & paywall code", "Installs the RevenueDot SDK (iOS, Android, React Native/Expo, Flutter) and writes purchase, restore and entitlement checks", "Reviews the diff and tests on device"],
-            ["Catalog & offerings", "Creates products, entitlements, offerings and packages via the 38-tool MCP server", "Confirms final prices and trial lengths"],
+            ["Catalog & offerings", "Creates products, entitlements, offerings and packages via the 39-tool MCP server", "Confirms final prices and trial lengths"],
             ["Local purchase testing", "Runs end-to-end purchases, renewals and expirations against the Test Store (works in Expo Go and simulators)", "No App Store Connect or Play Console account needed yet"],
             ["Store credentials & release", "Verifies store connections with verify-store-credentials and debugs webhook deliveries", "Signs Apple/Google agreements, adds store keys in the dashboard and submits to App Review"],
           ],
@@ -1930,7 +1930,7 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
         table: {
           head: ["Capability", "RevenueDot", "RevenueCat", "Superwall"],
           rows: [
-            ["Hosted MCP server", "https://mcp.revenuedot.app/mcp (38 tools, OAuth 2.1, open source MIT)", "https://mcp.revenuecat.ai/mcp (OAuth or API v2 key, closed source)", "None documented"],
+            ["Hosted MCP server", "https://mcp.revenuedot.app/mcp (39 tools, OAuth 2.1, open source MIT, Official MCP Registry io.github.revenuedot/mcp)", "https://mcp.revenuecat.ai/mcp (OAuth or API v2 key, closed source)", "None documented"],
             ["Agent plugin / CLI", "revenuedot/agent-skills plugin + free no-account knowledge MCP at mcp.revenuedot.app/kit/mcp", "RevenueCat/ai-toolkit (MCP + agent skills for Claude Code, Cursor, Codex, Gemini CLI, VS Code)", "npx superwall integrate for Claude Code and Codex"],
             ["Test without store accounts", "Built-in Test Store works in simulators and Expo Go", "Test Store supported", "Sandbox / store accounts"],
             ["Pricing", "Pro: $0 until $10K/mo, then 0.5% above $10K, capped at $999/mo", "$0 until $2,500/mo, then 1% of all tracked revenue", "Free subscription layer; 1% on paywall revenue above $10K/mo"],
@@ -2003,7 +2003,7 @@ if let gems = result.verifiedReward?.virtualCurrency { showReward(gems.amount) }
       },
       {
         q: "Is there an MCP server for in-app purchases?",
-        a: "Yes. RevenueDot's hosted MCP server at https://mcp.revenuedot.app/mcp has 38 tools for catalog setup, customer lookup, entitlement grants, webhooks, store connection checks and revenue. It works with ChatGPT, Claude, Claude Code, Codex and Cursor, and uses OAuth 2.1.",
+        a: "Yes. RevenueDot's hosted MCP server at https://mcp.revenuedot.app/mcp has 39 tools for catalog setup, live App Store product checks, customer lookup, entitlement grants, webhooks, store connection checks and revenue. It works with ChatGPT, Claude, Claude Code, Codex and Cursor, and uses OAuth 2.1.",
       },
       {
         q: "Can an AI assistant refund my customers by itself?",
