@@ -70,6 +70,15 @@ export interface Deps {
   appleHistoryBudgetMs?: number;
   /** Subscription chains a history import replays at once (default 6). */
   appleHistoryConcurrency?: number;
+  /** The daily App Store audit (services/apple-audit.ts) runs in the scheduled job unless false. */
+  appleAudit?: boolean;
+  /** Time the scheduled job may spend on the audit per run (default 25 s). */
+  appleAuditBudgetMs?: number;
+  /**
+   * REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL: a heartbeat monitor pinged once a day when every app's audit pass is done with
+   * nothing left different, `/fail` when something is (health.ts). Unset: no ping.
+   */
+  appleAuditHeartbeatUrl?: string | null;
   /** The host custom domains must CNAME to (REVENUEDOT_CUSTOM_DOMAIN_TARGET). Unset: the pay host. */
   customDomainTarget?: string;
   /**

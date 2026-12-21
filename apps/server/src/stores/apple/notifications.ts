@@ -189,7 +189,9 @@ async function processNotification(deps: Deps, app: AppRecord, n: NotificationPa
   }
   const purchase = fromTransaction(tx, {
     store, renewal, detectedAt: n.signedDate ? new Date(n.signedDate) : now,
-    previous: existing?.kind === "subscription" ? { unsubscribeDetectedAt: existing.row.unsubscribeDetectedAt, billingIssuesDetectedAt: existing.row.billingIssuesDetectedAt } : null,
+    previous: existing?.kind === "subscription" ? { unsubscribeDetectedAt: existing.row.unsubscribeDetectedAt, billingIssuesDetectedAt: existing.row.billingIssuesDetectedAt, billingRetryEndedAt: existing.row.billingRetryEndedAt } : null,
+    // Apple's status as of the notification (EXPIRED is status 2 even in payloads that do not carry it).
+    status: typeof d.status === "number" ? d.status : n.notificationType === "EXPIRED" ? 2 : undefined,
     ...overrides(n.notificationType, n.subtype),
   });
   // The notification is Apple's newest word on this purchase: its signedDate versions the state it carries, for a

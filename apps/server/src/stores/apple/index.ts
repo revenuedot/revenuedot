@@ -131,7 +131,7 @@ async function fromServerApi(ctx: Ctx, transactionId: string, env: AppleEnv, kno
   return withChainIds(latestPerChain(txs).map((tx) => {
     const r = renewals.get(tx.originalTransactionId);
     // Status 3 is billing retry and 4 grace period; both mean the last renewal failed.
-    return fromTransaction(tx, { store: ctx.store, renewal: r?.renewal ?? null, detectedAt, billingIssue: r && (r.status === 3 || r.status === 4) ? true : undefined });
+    return fromTransaction(tx, { store: ctx.store, renewal: r?.renewal ?? null, detectedAt, billingIssue: r && (r.status === 3 || r.status === 4) ? true : undefined, status: r?.status });
   }), txs);
 }
 
@@ -308,7 +308,7 @@ export async function readAppleSubscription(api: AppStoreServerApi, app: AppRow,
       if (last.originalTransactionId !== originalTransactionId) continue;
       const tx = await verifyTransactionJws(last.signedTransactionInfo, opts);
       const renewal = last.signedRenewalInfo ? await verifyRenewalJws(last.signedRenewalInfo, opts) : null;
-      return fromTransaction(tx, { store: appleStoreOf(app), renewal, detectedAt: now, billingIssue: last.status === 3 || last.status === 4 ? true : undefined });
+      return fromTransaction(tx, { store: appleStoreOf(app), renewal, detectedAt: now, billingIssue: last.status === 3 || last.status === 4 ? true : undefined, status: last.status });
     }
   }
   return null;
@@ -322,7 +322,7 @@ export async function readAppleSubscription(api: AppStoreServerApi, app: AppRow,
  * the transaction in `env`. `previousOf` gives the stored chain's detection times, which a status read keeps.
  */
 export async function applePurchaseForTransaction(api: AppStoreServerApi, app: AppRow, transactionId: string, env: AppleEnv, now: Date,
-  previousOf?: (originalTransactionId: string, chainTransactionIds: string[]) => Promise<{ unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null } | null>): Promise<{ purchase: VerifiedPurchase; earlier: AppleTransaction[]; appAccountToken: string | null } | null> {
+  previousOf?: (originalTransactionId: string, chainTransactionIds: string[]) => Promise<{ unsubscribeDetectedAt: Date | null; billingIssuesDetectedAt: Date | null; billingRetryEndedAt?: Date | null } | null>): Promise<{ purchase: VerifiedPurchase; earlier: AppleTransaction[]; appAccountToken: string | null } | null> {
   const signed = await api.history(env, transactionId);
   if (!signed?.length) return null;
   const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "apple" as const };
@@ -350,7 +350,7 @@ export async function applePurchaseForTransaction(api: AppStoreServerApi, app: A
   const [latest] = latestPerChain(chain);
   // Status 3 is billing retry and 4 grace period; both mean the last renewal failed.
   const previous = previousOf ? await previousOf(named.originalTransactionId, [...new Set(chain.map((t) => t.transactionId))]) : null;
-  const purchase = fromTransaction(latest!, { store, renewal, detectedAt: now, previous, billingIssue: status === 3 || status === 4 ? true : undefined });
+  const purchase = fromTransaction(latest!, { store, renewal, detectedAt: now, previous, billingIssue: status === 3 || status === 4 ? true : undefined, status });
   if (purchase.kind === "subscription") purchase.chainTransactionIds = [...new Set(chain.map((t) => t.transactionId))];
   const earlier = new Map<string, AppleTransaction>();
   for (const t of chain) {

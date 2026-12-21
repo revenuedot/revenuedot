@@ -9,7 +9,7 @@ import { schema } from "@revenuedot/db";
  */
 
 /** The last migration of this build. Archives say which schema wrote them; a target refuses a newer one. */
-export const ARCHIVE_SCHEMA = "0058_family_ledger_zero";
+export const ARCHIVE_SCHEMA = "0059_apple_audit";
 export const ARCHIVE_FORMAT = "revenuedot-export";
 export const ARCHIVE_VERSION = 1;
 
@@ -164,6 +164,9 @@ export const NOT_EXPORTED: Record<string, string> = {
   benchmark_runs: "Runs of this server's nightly benchmark job.",
   ai_insights: "This week's growth insights are written again by the target (they are a cache of the project's numbers).",
   apple_history_imports: "Runs of this server's import of Apple's notification history; the purchases they added are exported.",
+  apple_audit_runs: "Runs of this server's daily App Store audit; the target audits again.",
+  apple_audit_findings: "What this server's daily App Store audit found and healed; the healed purchases are exported.",
+  apple_audit_days: "What this server's daily App Store audit reported to its heartbeat monitor.",
 };
 
 export interface TableInfo extends ArchiveTable {

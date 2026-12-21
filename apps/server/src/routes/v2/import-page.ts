@@ -65,7 +65,7 @@ const NON_SUB_COLS = ["customerId", "appId", "productIdentifier", "isSandbox", "
 /** Columns of a new subscription row the import does not set (database defaults). */
 const SUB_DEFAULTS = {
   priceTax: null, presentedOfferingId: null, cancelSurveyReason: null, offerType: null, offerId: null, eligibleWinBackOfferIds: null, winBackOffersAt: null,
-  storeVersion: null, storeCheckedAt: null, unsubscribeFlips: 0, billingFlips: 0, refundFlips: 0, pauseFlips: 0, productFlips: 0, priceIncreaseFlips: 0, ownerFlips: 0,
+  storeVersion: null, storeCheckedAt: null, billingRetryEndedAt: null, unsubscribeFlips: 0, billingFlips: 0, refundFlips: 0, pauseFlips: 0, productFlips: 0, priceIncreaseFlips: 0, ownerFlips: 0,
 } satisfies Partial<SubRow>;
 
 const same = (x: unknown, v: unknown) => (v instanceof Date || x instanceof Date ? (x as Date | null)?.getTime?.() === (v as Date | null)?.getTime?.() : x === v);
@@ -234,8 +234,11 @@ class WorkingSet {
     if (attributed.length) await syncAttributionBatch(db, projectId, attributed, this.now, this.names ??= await appleAdsNames(db, projectId));
     for (const part of chunks([...this.goneSubs], IN_CHUNK)) await db.delete(S).where(inArray(S.id, part));
     // Existing rows before new ones: a placeholder key one row gives up may be taken by a new row.
+    // An App Store chain a store read wrote since this page read it (a notification, the daily audit's heal: its
+    // store_version moved) keeps that state: Apple's wins over the import's.
     for (const g of byColumns(this.changedSubs, (id) => this.subs.get(id)!)) {
-      for (const part of rowChunks(g.rows)) await db.insert(S).values(part).onConflictDoUpdate({ target: S.id, set: excluded(S, g.cols as (keyof typeof S & string)[]) });
+      for (const part of rowChunks(g.rows)) await db.insert(S).values(part).onConflictDoUpdate({ target: S.id, set: excluded(S, g.cols as (keyof typeof S & string)[]),
+        setWhere: sql`NOT (${S.store} IN ('app_store', 'mac_app_store') AND ${S.storeVersion} IS DISTINCT FROM excluded."store_version")` });
     }
     for (const part of rowChunks([...this.newSubs].map((id) => this.subs.get(id)!))) await db.insert(S).values(part);
     const nonSubRows = [...this.changedNonSubs].map((k) => this.nonSubs.get(k)!);
@@ -474,12 +477,18 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     if (ent) v.entitlement = ent;
     const existing = ws.sub(s.store, v.storeKey);
     if (existing && existing.customerId !== customerId) notes.push(`${s.store} ${v.storeKey} moved from another customer to ${cu.id}.`);
-    // Live traffic already recorded a newer period: keep it, only fix the owner and the chain's start.
-    if (existing && existing.purchaseDate > v.purchaseDate) {
+    // Live traffic already recorded a newer period: keep it, only fix the owner and the chain's start. The same for an App
+    // Store chain RevenueDot read from Apple (a notification, a receipt or a status read signed it: store_version) at the
+    // same period: Apple's state wins over RevenueCat's view of it (a trial counted as a paid period, a grace period end as
+    // the expiry, a refund as an early expiry), so a re-import never undoes what the daily App Store audit healed.
+    const appleRead = !!existing && isApple(s.store) && !!existing.storeVersion && existing.purchaseDate.getTime() === v.purchaseDate.getTime();
+    if (existing && (existing.purchaseDate > v.purchaseDate || appleRead)) {
       ws.patchSub(existing.id, {
         customerId,
         originalPurchaseDate: existing.originalPurchaseDate < v.originalPurchaseDate ? existing.originalPurchaseDate : v.originalPurchaseDate,
       });
+      // The chain's earlier sales RevenueCat lists still go into the ledger (once each, by store transaction id).
+      if (appleRead) importTransactions(ws, ctx, customerId, s, existing);
       continue;
     }
     // A detection time already stored stays put while the state it describes is unchanged.
@@ -493,6 +502,9 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
       unsubscribeDetectedAt: keep(existing?.unsubscribeDetectedAt, v.unsubscribeDetectedAt),
       billingIssuesDetectedAt: keep(existing?.billingIssuesDetectedAt, v.billingIssuesDetectedAt),
       gracePeriodExpiresDate: v.gracePeriodExpiresDate ?? null, refundedAt: v.refundedAt ?? null, autoResumeDate: v.autoResumeDate ?? null,
+      // An App Store chain RevenueCat calls expired after a billing issue: Apple stopped retrying (in_billing_retry: it still is).
+      billingRetryEndedAt: isApple(s.store) && v.billingIssuesDetectedAt && s.status === "expired"
+        ? existing?.billingRetryEndedAt ?? v.expiresDate ?? v.purchaseDate : null,
       storeTransactionId: v.storeTransactionId, originalTransactionId: v.originalTransactionId ?? null,
       priceAmount: v.price?.amount ?? null, priceCurrency: v.price?.currency ?? null,
       priceUsd: v.price ? (v.price.currency === "USD" ? v.price.amount : lastUsd(s)) : null,

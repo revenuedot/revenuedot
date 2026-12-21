@@ -427,11 +427,19 @@ export const subscriptions = pgTable("subscriptions", {
    * no word from Apple. A chain is read again only after a later period ends the same way.
    */
   storeCheckedAt: ts("store_checked_at"),
+  /**
+   * App Store: when Apple stopped retrying the failed renewal (the chain is EXPIRED after billing retry, Apple status 2),
+   * null while Apple still retries it (status 3 or 4) or no renewal failed. `billing_issues_detected_at` stays set either
+   * way (RevenueCat reports both as a billing error); this tells "in billing retry" from "expired". A new period clears it.
+   */
+  billingRetryEndedAt: ts("billing_retry_ended_at"),
 }, (t) => [uniqueIndex("subscriptions_store_key").on(t.projectId, t.store, t.storeKey), index("subscriptions_customer").on(t.customerId), index("subscriptions_project_updated").on(t.projectId, t.updatedAt, t.id),
   // The App Store reconcile's candidates: production App Store chains by the end of their period.
   index("subscriptions_apple_expiry").on(t.expiresDate).where(sql`${t.store} IN ('app_store', 'mac_app_store') AND ${t.isSandbox} = false`),
   // A chain by any of its transactions (imported-chain adoption, which a history replay runs for every notification).
   index("subscriptions_store_tx").on(t.projectId, t.store, t.storeTransactionId),
+  // A chain by its original transaction id (the daily App Store audit's duplicate and missing-chain checks).
+  index("subscriptions_original_tx").on(t.projectId, t.store, t.originalTransactionId),
   // Periods an App Store history replay wrote and has not settled yet (expired_event_at = the epoch: services/expiration.ts).
   index("subscriptions_replay_pending").on(t.appId).where(sql`${t.expiredEventAt} = '1970-01-01T00:00:00Z'::timestamptz`)]);
 
@@ -716,6 +724,79 @@ export const appleHistoryImports = pgTable("apple_history_imports", {
   startedAt: ts("started_at"),
   finishedAt: ts("finished_at"),
 }, (t) => [index("apple_history_imports_due").on(t.status, t.nextAttemptAt), index("apple_history_imports_app").on(t.appId, t.createdAt)]);
+
+/**
+ * The daily App Store audit (services/apple-audit.ts, prd/apple-audit/PRD.md): one row per app per pass. A pass reads
+ * every production subscription chain the app has from Get All Subscription Statuses, compares Apple's state with the
+ * stored one field by field, heals each difference from Apple and reads it again. The cron works on a pass within a
+ * budget, a page of chains at a time (`cursor`: the last store key read).
+ */
+export const appleAuditRuns = pgTable("apple_audit_runs", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  appId: text("app_id").notNull().references(() => apps.id, { onDelete: "cascade" }),
+  /** The UTC day (YYYY-MM-DD) the pass is for. */
+  day: text("day").notNull(),
+  /** daily (the cron) or api (asked for on the API). */
+  trigger: text("trigger").notNull(),
+  /** running (a tick holds it until `next_attempt_at`), done or failed. */
+  status: text("status").notNull().default("running"),
+  /** history (Apple's notifications of the last 48 hours), chains (the stored chains), recheck (what is still different), done. */
+  phase: text("phase").notNull().default("history"),
+  /** history: Apple's pagination token for the next page; chains: the last store key read. */
+  cursor: text("cursor"),
+  /** Chains read from Apple, of those with a difference, healed (no difference left after the heal) and still different. */
+  checked: integer("checked").notNull().default(0),
+  withDiffs: integer("with_diffs").notNull().default(0),
+  healed: integer("healed").notNull().default(0),
+  remaining: integer("remaining").notNull().default(0),
+  /** Chains Apple knows that RevenueDot had not stored, and of those imported. */
+  missing: integer("missing").notNull().default(0),
+  missingHealed: integer("missing_healed").notNull().default(0),
+  /** Chains that could not be read or healed (Apple refused or failed); they count as not checked. */
+  errors: integer("errors").notNull().default(0),
+  /** Differences found, by field (before healing). */
+  diffs: jsonb("diffs").$type<Record<string, number>>().notNull().default({}),
+  appleCalls: integer("apple_calls").notNull().default(0),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  nextAttemptAt: ts("next_attempt_at").notNull(),
+  createdAt: created(),
+  startedAt: ts("started_at"),
+  finishedAt: ts("finished_at"),
+}, (t) => [index("apple_audit_runs_app").on(t.appId, t.day), index("apple_audit_runs_due").on(t.status, t.nextAttemptAt),
+  // One daily pass per app per day, however many cron runs overlap; passes asked for on the API come on top.
+  uniqueIndex("apple_audit_runs_daily").on(t.appId, t.day).where(sql`${t.trigger} = 'daily'`)]);
+
+/** One chain a pass found different from Apple (or missing, or unreadable), with what differed and whether healing fixed it. */
+export const appleAuditFindings = pgTable("apple_audit_findings", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull().references(() => appleAuditRuns.id, { onDelete: "cascade" }),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  appId: text("app_id").notNull().references(() => apps.id, { onDelete: "cascade" }),
+  originalTransactionId: text("original_transaction_id").notNull(),
+  /** The stored chain, when there is one. */
+  subscriptionId: text("subscription_id"),
+  /** diff (fields differ), missing (Apple knows it, RevenueDot did not), duplicate (several rows for one chain), absent (Apple does not know a stored chain), error. */
+  kind: text("kind").notNull(),
+  /** Apple's status for the chain: 1 active, 2 expired, 3 billing retry, 4 grace period, 5 revoked. */
+  appleStatus: integer("apple_status"),
+  /** What differed when found, and what still differs after healing: [{ field, stored, apple }]. */
+  fields: jsonb("fields").$type<{ field: string; stored: unknown; apple: unknown }[]>().notNull().default([]),
+  remaining: jsonb("remaining").$type<{ field: string; stored: unknown; apple: unknown }[]>().notNull().default([]),
+  healed: boolean("healed").notNull().default(false),
+  error: text("error"),
+  /** Times the pass read and healed it: once when found, once more in the pass's recheck if it was still different. */
+  attempts: integer("attempts").notNull().default(1),
+  createdAt: created(),
+}, (t) => [index("apple_audit_findings_run").on(t.runId, t.healed), index("apple_audit_findings_app").on(t.appId, t.createdAt)]);
+
+/** What the audit told the heartbeat monitor for each UTC day (REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL): ok or fail. */
+export const appleAuditDays = pgTable("apple_audit_days", {
+  day: text("day").primaryKey(),
+  verdict: text("verdict").notNull(),
+  reportedAt: ts("reported_at").notNull(),
+});
 
 /**
  * OAuth 2.1 clients for MCP clients (Claude, ChatGPT, Cursor ...), registered with dynamic client registration (RFC 7591).

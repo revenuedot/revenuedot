@@ -7,6 +7,7 @@ import { assistantModelFromEnv, workersAiAssistantModel, type WorkersAiBinding }
 import { capsFromEnv } from "./services/assistant/limits.js";
 import { fakeAssistantModel } from "./services/assistant/fake-model.js";
 import type { Deps } from "./context.js";
+import { heartbeatUrl } from "./health.js";
 import { stripeConnectFromEnv } from "./services/stripe-connect-config.js";
 import { r2Store } from "./services/archive/store.js";
 import { billingConfigFromEnv } from "./services/billing/stripe.js";
@@ -99,6 +100,8 @@ export interface Env {
   REVENUEDOT_REGIONS?: string;
   /** Optional secret: a heartbeat monitor's URL, pinged after each cron run (health.ts, docs/cloud.md "Monitoring"). */
   REVENUEDOT_HEARTBEAT_URL?: string;
+  /** Optional secret: a heartbeat monitor pinged once a day with the App Store audit's verdict (services/apple-audit.ts). */
+  REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL?: string;
 }
 
 export const mailerFor = (env: Env) => (env.EMAIL ? cloudflareMailer(env.EMAIL) : logMailer());
@@ -137,6 +140,7 @@ export function baseDeps(env: Env): Omit<Deps, "db"> {
   customDomainTarget: env.REVENUEDOT_CUSTOM_DOMAIN_TARGET || undefined,
   chartRollups: env.REVENUEDOT_CHART_ROLLUPS !== "off",
   chartRollupBudgetMs: Number(env.REVENUEDOT_CHART_ROLLUP_BUDGET_MS) > 0 ? Number(env.REVENUEDOT_CHART_ROLLUP_BUDGET_MS) : undefined,
+  appleAuditHeartbeatUrl: heartbeatUrl(env.REVENUEDOT_APPLE_AUDIT_HEARTBEAT_URL),
   cloudflareSaas: env.REVENUEDOT_CF_SAAS_ZONE_ID && env.REVENUEDOT_CF_SAAS_API_TOKEN ? { zoneId: env.REVENUEDOT_CF_SAAS_ZONE_ID, apiToken: env.REVENUEDOT_CF_SAAS_API_TOKEN } : undefined,
   // RevenueDot AI: a provider key set as a secret wins; otherwise Workers AI (Kimi K2.6). Conversations run in Durable Objects.
   assistant: env.REVENUEDOT_ASSISTANT_FAKE === "1" ? fakeAssistantModel(undefined, { delayMs: 20 })
