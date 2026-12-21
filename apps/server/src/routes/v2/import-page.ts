@@ -121,6 +121,7 @@ class WorkingSet {
   private settledKinds = new Map<string, { store: string; tx: string; renewal: boolean }>();
   /** One-time purchases that are family copies: their ledger rows (sale, refund, reversal) are $0, also ones booked earlier. */
   private familyTxns = new Map<string, { store: string; tx: string }>();
+  private unsigned = new Map<string, { id: string; readVersion: Date; purchaseDate: Date }>();
 
   /** The project's Apple Search Ads names, loaded once per page when an imported customer has attribution. */
   private names?: AppleAdsNames;
@@ -218,6 +219,8 @@ class WorkingSet {
   ownTxn(store: string, tx: string, customerId: string) { this.owners.set(K(store, tx), { store, tx, customerId }); }
   settleKind(store: string, tx: string, renewal: boolean) { this.settledKinds.set(K(store, tx), { store, tx, renewal }); }
   familyTxn(store: string, tx: string) { this.familyTxns.set(K(store, tx), { store, tx }); }
+  /** An App Store row this page wrote a newer period into: its Apple signature (as read) goes once the write landed. */
+  unsign(id: string, readVersion: Date, purchaseDate: Date) { this.unsigned.set(id, { id, readVersion, purchaseDate }); }
 
   /** Writes every change: one statement per table (more only past the parameter limit). */
   async flush() {
@@ -239,6 +242,12 @@ class WorkingSet {
     for (const g of byColumns(this.changedSubs, (id) => this.subs.get(id)!)) {
       for (const part of rowChunks(g.rows)) await db.insert(S).values(part).onConflictDoUpdate({ target: S.id, set: excluded(S, g.cols as (keyof typeof S & string)[]),
         setWhere: sql`NOT (${S.store} IN ('app_store', 'mac_app_store') AND ${S.storeVersion} IS DISTINCT FROM excluded."store_version")` });
+    }
+    // Only where the write landed: the row still has the signature this page read and holds the period it wrote.
+    for (const part of chunks([...this.unsigned.values()], 5000)) {
+      const rows = sql.join(part.map((u) => sql`(${u.id}::text, ${u.readVersion.toISOString()}::timestamptz, ${u.purchaseDate.toISOString()}::timestamptz)`), sql`, `);
+      await db.execute(sql`UPDATE subscriptions AS s SET store_version = NULL FROM (VALUES ${rows}) AS v(id, ver, pd)
+        WHERE s.id = v.id AND s.store_version = v.ver AND s.purchase_date = v.pd`);
     }
     for (const part of rowChunks([...this.newSubs].map((id) => this.subs.get(id)!))) await db.insert(S).values(part);
     const nonSubRows = [...this.changedNonSubs].map((k) => this.nonSubs.get(k)!);
@@ -268,7 +277,7 @@ class WorkingSet {
           AND (t.revenue_usd <> 0 OR t.price_amount <> 0 OR t.tax_amount <> 0)`);
     }
     this.newCustomers.clear(); this.changedCustomers.clear(); this.newAliases = []; this.changedAttrs.clear();
-    this.newSubs.clear(); this.changedSubs.clear(); this.goneSubs.clear(); this.changedNonSubs.clear(); this.txns.clear(); this.owners.clear(); this.settledKinds.clear(); this.familyTxns.clear();
+    this.newSubs.clear(); this.changedSubs.clear(); this.goneSubs.clear(); this.changedNonSubs.clear(); this.txns.clear(); this.owners.clear(); this.settledKinds.clear(); this.familyTxns.clear(); this.unsigned.clear();
   }
 }
 
@@ -483,12 +492,21 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
     // the expiry, a refund as an early expiry), so a re-import never undoes what the daily App Store audit healed.
     const appleRead = !!existing && isApple(s.store) && !!existing.storeVersion && existing.purchaseDate.getTime() === v.purchaseDate.getTime();
     if (existing && (existing.purchaseDate > v.purchaseDate || appleRead)) {
-      ws.patchSub(existing.id, {
-        customerId,
-        originalPurchaseDate: existing.originalPurchaseDate < v.originalPurchaseDate ? existing.originalPurchaseDate : v.originalPurchaseDate,
-      });
-      // The chain's earlier sales RevenueCat lists still go into the ledger (once each, by store transaction id).
-      if (appleRead) importTransactions(ws, ctx, customerId, s, existing);
+      const originalPurchaseDate = existing.originalPurchaseDate < v.originalPurchaseDate ? existing.originalPurchaseDate : v.originalPurchaseDate;
+      if (!appleRead) { ws.patchSub(existing.id, { customerId, originalPurchaseDate }); continue; }
+      // With `emit_events` the purchase pipeline keeps a stored chain's owner, as it always did for this period.
+      if (ctx.emit) { ws.patchSub(existing.id, { originalPurchaseDate }); continue; }
+      // The chain and Apple's sales-ledger rows follow the owner. The earlier sales only RevenueCat lists (periods before
+      // Apple first told RevenueDot about the chain) go into the ledger; a sale already booked is never booked again under
+      // another kind (RevenueCat can call a period Apple recorded as a free trial a purchase).
+      ws.patchSub(existing.id, { customerId, originalPurchaseDate });
+      const listed = s.transactions?.length ? s.transactions : null;
+      const listedIds = listed ? listed.map((t) => t.id) : [s.store_subscription_identifier];
+      const booked = new Set((await ws.db.select({ id: T.storeTransactionId }).from(T).where(and(eq(T.projectId, projectId), eq(T.store, s.store),
+        inArray(T.storeTransactionId, listedIds), inArray(T.kind, ["purchase", "renewal", "trial"])))).map((r) => r.id));
+      if (!listed) { if (!booked.has(s.store_subscription_identifier)) importTransactions(ws, ctx, customerId, s, existing); }
+      else if (listed.some((t) => !booked.has(t.id))) importTransactions(ws, ctx, customerId, { ...s, transactions: listed.filter((t) => !booked.has(t.id)) }, existing);
+      for (const id of new Set([existing.storeKey, existing.originalTransactionId, existing.storeTransactionId, ...listedIds])) if (id) ws.ownTxn(s.store, id, customerId);
       continue;
     }
     // A detection time already stored stays put while the state it describes is unchanged.
@@ -522,14 +540,20 @@ async function importSubscription(ws: WorkingSet, ctx: Ctx, customerId: string, 
       const customer = ws.customers.get(customerId)!;
       await viaSql(async () => {
         await applyPurchases(ws.db, customer, [v], { projectId, appId: values.appId, appUserId: cu.id, now, fromDevice: false, announceHistory: true });
-        await ws.db.update(S).set({ appId: values.appId, entitlementIdentifier: v.entitlement, originalPurchaseDate: values.originalPurchaseDate })
+        // An App Store period this import wrote over an older Apple-signed one is no longer Apple's: drop the signature, so a
+        // later import of that period is not mistaken for Apple's and ignored.
+        await ws.db.update(S).set({ appId: values.appId, entitlementIdentifier: v.entitlement, originalPurchaseDate: values.originalPurchaseDate,
+          ...(isApple(s.store) ? { storeVersion: sql`CASE WHEN ${S.purchaseDate} = ${v.purchaseDate.toISOString()}::timestamptz THEN NULL ELSE ${S.storeVersion} END` } : {}) })
           .where(and(eq(S.projectId, projectId), eq(S.store, s.store), eq(S.storeKey, v.storeKey)));
       });
       continue;
     }
     const updatedAt = existing && sameState(existing, values) ? existing.updatedAt : now;
-    if (existing) ws.patchSub(existing.id, { ...values, expiredEventAt, updatedAt });
-    else ws.addSub({ ...SUB_DEFAULTS, id: newId("sub_", 16), ...values, expiredEventAt, updatedAt });
+    if (existing) {
+      ws.patchSub(existing.id, { ...values, expiredEventAt, updatedAt });
+      // The same in the bulk path, after the write (whose guard compares the signature this page read).
+      if (isApple(s.store) && existing.storeVersion) ws.unsign(existing.id, existing.storeVersion, values.purchaseDate);
+    } else ws.addSub({ ...SUB_DEFAULTS, id: newId("sub_", 16), ...values, expiredEventAt, updatedAt });
     importTransactions(ws, ctx, customerId, s, values);
   }
   const cur = ws.customers.get(customerId);
