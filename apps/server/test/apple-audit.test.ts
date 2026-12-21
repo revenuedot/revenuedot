@@ -34,7 +34,7 @@ interface Chain { txs: AppleTransaction[]; status: number; renewal?: AppleRenewa
  * A mock App Store Server API: transaction history, Get All Subscription Statuses (signed at the time of the request,
  * as Apple does), the notification history, and a 429 once for the ids in `limitOnce`.
  */
-function mockApple(chains: Record<string, Chain>, o: { history?: string[]; historyPageSize?: number; historyDelayMs?: number; limitOnce?: string[]; now?: () => number } = {}) {
+function mockApple(chains: Record<string, Chain>, o: { history?: string[]; historyPageSize?: number; historyDelayMs?: number; limitOnce?: string[]; now?: () => number; refuseKey?: boolean } = {}) {
   const calls: { method: string; path: string }[] = [];
   const limited = new Set<string>();
   const chainOf = (id: string) => Object.entries(chains).find(([otid, c]) => otid === id || c.txs.some((t) => t.transactionId === id));
@@ -43,6 +43,7 @@ function mockApple(chains: Record<string, Chain>, o: { history?: string[]; histo
     const u = new URL(url);
     calls.push({ method: init?.method ?? "GET", path: u.pathname });
     if (u.hostname === "heartbeat.example.com") return new Response("ok");
+    if (o.refuseKey) return new Response("{}", { status: 401 });
     if (u.pathname === "/inApps/v1/notifications/history") {
       if (o.historyDelayMs) await new Promise((r) => setTimeout(r, o.historyDelayMs));
       const all = o.history ?? [];
@@ -580,5 +581,37 @@ describe("the daily App Store audit: round 2", () => {
     expect(types.filter((t) => t === "PRODUCT_CHANGE")).toHaveLength(1);
     const refunds = await h.db.select().from(schema.transactions).where(and(eq(schema.transactions.storeTransactionId, "4300000001"), eq(schema.transactions.kind, "refund")));
     expect(refunds).toEqual([]);
+  });
+});
+
+describe("the daily App Store audit: chains Apple has no record of, and refused keys", () => {
+  it("reports a chain Apple has no record of that gives no access as unknown to Apple, not as a difference left", async () => {
+    const a1 = transaction({ transactionId: "4400000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 10 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const mock = mockApple({ "4400000001": { txs: [a1], status: 1 } });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "4400000001" }]);
+    const [s] = await subs(h);
+    // Expired long ago, and Apple answers 404 for it (in every environment).
+    await h.db.insert(schema.subscriptions).values({ ...s!, id: "sub_gone", storeKey: "4410000001", storeTransactionId: "4410000001", originalTransactionId: null,
+      purchaseDate: new Date(NOW - 400 * DAY), expiresDate: new Date(NOW - 393 * DAY) });
+    const run = await pass(h, deps);
+    expect(run).toMatchObject({ status: "done", checked: 2, withDiffs: 1, healed: 0, remaining: 0 });
+    expect(run.diffs).toMatchObject({ unknown_to_apple: 1 });
+    expect((await findings(h)).map((f) => [f.originalTransactionId, f.kind, f.healed, f.remaining])).toEqual([["4410000001", "absent", false, []]]);
+    expect(mock.beats()).toEqual(["/hb/abc"]);
+  });
+
+  it("ends a pass at once when Apple refuses the key, and an app with no chains does not fail the day for it", async () => {
+    const mock = mockApple({}, { refuseKey: true });
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW);
+    const deps = depsOf(h, mock.fetch);
+    await runAppleAudit(deps, h.now());
+    const [run] = await runs(h);
+    expect(run).toMatchObject({ status: "failed" });
+    expect(run!.lastError).toMatch(/rejected/);
+    expect(mock.beats()).toEqual(["/hb/abc"]);
   });
 });
