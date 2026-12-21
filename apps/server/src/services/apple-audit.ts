@@ -394,7 +394,9 @@ async function importMissing(ctx: Ctx, ids: { id: string; oneTime: boolean }[], 
   await ctx.deps.db.insert(F).values(rows);
   c.missing += rows.length;
   c.missingHealed += rows.filter((r) => r.healed).length;
-  c.remaining += rows.filter((r) => !r.healed).length;
+  // Nothing left to fix (imported, then unknown to Apple's status read, giving no access): no difference left.
+  c.remaining += rows.filter((r) => !r.healed && (r.remaining as FieldDiff[]).length > 0).length;
+  for (const r of rows) if (!r.healed && !(r.remaining as FieldDiff[]).length) c.diffs.unknown_to_apple = (c.diffs.unknown_to_apple ?? 0) + 1;
   c.diffs.missing_chain = (c.diffs.missing_chain ?? 0) + rows.length;
 }
 
