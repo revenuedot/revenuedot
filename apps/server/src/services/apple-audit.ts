@@ -188,7 +188,7 @@ type Read =
  * history, which names its original transaction id.
  */
 async function readChain(api: Api, app: AppRecord, otid: string, now: Date, keys: string[] = [otid]): Promise<Read> {
-  const res = await api.subscriptionStatuses("production", otid);
+  const res = await api.subscriptionStatusesOrNoRecord("production", otid);
   const opts = { bundleId: expectedBundleId(app), xcodeRoots: xcodeRootsOf(app), now, source: "apple" as const };
   type Last = NonNullable<NonNullable<StatusesResponse["data"]>[number]["lastTransactions"]>[number];
   const all: Last[] = (res?.data ?? []).flatMap((g) => g.lastTransactions ?? []);
@@ -329,6 +329,14 @@ async function recheck(ctx: Ctx, otid: string, error: string | null = null): Pro
     if (read.rateLimitMs) ctx.limited = read.rateLimitMs;
     return { remaining: [{ field: "chain", stored: row ? "stored" : null, apple: "unread" }], healed: false, error: read.message, retry: true, appleStatus: null, subscriptionId: row?.id ?? null };
   }
+  if (read.kind === "absent" && row) {
+    // Apple has no record of a stored chain, read twice (Apple Accounts deleted since, for one). One RevenueDot gives no
+    // access to differs in nothing a customer could see: nothing is left to fix, and it counts as unknown to Apple. One
+    // that gives access is a difference.
+    const access = storedFacts(row, ctx.deps.now()).access;
+    return { remaining: access ? [{ field: "chain", stored: "gives access", apple: "unknown" }] : [], healed: false, retry: false, appleStatus: null, subscriptionId: row.id,
+      error: access ? "Apple has no record of this chain in production, and RevenueDot gives access to it." : "Apple has no record of this chain in production; RevenueDot gives no access to it." };
+  }
   if (read.kind !== "ok") {
     return { remaining: [{ field: "chain", stored: row ? "stored" : null, apple: read.kind === "absent" ? "unknown" : "error" }], healed: false, error: read.kind === "error" ? read.message : error, retry: false, appleStatus: null, subscriptionId: row?.id ?? null };
   }
@@ -459,11 +467,8 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
     if (read.kind === "error") { c.errors++; todo.push({ row, otid, kind: "error", fields: [{ field: "chain", stored: "stored", apple: "error" }], read }); continue; }
     c.checked++;
     if (read.kind === "absent") {
-      // Apple has no record of it (an Apple Account deleted since, for one). One RevenueDot gives no access to differs in
-      // nothing a customer could see: reported as unknown to Apple, not as a difference left. One that gives access is one.
-      const access = storedFacts(row, now).access;
-      todo.push({ row, otid, kind: "absent", fields: [{ field: "chain", stored: access ? "gives access" : "no access", apple: "unknown" }], read });
-      if (!access) c.diffs.unknown_to_apple = (c.diffs.unknown_to_apple ?? 0) + 1;
+      // Apple has no record of it: a difference until the pass's recheck reads it again (absentOutcome).
+      todo.push({ row, otid, kind: "absent", fields: [{ field: "chain", stored: storedFacts(row, now).access ? "gives access" : "no access", apple: "unknown" }], read });
       continue;
     }
     if (read.kind !== "ok") continue;
@@ -478,11 +483,7 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
   // Heal what differs (a chain Apple does not know, or one with only extra rows, cannot be healed from Apple).
   const outs = await pool(todo, HEALS_AT_ONCE, async (t): Promise<Outcome> => {
     const status = t.read.kind === "ok" ? t.read.status : null;
-    if (t.kind === "absent") {
-      const access = t.fields[0]?.stored === "gives access";
-      return { remaining: access ? t.fields : [], healed: false, retry: false, appleStatus: status, subscriptionId: t.row.id,
-        error: access ? "Apple has no record of this chain in production, and RevenueDot gives access to it." : "Apple has no record of this chain in production; RevenueDot gives no access to it." };
-    }
+    if (t.kind === "absent") return { remaining: t.fields, healed: false, retry: false, appleStatus: status, subscriptionId: t.row.id, error: "Apple has no record of this chain in production; read again at the end of the pass." };
     if (t.kind === "duplicate") return { remaining: t.fields, healed: false, error: "Several rows hold this chain.", retry: false, appleStatus: status, subscriptionId: t.row.id };
     if (t.kind === "error") return { remaining: t.fields, healed: false, error: t.read.kind === "error" ? t.read.message : null, retry: false, appleStatus: null, subscriptionId: t.row.id };
     return heal(ctx, t.otid, t.fields);
@@ -490,8 +491,9 @@ async function chainsPage(ctx: Ctx, rows: SubRow[], c: Counters): Promise<{ done
   const findings = todo.map((t, i) => findingOf(ctx, t.otid, t.kind, t.fields, { ...outs[i]!, subscriptionId: outs[i]!.subscriptionId ?? t.row.id, appleStatus: outs[i]!.appleStatus ?? (t.read.kind === "ok" ? t.read.status : null) }));
   if (findings.length) await ctx.deps.db.insert(F).values(findings);
   c.healed += findings.filter((f) => f.healed).length;
-  // A finding with nothing left to fix (a chain unknown to Apple that gives no access) is no difference left.
+  // Nothing left to fix (a heal that found the chain unknown to Apple, giving no access): no difference left.
   c.remaining += findings.filter((f) => !f.healed && (f.remaining as FieldDiff[]).length > 0).length;
+  for (const f of findings) if (!f.healed && !(f.remaining as FieldDiff[]).length) c.diffs.unknown_to_apple = (c.diffs.unknown_to_apple ?? 0) + 1;
   // Other chains Apple listed with these (the customer's other subscription groups, family copies) that RevenueDot lacks.
   const others = [...new Set(reads.slice(0, done).flatMap((r) => (r.kind === "ok" || r.kind === "absent" ? r.others : [])))];
   if (others.length && ctx.limited === null) await importMissing(ctx, (await unknownChains(ctx, others)).map((id) => ({ id, oneTime: false })), c);
@@ -524,6 +526,10 @@ async function recheckPhase(ctx: Ctx, c: Counters): Promise<boolean> {
       if (o.healed) {
         c.remaining--;
         if (f.kind === "missing") c.missingHealed++; else c.healed++;
+      } else if (!o.remaining.length) {
+        // Nothing left to fix (a chain unknown to Apple that gives no access): no difference left.
+        c.remaining--;
+        c.diffs.unknown_to_apple = (c.diffs.unknown_to_apple ?? 0) + 1;
       }
     }
     if (outs.some((o) => o.deferred)) return false;

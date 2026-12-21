@@ -34,7 +34,7 @@ interface Chain { txs: AppleTransaction[]; status: number; renewal?: AppleRenewa
  * A mock App Store Server API: transaction history, Get All Subscription Statuses (signed at the time of the request,
  * as Apple does), the notification history, and a 429 once for the ids in `limitOnce`.
  */
-function mockApple(chains: Record<string, Chain>, o: { history?: string[]; historyPageSize?: number; historyDelayMs?: number; limitOnce?: string[]; now?: () => number; refuseKey?: boolean } = {}) {
+function mockApple(chains: Record<string, Chain>, o: { history?: string[]; historyPageSize?: number; historyDelayMs?: number; limitOnce?: string[]; now?: () => number; refuseKey?: boolean; notFound?: Record<string, number[]> } = {}) {
   const calls: { method: string; path: string }[] = [];
   const limited = new Set<string>();
   const chainOf = (id: string) => Object.entries(chains).find(([otid, c]) => otid === id || c.txs.some((t) => t.transactionId === id));
@@ -57,6 +57,8 @@ function mockApple(chains: Record<string, Chain>, o: { history?: string[]; histo
       limited.add(id);
       return new Response("{}", { status: 429, headers: { "retry-after": String((o.now?.() ?? NOW) + 90_000) } });
     }
+    const queued = u.pathname.startsWith("/inApps/v1/subscriptions/") ? o.notFound?.[id]?.shift() : undefined;
+    if (queued !== undefined) return new Response(JSON.stringify({ errorCode: queued, errorMessage: "Not found." }), { status: 404 });
     const found = chainOf(id);
     if (!found) return new Response(JSON.stringify({ errorCode: 4040010, errorMessage: "Transaction id not found." }), { status: 404 });
     const [otid, chain] = found;
@@ -613,5 +615,42 @@ describe("the daily App Store audit: chains Apple has no record of, and refused 
     expect(run).toMatchObject({ status: "failed" });
     expect(run!.lastError).toMatch(/rejected/);
     expect(mock.beats()).toEqual(["/hb/abc"]);
+  });
+});
+
+describe("the daily App Store audit: Apple's 404s", () => {
+  it("retries Apple's retryable 404 and heals the chain; a 404 that means no record is read twice before it is settled", async () => {
+    const a1 = transaction({ transactionId: "4500000001", purchaseDate: NOW - 40 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW - 10 * DAY, signedDate: NOW - 40 * DAY });
+    const a2 = transaction({ transactionId: "4500000002", originalTransactionId: "4500000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 40 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const chains: Record<string, Chain> = { "4500000001": { txs: [a1], status: 1 } };
+    const mock = mockApple(chains);
+    h = await appleHarness({ credentials: creds(), fetch: mock.fetch });
+    h.setNow(NOW - 20 * DAY);
+    const deps = depsOf(h, mock.fetch);
+    await importAppleTransactions(deps, await appRow(h, deps), [{ transaction_id: "4500000001" }]);
+    // Apple renewed it; RevenueDot missed that, and Apple's first answer is AccountNotFoundRetryableError.
+    chains["4500000001"]!.txs.push(a2);
+    h.setNow(NOW);
+    const m2 = mockApple(chains, { notFound: { "4500000001": [4040002] } });
+    const deps2 = depsOf(h, m2.fetch);
+    const run = await pass(h, deps2);
+    expect(run).toMatchObject({ status: "done", remaining: 0 });
+    const [s] = await subs(h);
+    expect(s!.expiresDate?.getTime()).toBe(NOW + 20 * DAY);
+  });
+
+  it("fails the pass when Apple says the key's bundle id is no app of the account", async () => {
+    const a1 = transaction({ transactionId: "4600000001", purchaseDate: NOW - 10 * DAY, originalPurchaseDate: NOW - 10 * DAY, expiresDate: NOW + 20 * DAY, signedDate: NOW - 10 * DAY });
+    const chains: Record<string, Chain> = { "4600000001": { txs: [a1], status: 1 } };
+    const ok = mockApple(chains);
+    h = await appleHarness({ credentials: creds(), fetch: ok.fetch });
+    h.setNow(NOW);
+    await importAppleTransactions(depsOf(h, ok.fetch), await appRow(h, depsOf(h, ok.fetch)), [{ transaction_id: "4600000001" }]);
+    const bad = mockApple(chains, { notFound: { "4600000001": [4040003, 4040003] } });
+    const deps = depsOf(h, bad.fetch);
+    const run = await pass(h, deps);
+    expect(run).toMatchObject({ status: "failed" });
+    expect(run.lastError).toMatch(/AppNotFoundError/);
+    expect(bad.beats()).toEqual(["/hb/abc/fail"]);
   });
 });
