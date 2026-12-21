@@ -94,13 +94,15 @@ Cloud:
    `billing_issues_detected_at`) are kept, as a notification keeps them.
    - **History or news.** What Apple can no longer announce is history, applied like the replay: quietly (no webhooks,
      integrations or first-sale emails; events at Apple's dates; sales marked `store_history`). A correction of the period
-     RevenueDot already has (an import's view of auto-renew, a billing issue, a refund) is history too, however recent.
+     RevenueDot already has (an import's view of auto-renew, a billing issue, a refund long ago) is history too, however
+     recent the correction.
      News, applied live as the notification would be, is only a period RevenueDot lacked (by its start) and has not
      booked, billed within Apple's retry window (7 days: Apple retries an undelivered notification 1, 12, 24, 48 and 72
      hours apart), or a refund in that window neither the chain nor the ledger has (applied alone, after the rest of the
      correction quietly). Until 2026-12-21 any change to the stored period was news, and on RevenueCat-imported chains
      refunds and billing issues from 2023 to 2025 reached integrations as new (revenuedot#253). A same-period change whose
-     notification Apple is still retrying is recorded quietly; Apple's retry then finds it applied.
+     notification Apple is still retrying is recorded quietly, and its event reaches no webhook or integration (Apple's
+     retry is older than the import's read and changes nothing): the trade-off chosen to never announce a correction.
    - **Expiry.** A quiet write marks the period `IMPORT_PENDING` (epoch + 1 ms) and the import settles it right after:
      a chain that has ended by now gets its EXPIRATION, delivered nowhere; one still running goes back to the expiry
      sweep. The tick's settle of a replay's leftovers never takes an import's mark, except one a failed import left for
