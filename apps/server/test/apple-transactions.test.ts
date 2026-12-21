@@ -199,7 +199,7 @@ describe("importing App Store purchases by transaction id", () => {
   });
 });
 
-describe("what Apple may still announce is news", () => {
+describe("what Apple may still announce: a period it billed within its retry window, a recent refund", () => {
   it("applies a renewal billed within Apple's retry window live, so its notification adds nothing", async () => {
     const w2 = transaction({ transactionId: "7600000002", originalTransactionId: "7600000001", productId: "pro_annual", originalPurchaseDate: NOW - 365 * DAY - 3 * DAY, purchaseDate: NOW - 3 * DAY, expiresDate: NOW + 362 * DAY, signedDate: NOW - 3 * DAY });
     const w1 = transaction({ transactionId: "7600000001", productId: "pro_annual", originalPurchaseDate: NOW - 368 * DAY, purchaseDate: NOW - 368 * DAY, expiresDate: NOW - 3 * DAY, signedDate: NOW - 368 * DAY });

@@ -106,7 +106,7 @@ export async function importAppleTransactions(deps: Deps, app: AppRecord, items:
   const run = async (it: TransactionItem, last: boolean) => {
     if (stopped) { results.set(it.transaction_id, { ...blank(it.transaction_id), error: stopped, retryable: true }); return; }
     try {
-      results.set(it.transaction_id, await importOne(deps, app, client, it, env, { newsOnly: true }));
+      results.set(it.transaction_id, await importOne(deps, app, client, it, env));
     } catch (e) {
       if (e instanceof AppleRateLimitError) {
         stopped = "Apple's rate limit was reached. Try these again in a minute.";
@@ -144,11 +144,11 @@ const LIVE_WINDOW_MS = 7 * 86_400_000;
  * (services/apple-history.ts): brought up to Apple's state from Get Transaction History and Get All Subscription
  * Statuses, as an import by transaction id, with its missing earlier periods in the sales ledger. A change to the
  * stored period is history too (Apple made it before the import wrote the chain), so it reaches no webhook or
- * integration. News is decided as for every import by transaction id (importOne `newsOnly`). Production only, like
- * the reconcile.
+ * integration. News is decided as for every import by transaction id (importOne). Production only, like the
+ * reconcile.
  */
 export async function refreshImportedChain(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, originalTransactionId: string): Promise<ItemResult> {
-  return importOne(deps, app, api, { transaction_id: originalTransactionId }, "production", { quietChanges: true, newsOnly: true });
+  return importOne(deps, app, api, { transaction_id: originalTransactionId }, "production");
 }
 
 /**
@@ -159,10 +159,10 @@ export async function refreshImportedChain(deps: Deps, app: AppRecord, api: NonN
  * access early. An unknown chain (`app_user_id` null) is created like an import by transaction id.
  */
 export function healAppleChain(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, transactionId: string): Promise<ItemResult> {
-  return importOne(deps, app, api, { transaction_id: transactionId }, "production", { quietChanges: true, newsOnly: true });
+  return importOne(deps, app, api, { transaction_id: transactionId }, "production");
 }
 
-async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, it: TransactionItem, env: AppleEnv, o: { quietChanges?: boolean; newsOnly?: boolean } = {}): Promise<ItemResult> {
+async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType<typeof appleApiFor>>, it: TransactionItem, env: AppleEnv): Promise<ItemResult> {
   const { db } = deps;
   const now = deps.now();
   const store = appleStoreOf(app);
@@ -178,27 +178,25 @@ async function importOne(deps: Deps, app: AppRecord, api: NonNullable<ReturnType
   if (!found) return { ...blank(it.transaction_id), status: "not_found", error: `The App Store (${env}) has no transaction ${it.transaction_id}.` };
   const p = found.purchase;
   const before = await stored(db, app.projectId, p);
-  // History only for what Apple can no longer announce, and a correction of what RevenueDot holds is never news: with
-  // `newsOnly` (every caller) only a period RevenueDot lacked, billed within Apple's retry window, or a refund in it the
-  // ledger lacks is applied live, as its notification would be (below). Without it (kept for the rules' history): a
-  // period billed within the window, or any change to the stored period, live.
+  // History for what Apple can no longer announce, and a correction of what RevenueDot holds is never news (an import's
+  // view of a period replaced by Apple's is no event: until 2026-12-21 it was, and refunds and billing issues from years
+  // ago reached integrations as new). News, applied live as its notification would be, is only a period RevenueDot lacked
+  // (by its start, not its transaction id) and has not booked, billed within Apple's retry window; or, alone, a refund in
+  // the window the chain and the ledger do not have yet: the rest is applied quietly first, so only the refund is
+  // announced. A same-period change whose notification Apple is still retrying is recorded here quietly; Apple's retry
+  // then finds it applied.
   const recent = (d: Date | null | undefined) => !!d && d.getTime() > now.getTime() - LIVE_WINDOW_MS;
   // A refund is news (money back), but Apple also revokes a family member's $0 copy when they leave the family or the
   // organizer stops sharing, long after its period ended: that is news only when it ended the member's access early.
   const cutShort = p.kind === "subscription" && !!p.refundedAt && (!p.expiresDate || p.refundedAt < (p.gracePeriodExpiresDate && p.gracePeriodExpiresDate > p.expiresDate ? p.gracePeriodExpiresDate : p.expiresDate));
   const refundNews = recent(p.refundedAt) && (p.ownershipType !== "FAMILY_SHARED" || cutShort);
-  const samePeriod = !!before && before.transactionId === p.storeTransactionId;
-  let live = o.quietChanges ? recent(p.purchaseDate) || refundNews : recent(p.purchaseDate) || samePeriod;
-  // The daily audit's heal (`newsOnly`): corrections are history, however recent. News is only a period RevenueDot lacked
-  // (by its start, not its transaction id) and has not booked, billed within Apple's retry window; or, alone, a refund in
-  // the window the chain and the ledger do not have yet: the rest of the heal is applied quietly first, so only the refund
-  // is announced.
   let refundAlone = false;
   // A period RevenueDot lacked: the stored one is first brought to Apple's own record of it (its signed transaction, which
   // renewed, so it was renewing with no billing issue), quietly, so the renewal's events compare with the right period
   // (a trial's conversion; no false uncancellation from an import's view of it).
   let storedPeriod: VerifiedPurchase | null = null;
-  if (o.newsOnly) {
+  let live = false;
+  {
     const ledger = await bookedFor(db, app.projectId, store, p.storeTransactionId);
     // A one-time purchase is news only when RevenueDot never had it (its lost notification would have announced it).
     const newPeriod = p.kind === "subscription" ? !before || p.purchaseDate.getTime() > before.purchaseDate.getTime() + 60_000 : !before;
