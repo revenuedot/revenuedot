@@ -256,7 +256,8 @@ test("create, validate, draft, edit, start; SDK split with placements; results, 
   await expect(ltvRow).toContainText("95%:");
   await expect(ltvRow).toContainText("chance to beat the control");
   const a = res.variants.items[0];
-  await expect(ltvRow.locator("td").first()).toContainText(`$${a.metrics.realized_ltv_per_customer.value.toFixed(2)}`);
+  // Formatted as the page does it: toFixed rounds some half cents the other way (2.775 is $2.78 on the page, 2.77 with toFixed).
+  await expect(ltvRow.locator("td").first()).toContainText(a.metrics.realized_ltv_per_customer.value.toLocaleString("en-US", { style: "currency", currency: "USD" }));
   await page.getByRole("button", { name: /All metrics/ }).click();
   await expect(page.locator('tr[data-metric="trials_started"]').first()).toBeVisible();
   await page.getByLabel("Chart metric").selectOption("paid_customers");
