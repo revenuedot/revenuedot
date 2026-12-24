@@ -49,6 +49,21 @@ describe("requestJson", () => {
     expect(calls).toBe(2);
   });
 
+  it("retries when the time limit or a dropped connection hits while the body is read", async () => {
+    const stalled = (e: Error) => new Response(new ReadableStream({ start(c) { c.error(e); } }), { status: 200 });
+    const answers: (() => Response)[] = [
+      () => stalled(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+      () => stalled(new TypeError("terminated")),
+      () => json(200, { ok: true }),
+    ];
+    const sleeps: number[] = [];
+    const out = await requestJson("https://x.test/list", {}, { fetch: async () => answers.shift()!(), sleep: async (ms) => { sleeps.push(ms); } });
+    expect(out).toEqual({ ok: true });
+    expect(sleeps).toEqual([1000, 2000]);
+    const always = async () => stalled(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    await expect(requestJson("https://x.test/list", {}, { fetch: always, sleep: async () => {}, maxRetries: 2 })).rejects.toBeInstanceOf(TimeoutError);
+  });
+
   it("pool keeps order and limits concurrency", async () => {
     let live = 0, peak = 0;
     const out = await pool([5, 1, 3, 2, 4], 2, async (n) => { live++; peak = Math.max(peak, live); await new Promise((r) => setTimeout(r, n)); live--; return n * 10; });

@@ -66,15 +66,18 @@ export async function requestJson<T = any>(url: string, init: RequestInit, o: Ht
   let waits = 0;
   for (;;) {
     let res: Response | null = null;
+    let text = "";
     let networkError: unknown = null;
     try {
-      res = await f(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      // The time limit and a dropped connection also hit while the body is read, after the headers arrived: same retries.
+      const answer = await f(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      text = await answer.text();
+      res = answer;
     } catch (e) {
       networkError = e;
       if (isTimeout(e) && (++timeouts > (o.timeoutRetries ?? maxRetries) || failures >= maxRetries)) throw new TimeoutError(url, timeoutMs);
     }
     if (res) {
-      const text = await res.text();
       let body: any = null;
       if (text) { try { body = JSON.parse(text); } catch { body = text; } }
       if (res.ok) return body as T;
