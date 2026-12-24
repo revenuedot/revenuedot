@@ -1,7 +1,7 @@
 // RevenueDot: open-source, self-hostable alternative to RevenueCat. Same SDK API, free.
 // This file: a client for the RevenueDot server the migration writes to (REST API v2 plus the import endpoints).
 // Docs: https://revenuedot.app/docs/migrate
-import { requestJson, type HttpOptions } from "./http.js";
+import { HttpError, realSleep, requestJson, type HttpOptions } from "./http.js";
 import type { RcApp, RcList, RcOffering, RcPackage, RcProduct, RcSubscription } from "./revenuecat.js";
 import type { ImportCustomer } from "./convert.js";
 
@@ -66,6 +66,24 @@ export class RevenueDotClient {
   post<T>(path: string, body: unknown, http: HttpOptions = {}) { return this.req<T>("POST", this.p(path), body, http); }
 
   apps() { return this.all<RcApp & { id: string }>("/apps"); }
+  /**
+   * Creates an app. The server takes two apps with the same bundle id, so a create whose answer was lost (timeout, dropped
+   * connection, 5xx) is never just sent again: `made` first looks for the app in a fresh list.
+   */
+  async createApp(body: Record<string, unknown>, made: (apps: RcApp[]) => RcApp | undefined): Promise<RcApp> {
+    const sleep = this.o.http?.sleep ?? realSleep;
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.post<RcApp>("/apps", body, { maxRetries: 0 }); } catch (e) {
+        if (e instanceof HttpError && e.status < 500) throw e;
+        const waitMs = Math.min(30_000, 1000 * 2 ** attempt);
+        this.o.http?.onRetry?.({ url: `${this.base}${this.p("/apps")}`, status: e instanceof HttpError ? e.status : null, waitMs, attempt: attempt + 1 });
+        await sleep(waitMs);
+        const hit = made(await this.apps());
+        if (hit) return hit;
+        if (attempt >= (this.o.http?.maxRetries ?? 5)) throw e;
+      }
+    }
+  }
   products() { return this.all<RcProduct>("/products"); }
   entitlements() { return this.all<RdEntitlement>("/entitlements", "expand=items.product"); }
   offerings() { return this.all<RdOffering>("/offerings", "expand=items.package.product"); }

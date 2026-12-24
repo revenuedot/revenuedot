@@ -3,6 +3,7 @@
 // Docs: https://revenuedot.app/docs/migrate
 import { describe, expect, it } from "vitest";
 import { HttpError, TimeoutError, pool, requestJson, retryAfterMs } from "../src/http.js";
+import { requestBytes } from "../src/move/clients.js";
 import { RevenueCatClient, cursorOf } from "../src/revenuecat.js";
 import { parseTokenCsv, toImportCustomer } from "../src/convert.js";
 import { emptyCatalog } from "../src/state.js";
@@ -47,6 +48,36 @@ describe("requestJson", () => {
     expect(e).toBeInstanceOf(TimeoutError);
     expect(e.message).toBe("No answer from https://x.test/import within 60 s.");
     expect(calls).toBe(2);
+  });
+
+  it("retries when the time limit or a dropped connection hits while the body is read", async () => {
+    const stalled = (e: Error) => new Response(new ReadableStream({ start(c) { c.error(e); } }), { status: 200 });
+    const answers: (() => Response)[] = [
+      () => stalled(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+      () => stalled(new TypeError("terminated")),
+      () => json(200, { ok: true }),
+    ];
+    const sleeps: number[] = [];
+    const out = await requestJson("https://x.test/list", {}, { fetch: async () => answers.shift()!(), sleep: async (ms) => { sleeps.push(ms); } });
+    expect(out).toEqual({ ok: true });
+    expect(sleeps).toEqual([1000, 2000]);
+    const always = async () => stalled(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    await expect(requestJson("https://x.test/list", {}, { fetch: always, sleep: async () => {}, maxRetries: 2 })).rejects.toBeInstanceOf(TimeoutError);
+  });
+
+  it("requestBytes retries a file that stalls or drops halfway, and still reports a server error's message", async () => {
+    const cut = (e: Error) => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1])); c.error(e); } }), { status: 200 });
+    const answers: (() => Response)[] = [
+      () => cut(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+      () => cut(new TypeError("terminated")),
+      () => new Response(new Uint8Array([1, 2, 3])),
+    ];
+    const sleeps: number[] = [];
+    const out = await requestBytes("https://x.test/file", {}, { fetch: async () => answers.shift()!(), sleep: async (ms) => { sleeps.push(ms); } });
+    expect([...out]).toEqual([1, 2, 3]);
+    expect(sleeps).toEqual([1000, 2000]);
+    await expect(requestBytes("https://x.test/file", {}, { fetch: async () => cut(new TypeError("terminated")), sleep: async () => {}, maxRetries: 1 })).rejects.toThrow("Could not reach https://x.test/file: terminated");
+    await expect(requestBytes("https://x.test/file", {}, { fetch: async () => json(404, { message: "No such file." }), sleep: async () => {} })).rejects.toThrow("404 from https://x.test/file: No such file.");
   });
 
   it("pool keeps order and limits concurrency", async () => {
