@@ -244,7 +244,8 @@ the copy was then dropped. About one minute in all. The client tools must be the
 **Monthly drill.** `.github/workflows/restore-drill.yml` runs path B on the 2nd of each month (or by hand: `gh workflow run
 restore-drill.yml`): `scripts/restore-drill.sh` copies production into a throwaway Postgres on the runner and compares every
 table's row count with the snapshot. The run fails when one differs. Its log is public, so it shows only the time taken, the
-number of tables and the names of tables that differ. For the details, run the script on your machine with `SHOW_DETAILS=1`.
+number of tables and the names of tables that differ. It stops itself as soon as a query on production waits for one of its
+read locks (a deploy's migration), and then says to run it again. For the details, run the script on your machine with `SHOW_DETAILS=1`.
 
 ## Voice agent
 
