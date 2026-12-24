@@ -312,6 +312,30 @@ describe("revenuedot import", () => {
     expect(loadState(env.statePath)!.catalogPending?.offerings ?? []).not.toContain("ofrng_autumn");
   });
 
+  it("an app create whose answer was lost makes one app, not two", async () => {
+    e = await setup();
+    const env = e;
+    const base = bridge(env.h);
+    const lost: string[] = [];
+    let creates = 0;
+    // The first create is saved but its answer breaks off while it is read; the second never reaches the server.
+    const lossy: typeof base = async (url, init) => {
+      if (init?.method !== "POST" || !new URL(url).pathname.endsWith("/apps")) return base(url, init);
+      creates++;
+      if (creates === 2) throw new TypeError("fetch failed");
+      const res = await base(url, init);
+      if (creates > 1) return res;
+      lost.push(((await res.json()) as { id: string }).id);
+      return new Response(new ReadableStream({ start(c) { c.error(new DOMException("The operation was aborted due to timeout", "TimeoutError")); } }), { status: 201 });
+    };
+    const r = await env.run({ targetHttp: { fetch: lossy, sleep: async () => {} } });
+    expect(r.catalog.apps).toEqual({ created: 2, matched: 3, updated: 0 });
+    expect(creates).toBe(3);
+    const apps = await env.h.db.select().from(schema.apps);
+    expect(apps.map((a) => a.id)).toContain(lost[0]);
+    expect(apps).toHaveLength(5);
+  });
+
   it("stops when RevenueDot cannot say whether the project was imported, instead of treating it as new", async () => {
     e = await setup();
     await e.run();

@@ -13,13 +13,19 @@ export async function requestBytes(url: string, init: RequestInit, o: HttpOption
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   for (let attempt = 0; ; attempt++) {
     let res: Response | null = null;
+    let bytes = new Uint8Array();
     let err: unknown = null;
-    try { res = await f(url, { ...init, signal: AbortSignal.timeout(o.timeoutMs ?? 120_000) }); } catch (e) { err = e; }
-    if (res?.ok) return new Uint8Array(await res.arrayBuffer());
+    try {
+      // The body is part of the try: a stall or dropped connection halfway through a file is retried too.
+      const answer = await f(url, { ...init, signal: AbortSignal.timeout(o.timeoutMs ?? 120_000) });
+      bytes = new Uint8Array(await answer.arrayBuffer());
+      res = answer;
+    } catch (e) { err = e; }
+    if (res?.ok) return bytes;
     const retry = !res || res.status >= 500 || res.status === 429;
     if (!retry || attempt >= (o.maxRetries ?? 5)) {
       if (!res) throw new Error(`Could not reach ${url.replace(/\?.*$/, "")}: ${err instanceof Error ? err.message : err}`);
-      const text = await res.text();
+      const text = new TextDecoder().decode(bytes);
       let body: unknown = text;
       try { body = JSON.parse(text); } catch { /* text */ }
       throw new HttpError(res.status, url, body);

@@ -32,7 +32,7 @@ export class TimeoutError extends Error {
 
 const isTimeout = (e: unknown) => e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
 
-const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const MAX_RATE_LIMIT_WAITS = 60;
 
 /** Query strings can carry customer ids; keep error messages short and free of them. */
