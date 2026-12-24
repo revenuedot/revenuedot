@@ -328,9 +328,11 @@ describe("revenuedot import", () => {
       lost.push(((await res.json()) as { id: string }).id);
       return new Response(new ReadableStream({ start(c) { c.error(new DOMException("The operation was aborted due to timeout", "TimeoutError")); } }), { status: 201 });
     };
-    const r = await env.run({ targetHttp: { fetch: lossy, sleep: async () => {} } });
+    const retries: (number | null)[] = [];
+    const r = await env.run({ targetHttp: { fetch: lossy, sleep: async () => {}, onRetry: (x) => { retries.push(x.status); } } });
     expect(r.catalog.apps).toEqual({ created: 2, matched: 3, updated: 0 });
     expect(creates).toBe(3);
+    expect(retries).toEqual([null, null]);
     const apps = await env.h.db.select().from(schema.apps);
     expect(apps.map((a) => a.id)).toContain(lost[0]);
     expect(apps).toHaveLength(5);

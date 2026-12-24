@@ -132,7 +132,7 @@ export async function importCatalog(rc: RevenueCatClient, rd: RevenueDotClient, 
       if (a.type === "roku") body.roku = Object.fromEntries(["roku_channel_id", "roku_channel_name"].filter((k) => typeof block[k] === "string" && block[k]).map((k) => [k, block[k]]));
       if (a.type === "paddle" && block.paddle_is_sandbox === true) body.paddle = { paddle_is_sandbox: true };
       const known = new Set(ours.map((x) => x.id));
-      hit = (await write(() => rd.createApp(body, (apps) => apps.find((x) => !known.has(x.id) && x.type === a.type && (identifier ? appIdentifier(x) === identifier : x.name === a.name))))) ?? undefined;
+      hit = (await write(() => rd.createApp(body, (apps) => apps.find((x) => !known.has(x.id) && x.type === a.type && (identifier ? appIdentifier(x) === identifier : x.name === a.name.trim()))))) ?? undefined;
       if (hit) ours.push(hit);
       report.apps.created++;
       o.log(`  app ${a.name} (${a.type}${identifier ? ` ${identifier}` : ""}) ${o.dryRun ? "would be created" : "created"}`);

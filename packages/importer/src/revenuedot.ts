@@ -75,7 +75,9 @@ export class RevenueDotClient {
     for (let attempt = 0; ; attempt++) {
       try { return await this.post<RcApp>("/apps", body, { maxRetries: 0 }); } catch (e) {
         if (e instanceof HttpError && e.status < 500) throw e;
-        await sleep(Math.min(30_000, 1000 * 2 ** attempt));
+        const waitMs = Math.min(30_000, 1000 * 2 ** attempt);
+        this.o.http?.onRetry?.({ url: `${this.base}${this.p("/apps")}`, status: e instanceof HttpError ? e.status : null, waitMs, attempt: attempt + 1 });
+        await sleep(waitMs);
         const hit = made(await this.apps());
         if (hit) return hit;
         if (attempt >= (this.o.http?.maxRetries ?? 5)) throw e;
