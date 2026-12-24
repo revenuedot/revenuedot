@@ -14,13 +14,15 @@ set -euo pipefail
 
 work=$(mktemp -d)
 chmod 700 "$work"
-session="" watcher=""
+dump="" restore="" session="" watcher=""
+# Whatever ends the script (an error, a signal, a closed terminal) ends the copy too; the watcher goes last.
 cleanup() {
   exec 3>&- || true
-  for pid in $watcher $session; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+  for pid in $dump $restore $session $watcher; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
   rm -r "$work"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 fail() {
   sleep 1 # let the watcher below say that it ended the drill
   if [ -e "$work/yielded" ]; then echo "FAILED: stopped because a query on the source was waiting for the drill (a deploy's migration?). Run it again."; exit 1; fi
@@ -36,9 +38,11 @@ counts="select n.nspname||'.'||c.relname, (xpath('/row/c/text()', query_to_xml(f
 there=$(psql "$TARGET_URL" -XAtq -c "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema')" 2> "$work/target.err") || fail "cannot reach the target"
 [ "$there" = 0 ] || fail "the target already has tables; give an empty database"
 
-# The server ends a drill connection's query within 5 s of its client going away, so a stopped drill holds nothing.
-export PGAPPNAME=restore-drill PGOPTIONS="-c client_connection_check_interval=5000"
-limit() { if command -v timeout > /dev/null; then timeout "$@"; else shift; "$@"; fi; } # macOS has no `timeout`
+# The server ends a drill connection within seconds of its client or the client's machine going away.
+export PGAPPNAME=restore-drill
+export PGOPTIONS="-c client_connection_check_interval=5000 -c tcp_keepalives_idle=15 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3"
+# Runs a command for at most 40 minutes, in place of the shell, so killing the job's pid ends the command. macOS has no `timeout`.
+limited() { if command -v timeout > /dev/null; then exec timeout --foreground -k 10s 40m "$@"; else exec "$@"; fi; }
 
 # One read-only session holds the snapshot, so the copy and the counts see the same moment while the server keeps writing.
 mkfifo "$work/in"
@@ -47,7 +51,8 @@ session=$!
 exec 3> "$work/in"
 # Parallel queries need shared memory, which is small on many hosted servers.
 echo "set statement_timeout = '15min'; set idle_in_transaction_session_timeout = '2h'; set max_parallel_workers_per_gather = 0;
-  begin isolation level repeatable read read only; select 'snapshot ' || pg_export_snapshot();" >&3
+  begin isolation level repeatable read read only;
+  select 'name ' || current_setting('application_name'); select 'snapshot ' || pg_export_snapshot();" >&3
 wait_for() { # <pattern in the session's output> <seconds>
   local end=$(( $(date +%s) + $2 ))
   until grep -q "$1" "$work/session.out"; do
@@ -57,6 +62,7 @@ wait_for() { # <pattern in the session's output> <seconds>
 }
 wait_for '^snapshot ' 60 || fail "no snapshot from the source"
 snapshot=$(sed -n 's/^snapshot //p' "$work/session.out")
+grep -qx 'name restore-drill' "$work/session.out" || fail "SOURCE_URL sets its own application_name, which the watcher below looks for; remove it"
 
 (
   while sleep 2; do
@@ -69,8 +75,14 @@ snapshot=$(sed -n 's/^snapshot //p' "$work/session.out")
 watcher=$!
 
 t0=$(date +%s)
-limit 40m pg_dump "$SOURCE_URL" --snapshot="$snapshot" -Fc -Z gzip:1 --no-owner --no-privileges 2> "$work/dump.err" \
-  | PGOPTIONS="" limit 40m pg_restore -d "$TARGET_URL" --no-owner --no-privileges --exit-on-error 2> "$work/restore.err" || fail "the copy stopped"
+mkfifo "$work/pipe"
+limited pg_dump "$SOURCE_URL" --snapshot="$snapshot" -Fc -Z gzip:1 --no-owner --no-privileges > "$work/pipe" 2> "$work/dump.err" 3>&- &
+dump=$!
+PGOPTIONS="" limited pg_restore -d "$TARGET_URL" --no-owner --no-privileges --exit-on-error < "$work/pipe" > /dev/null 2> "$work/restore.err" 3>&- &
+restore=$!
+wait "$dump" || fail "the copy stopped"
+wait "$restore" || fail "the copy stopped"
+dump="" restore=""
 echo "Restored into a new database in $(( $(date +%s) - t0 )) s."
 
 echo "$counts; select 'counted';" >&3

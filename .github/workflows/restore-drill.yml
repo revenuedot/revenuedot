@@ -31,3 +31,7 @@ jobs:
           SOURCE_URL: ${{ secrets.CLOUD_DATABASE_URL }}
           TARGET_URL: postgres://postgres@127.0.0.1/postgres
         run: docker exec -e SOURCE_URL -e TARGET_URL drill /scripts/restore-drill.sh
+      # A cancelled or timed-out run only ends the `docker exec` client; this ends the copy and its locks on production.
+      - name: Stop the drill
+        if: always()
+        run: docker rm -f drill > /dev/null 2>&1 || true
