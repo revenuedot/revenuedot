@@ -241,6 +241,12 @@ the copy was then dropped. About one minute in all. The client tools must be the
 5. Count every table again and compare; for a real restore, point Hyperdrive and `CLOUD_DATABASE_URL` at it as in path A,
    step 4. For a drill, drop the database and delete the dump.
 
+**Monthly drill.** `.github/workflows/restore-drill.yml` runs path B on the 2nd of each month (or by hand: `gh workflow run
+restore-drill.yml`): `scripts/restore-drill.sh` copies production into a throwaway Postgres on the runner and compares every
+table's row count with the snapshot. The run fails when one differs. Its log is public, so it shows only the time taken, the
+number of tables and the names of tables that differ. It stops itself as soon as a query on production waits for one of its
+read locks (a deploy's migration), and then says to run it again. For the details, run the script on your machine with `SHOW_DETAILS=1`.
+
 ## Voice agent
 
 The sales voice agent runs on ElevenLabs (agent `agent_0801m3xdj6pqffnshp716p97jccc`, Twilio number

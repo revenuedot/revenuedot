@@ -1,0 +1,37 @@
+# Proves every month that RevenueDot Cloud's database can be restored: copies production into a throwaway Postgres on the
+# runner and compares every table's row count (scripts/restore-drill.sh). The runner and the copy are gone afterwards.
+# This log is public: never print the container's log or a client's messages here, they can quote rows.
+name: Restore drill
+
+on:
+  schedule:
+    - cron: "20 6 2 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: { group: restore-drill, cancel-in-progress: false }
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      # Not a `services:` container: GitHub prints those containers' logs. Same major version as production.
+      - name: Start an empty Postgres
+        run: |
+          docker run -d --name drill --shm-size=1g --log-driver none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/scripts:/scripts:ro" postgres:18 -c fsync=off -c max_wal_size=8GB > /dev/null
+          for _ in $(seq 60); do docker exec drill pg_isready -q -h 127.0.0.1 -U postgres && exit 0; sleep 1; done
+          echo "Postgres did not start"; exit 1
+      - name: Restore production into it and compare
+        env:
+          SOURCE_URL: ${{ secrets.CLOUD_DATABASE_URL }}
+          TARGET_URL: postgres://postgres@127.0.0.1/postgres
+        run: docker exec -e SOURCE_URL -e TARGET_URL drill /scripts/restore-drill.sh
+      # A cancelled or timed-out run only ends the `docker exec` client; this ends the copy and its locks on production.
+      - name: Stop the drill
+        if: always()
+        run: docker rm -f drill > /dev/null 2>&1 || true
