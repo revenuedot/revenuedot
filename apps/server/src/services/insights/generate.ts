@@ -1,5 +1,5 @@
 import { isStepCount, streamText, type ModelMessage, type ToolSet } from "ai";
-import { z } from "zod/v4";
+import { z } from "zod";
 import { and, asc, desc, eq, lt, ne, or } from "drizzle-orm";
 import { schema, type DB } from "@revenuedot/db";
 import type { Deps } from "../../context.js";

@@ -7,7 +7,7 @@ import { V2Error, body, conflict, expands, notFound, paginate, paramError, scope
 import { offeringShape, packageProducts, packageShape, productShape } from "./shapes.js";
 import { variantsOf } from "../../services/targeting.js";
 
-const Metadata = z.record(z.unknown()).nullable().optional();
+const Metadata = z.record(z.string(), z.unknown()).nullable().optional();
 const OfferingCreate = z.object({ lookup_key: z.string().trim().min(1).max(200), display_name: z.string().trim().min(1).max(1500), metadata: Metadata });
 const OfferingUpdate = z.object({ display_name: z.string().trim().min(1).max(1500).optional(), is_current: z.boolean().optional(), metadata: Metadata });
 const Unarchive = z.object({ unarchive_referenced_entities: z.boolean().optional() });

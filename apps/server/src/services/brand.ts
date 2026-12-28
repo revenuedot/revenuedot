@@ -25,7 +25,7 @@ export const BrandIn = z.object({
   const seen = new Set<string>();
   for (const [list, items] of [["color_presets", b.color_presets ?? []], ["gradient_presets", b.gradient_presets ?? []]] as const) {
     items.forEach((p, i) => {
-      if (seen.has(p.key)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [list, i, "key"], message: `the key ${p.key} is used twice` });
+      if (seen.has(p.key)) ctx.addIssue({ code: "custom", path: [list, i, "key"], message: `the key ${p.key} is used twice` });
       seen.add(p.key);
     });
   }

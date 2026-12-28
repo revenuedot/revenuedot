@@ -9,6 +9,7 @@ import { cnameTarget, DOMAIN, txtName, txtValue, verifyDomain } from "../../serv
 import { CloudflareSaasError, deleteCustomHostname, ensureCustomHostname, getCustomHostname } from "../../services/cloudflare-saas.js";
 import { hit } from "../../services/rate-limit.js";
 import { newId } from "@revenuedot/core";
+import { check } from "../../validation.js";
 import { V2Error, body, listOf, notFound, pageParams, paramError, scope, type V2Context, type V2Router } from "./common.js";
 import { publicOrigin } from "./setup.js";
 
@@ -48,9 +49,9 @@ export function projectSettingsRoutes(r: V2Router, deps: Deps) {
     const prev = brandOf(cur?.brand);
     const merged = { color_presets: b.color_presets ?? prev.color_presets, gradient_presets: b.gradient_presets ?? prev.gradient_presets };
     // Keys are shared between the two lists (both become ui_config.app.colors), also when only one list is sent.
-    const check = BrandIn.safeParse(merged);
-    if (!check.success) {
-      const i = check.error.issues[0]!;
+    const parsed = check(BrandIn, merged);
+    if (!parsed.success) {
+      const i = parsed.error.issues[0]!;
       throw paramError(`${i.path.join(".")}: ${i.message}. Colour and gradient presets share one set of keys.`, String(i.path[0] ?? "gradient_presets"));
     }
     const next = brandOf(merged);

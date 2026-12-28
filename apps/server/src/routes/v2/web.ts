@@ -66,9 +66,9 @@ const FunnelIn = z.object({
   slug: slugIn.optional(),
   app_id: z.string().min(1).nullable().optional(),
   template: z.enum(["starter", "blank"]).optional(),
-  draft: z.record(z.unknown()).optional(),
+  draft: z.record(z.string(), z.unknown()).optional(),
 }).strict();
-const FunnelPatch = z.object({ name: z.string().trim().min(1).max(120).optional(), slug: slugIn.optional(), app_id: z.string().min(1).nullable().optional(), draft: z.record(z.unknown()).optional() }).strict();
+const FunnelPatch = z.object({ name: z.string().trim().min(1).max(120).optional(), slug: slugIn.optional(), app_id: z.string().min(1).nullable().optional(), draft: z.record(z.string(), z.unknown()).optional() }).strict();
 const GenerateIn = z.object({ prompt: z.string().trim().min(3).max(FUNNEL_AI_MAX_PROMPT), app_name: z.string().trim().max(80).optional() }).strict();
 const DomainIn = z.object({ slug: slugIn.optional(), custom_domain: z.string().trim().toLowerCase().regex(DOMAIN, "must be a domain such as pay.yourapp.com").nullable().optional() }).strict();
 

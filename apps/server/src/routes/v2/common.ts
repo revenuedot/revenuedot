@@ -2,6 +2,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { inArray, notInArray, type AnyColumn, type SQL } from "drizzle-orm";
 import { z } from "zod";
+import { check } from "../../validation.js";
 import { commission, PAYWALL_WEBHOOK_TYPES, splitGross, type Store } from "@revenuedot/core";
 import type { Deps } from "../../context.js";
 
@@ -86,8 +87,8 @@ export async function readJson(c: Context): Promise<unknown> {
   try { return JSON.parse(text); } catch { throw new V2Error(400, "invalid_request", "The request body is not valid JSON."); }
 }
 
-export async function body<T extends z.ZodTypeAny>(c: Context, schema: T): Promise<z.infer<T>> {
-  const r = schema.safeParse(await readJson(c));
+export async function body<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T>> {
+  const r = check(schema, await readJson(c));
   if (!r.success) {
     const i = r.error.issues[0]!;
     const param = i.path.join(".") || undefined;

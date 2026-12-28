@@ -3,6 +3,7 @@ import { CSV_HEAD, csvLines, exportPages, listPage, SORT_KEYS, type SortKey } fr
 import type { Rules } from "../../services/targeting.js";
 import { checkRules, RulesIn } from "./refund-control.js";
 import { listOf, notFound, pageParams, paramError, scope, type V2Context, type V2Router } from "./common.js";
+import { check } from "../../validation.js";
 
 /** Customers lists (RevenueDot extension; prd/lifecycle/PRD.md): built-in lists, saved audiences, filters, cards and CSV. */
 export function customerListRoutes(r: V2Router, deps: Deps) {
@@ -16,7 +17,7 @@ export function customerListRoutes(r: V2Router, deps: Deps) {
     if (raw) {
       let json: unknown;
       try { json = JSON.parse(raw); } catch { throw paramError("rules must be JSON: {\"groups\":[{\"conditions\":[...]}]}.", "rules"); }
-      const p = RulesIn.safeParse(json);
+      const p = check(RulesIn, json);
       if (!p.success) throw paramError(`rules: ${p.error.issues[0]!.message}`, "rules");
       checkRules(p.data);
       rules = p.data.groups.length ? p.data : null;

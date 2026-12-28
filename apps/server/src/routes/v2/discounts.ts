@@ -21,7 +21,7 @@ const Base = {
   customer_facing_name: z.string().trim().min(1).max(255),
   type: z.enum(["percentage", "fixed_amount"]),
   percentage: z.number().int().min(1).max(100).optional(),
-  fixed_amounts: z.record(Amount).optional(),
+  fixed_amounts: z.record(z.string(), Amount).optional(),
   duration_mode: z.enum(["one_time", "time_window", "forever"]),
   eligibility: z.enum(["everyone", "never_purchased", "never_subscribed", "never_subscribed_to_the_same_product"]),
   time_window: z.string().max(20).optional(),

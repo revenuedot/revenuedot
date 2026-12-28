@@ -58,7 +58,7 @@ const str = z.string().max(20_000).nullable().optional();
 const Verify = z.object({
   app_store: z.object({ bundle_id: str, subscription_private_key: str, subscription_key_id: str, subscription_key_issuer: str }).optional(),
   mac_app_store: z.object({ bundle_id: str, subscription_private_key: str, subscription_key_id: str, subscription_key_issuer: str }).optional(),
-  play_store: z.object({ package_name: str, play_service_account_credentials_json: z.union([z.string().max(20_000), z.record(z.unknown())]).nullable().optional() }).optional(),
+  play_store: z.object({ package_name: str, play_service_account_credentials_json: z.union([z.string().max(20_000), z.record(z.string(), z.unknown())]).nullable().optional() }).optional(),
   amazon: z.object({ package_name: str, shared_secret: str }).optional(),
   stripe: z.object({ stripe_secret_key: str, stripe_account_id: str }).optional(),
   paddle: z.object({ paddle_api_key: str, paddle_is_sandbox: z.boolean().nullable().optional() }).optional(),

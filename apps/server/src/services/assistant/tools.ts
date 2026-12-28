@@ -1,4 +1,4 @@
-import { z } from "zod/v4";
+import { z } from "zod";
 import { CHARTS, EXPERIMENT_TYPE_IDS, METRIC_IDS, PRIMARY_METRIC_IDS, parseStoreKitConfig } from "@revenuedot/core";
 import { RevenueDotApiError, type RevenueDotClient } from "./client.js";
 
