@@ -19,7 +19,7 @@ const KEY_PREFIX: Record<string, string> = {
   app_store: "appl_", mac_app_store: "mac_", play_store: "goog_", amazon: "amzn_", stripe: "strp_", rc_billing: "rcb_", roku: "roku_", paddle: "pdl_", test_store: "test_", galaxy: "galx_",
 };
 
-const details = z.record(z.unknown());
+const details = z.record(z.string(), z.unknown());
 const AppCreate = z.object({
   name: z.string().trim().min(1).max(255),
   type: z.enum(APP_TYPES),

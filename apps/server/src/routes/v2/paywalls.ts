@@ -1,5 +1,6 @@
 import { and, count, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
+import { check } from "../../validation.js";
 import {
   DesignerError, PAYWALL_AI_MAX_PROMPT, newId, runDesigner, paywallTemplate, paywallTemplateList, repairPaywall, validatePaywall, type PackageFacts, type PaywallValidation, type StepEvent,
 } from "@revenuedot/core";
@@ -13,8 +14,8 @@ import { offeringShape } from "./shapes.js";
 
 /** Paywalls (components), their versions and publishing, and the media assets and fonts they use. */
 
-const Components = z.record(z.unknown());
-const Localizations = z.record(z.record(z.unknown()));
+const Components = z.record(z.string(), z.unknown());
+const Localizations = z.record(z.string(), z.record(z.string(), z.unknown()));
 const Name = z.string().min(1).max(255);
 const OfferingRef = z.string().min(1).max(200);
 const CreateEmpty = z.object({ offering_id: OfferingRef, automatically_scale_font_size: z.boolean().optional() }).strict();
@@ -25,7 +26,7 @@ const CreateDraft = z.object({
 const Update = z.object({
   revision: z.number().int(), components_config: Components.optional(), components_localizations: Localizations.optional(), default_locale: z.string().min(1).max(255).optional(),
   offering_id: OfferingRef.nullable().optional(), name: Name.nullable().optional(), automatically_scale_font_size: z.boolean().optional(),
-  exit_offers: z.record(z.unknown()).nullable().optional(), state_declarations: z.record(z.unknown()).nullable().optional(), play_store_product_change_mode: z.record(z.unknown()).nullable().optional(),
+  exit_offers: z.record(z.string(), z.unknown()).nullable().optional(), state_declarations: z.record(z.string(), z.unknown()).nullable().optional(), play_store_product_change_mode: z.record(z.string(), z.unknown()).nullable().optional(),
 }).strict();
 const Duplicate = z.object({
   name: Name.optional(), source_version: z.enum(["draft", "published"]).optional(),
@@ -211,7 +212,7 @@ export function paywallRoutes(r: V2Router, deps: Deps) {
     let scale = true;
     if ("template_id" in raw) {
       // RevenueDot extension: a paywall from a gallery template with the offering's packages.
-      const b = CreateFromTemplate.safeParse(raw);
+      const b = check(CreateFromTemplate, raw);
       if (!b.success) throw paramError(`${b.error.issues[0]!.path.join(".")}: ${b.error.issues[0]!.message}`, b.error.issues[0]!.path.join(".") || undefined);
       const tpl = paywallTemplate(b.data.template_id);
       if (!tpl) throw paramError(`Unknown template_id. Templates: ${paywallTemplateList().map((t) => t.id).join(", ")}.`, "template_id");
@@ -225,14 +226,14 @@ export function paywallRoutes(r: V2Router, deps: Deps) {
       name = b.data.name ?? tpl.name;
       content = newContent({ components_config: doc.components_config as Record<string, unknown>, components_localizations: doc.components_localizations, default_locale: doc.default_locale });
     } else if ("components_config" in raw) {
-      const b = CreateDraft.safeParse(raw);
+      const b = check(CreateDraft, raw);
       if (!b.success) throw paramError(`${b.error.issues[0]!.path.join(".")}: ${b.error.issues[0]!.message}`, b.error.issues[0]!.path.join(".") || undefined);
       sizeCheck(b.data);
       if (b.data.offering_id) { const { offering, taken } = await offeringOf(projectId, b.data.offering_id); if (taken) throw conflict("That offering already has a paywall.", "offering_id"); offeringId = offering.id; }
       name = b.data.name ?? null; scale = b.data.automatically_scale_font_size ?? true;
       content = newContent({ components_config: b.data.components_config, components_localizations: b.data.components_localizations, default_locale: b.data.default_locale ?? "en_US", automatically_scale_font_size: scale });
     } else {
-      const b = CreateEmpty.safeParse(raw);
+      const b = check(CreateEmpty, raw);
       if (!b.success) throw paramError(`${b.error.issues[0]!.path.join(".")}: ${b.error.issues[0]!.message}`, b.error.issues[0]!.path.join(".") || "offering_id");
       const { offering, taken } = await offeringOf(projectId, b.data.offering_id);
       if (taken) throw conflict("That offering already has a paywall.", "offering_id");
@@ -373,7 +374,7 @@ export function paywallRoutes(r: V2Router, deps: Deps) {
   });
   r.put(`${P}/:paywall_id/template`, scope("project_configuration:offerings:read_write"), async (c) => {
     const p = await find(c);
-    const b = await body(c, z.object({ template: z.record(z.unknown()).nullable() }).strict());
+    const b = await body(c, z.object({ template: z.record(z.string(), z.unknown()).nullable() }).strict());
     if (b.template && JSON.stringify(b.template).length > 50_000) throw paramError("template is larger than 50 KB.", "template");
     await db.update(schema.paywalls).set({ template: b.template }).where(eq(schema.paywalls.id, p.id));
     return c.json({ object: "paywall_template", paywall_id: p.id, template: b.template });

@@ -1,5 +1,6 @@
 import { isStepCount, streamText, type ModelMessage, type ToolSet } from "ai";
-import { z } from "zod/v4";
+import { z } from "zod";
+import { check } from "../../validation.js";
 import { and, asc, desc, eq, lt, ne, or } from "drizzle-orm";
 import { schema, type DB } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
@@ -75,7 +76,7 @@ export function extractJson(text: string): unknown {
 export function validateInsights(text: string, pack: InsightPack): { insights: Insight[] } | { error: string } {
   let parsed: unknown;
   try { parsed = extractJson(text); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
-  const r = Answer.safeParse(parsed);
+  const r = check(Answer, parsed);
   if (!r.success) return { error: `The JSON does not match the format: ${r.error.issues[0]?.path.join(".")} ${r.error.issues[0]?.message}` };
   const byId = new Map(pack.items.map((i) => [i.id, i]));
   const out: Insight[] = [];

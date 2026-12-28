@@ -1,5 +1,5 @@
 import { convertToModelMessages, isStepCount, streamText, tool, type ModelMessage, type StreamTextResult, type ToolSet, type UIMessage, type UIMessageChunk } from "ai";
-import { z } from "zod/v4";
+import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { parseStoreKitConfig, StoreKitParseError } from "@revenuedot/core";
 import { schema } from "@revenuedot/db";

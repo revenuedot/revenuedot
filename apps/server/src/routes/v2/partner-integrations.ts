@@ -30,11 +30,13 @@ import { ALL_WEBHOOK_EVENT_TYPES } from "./integrations.js";
  */
 
 const Env = z.enum(["production", "sandbox"]).nullable().optional();
-const Names = z.record(z.enum(CONCEPTS as [string, ...string[]]), z.string().trim().max(100));
+const Names = z.partialRecord(z.enum(CONCEPTS as [string, ...string[]]), z.string().trim().max(100), {
+  error: (i) => (i.code === "unrecognized_keys" ? `unknown event ${i.keys.map((k) => `'${k}'`).join(", ")}. Use ${CONCEPTS.join(", ")}.` : undefined),
+}) as unknown as z.ZodType<Record<string, string>>;
 const Create = z.object({
   type: z.enum(INTEGRATIONS.map((s) => s.kind) as [IntegrationKind, ...IntegrationKind[]]),
   name: z.string().trim().min(1).max(255).optional(), enabled: z.boolean().optional(), environment: Env, app_id: z.string().min(1).nullable().optional(),
-  event_types: z.array(z.enum(ALL_WEBHOOK_EVENT_TYPES)).optional(), settings: z.record(z.unknown()).optional(), event_names: Names.optional(),
+  event_types: z.array(z.enum(ALL_WEBHOOK_EVENT_TYPES)).optional(), settings: z.record(z.string(), z.unknown()).optional(), event_names: Names.optional(),
 }).strict();
 const Update = Create.omit({ type: true }).partial().strict();
 const Test = z.object({ app_user_id: z.string().min(1).max(256).optional(), environment: z.enum(["production", "sandbox"]).optional(), product_id: z.string().min(1).max(256).optional() }).strict();

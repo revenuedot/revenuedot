@@ -37,7 +37,7 @@ const Availability = z.object({
   mode: z.enum(["all", "selected"]),
   territories: z.array(Territory).max(400).optional(),
   exclude: z.array(Territory).max(400).optional(),
-  available_in_new_territories: z.boolean({ required_error: "choose whether territories Apple adds later are included (true or false)." }),
+  available_in_new_territories: z.boolean({ error: (i) => (i.input === undefined ? "choose whether territories Apple adds later are included (true or false)." : undefined) }),
   include_existing: z.boolean().optional(),
 }).strict().superRefine((a, ctx) => {
   if (a.mode === "selected" && !a.territories?.length) ctx.addIssue({ code: "custom", path: ["territories"], message: "mode selected needs the territories to sell in." });

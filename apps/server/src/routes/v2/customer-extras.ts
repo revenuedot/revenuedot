@@ -97,7 +97,7 @@ export function customerExtraRoutes(r: V2Router, deps: Deps) {
   // RevenueDot extension: replace the stored Customer Center configuration (merged over the default; null resets it).
   // The result is validated as a whole: paths, survey, promotional offers, colours, translations and custom strings.
   r.post(`${P}/customer_center_config`, scope("project_configuration:projects:read_write"), async (c) => {
-    const b = await body(c, z.object({ customer_center: z.record(z.unknown()).nullable() }).strict());
+    const b = await body(c, z.object({ customer_center: z.record(z.string(), z.unknown()).nullable() }).strict());
     const projectId = c.get("projectId");
     if (b.customer_center) {
       // Every Customer Center open reads and converts the whole document: keep it small (a full translation of every

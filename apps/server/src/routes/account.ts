@@ -3,6 +3,7 @@ import { newId } from "@revenuedot/core";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie } from "hono/cookie";
 import { z } from "zod";
+import { check } from "../validation.js";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../context.js";
 import { trySend } from "../mail/index.js";
@@ -70,7 +71,7 @@ export function accountRoutes(deps: Deps) {
   const base = (c: Context) => linkBase(deps, requestOrigin(c.req.url, (n) => c.req.header(n)));
   const sid = (c: Context) => getCookie(c, SESSION_COOKIE);
   const parse = <T>(c: Context, schemaZ: z.ZodType<T>, body: unknown): T | Response => {
-    const p = schemaZ.safeParse(body);
+    const p = check(schemaZ, body);
     return p.success ? p.data : err(c, 400, "invalid_request", p.error.issues[0]?.message ?? "Invalid request.");
   };
   const passwordRefusal = async (email: string) => {

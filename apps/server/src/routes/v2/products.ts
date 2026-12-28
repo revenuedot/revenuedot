@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
+import { check } from "../../validation.js";
 import { newId } from "@revenuedot/core";
 import { schema } from "@revenuedot/db";
 import type { Deps } from "../../context.js";
@@ -52,7 +53,7 @@ const ProductUpdate = z.object({
 });
 const onlyTestStore = (param = "test_store_price") => paramError(`${param === "test_store_price" ? "test_store_price is" : "Prices by currency are"} only supported for Test Store products.`, param);
 const currencyParam = (raw: string) => {
-  const r = Currency.safeParse(raw);
+  const r = check(Currency, raw);
   if (!r.success) throw paramError(`currency ${r.error.issues[0]!.message}.`, "currency");
   return r.data;
 };

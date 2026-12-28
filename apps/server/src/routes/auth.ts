@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 import { schema } from "@revenuedot/db";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
+import { check } from "../validation.js";
 import type { Deps } from "../context.js";
 import { SESSION_COOKIE, createSession, hashPassword, login, logout, projectsForUser, sessionUser, signup, type SessionMethod } from "../services/sessions.js";
 import { LIMITS, checkSecondFactor, countCodeAttempt, forgiveCodeAttempt, issueChallenge, pendingEmailChange, preferencesOf, preferencesPatch, recoveryCodesLeft, twoFactorOn, type User } from "../services/account.js";
@@ -103,7 +104,7 @@ export function authRoutes(deps: Deps) {
   const ssoRequired = (c: Context, r: { message: string; sso_url?: string }) => c.json({ type: "sso_required", message: r.message, ...(r.sso_url ? { sso_url: r.sso_url } : {}) }, 403);
 
   r.post("/auth/signup", async (c) => {
-    const p = Signup.safeParse(await json(c));
+    const p = check(Signup, await json(c));
     // An invite lets its address create an account even where sign-up is closed.
     let invite = null;
     if (p.success && p.data.invite_token) {
@@ -229,7 +230,7 @@ export function authRoutes(deps: Deps) {
   r.post("/auth/me", async (c) => {
     const u = await me(c);
     if (!u) return c.json({ type: "authentication_error", message: "Not signed in." }, 401);
-    const p = MeUpdate.safeParse(await json(c));
+    const p = check(MeUpdate, await json(c));
     if (!p.success) return bad(c, p.error.issues[0]?.message ?? "Invalid request.");
     const prefs = preferencesPatch(p.data as Record<string, unknown>);
     if ("error" in prefs) return bad(c, prefs.error);
