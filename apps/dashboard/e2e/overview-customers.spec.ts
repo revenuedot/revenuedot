@@ -58,6 +58,13 @@ test("first run: an empty project shows the setup checklist, the SDK line and th
   await expect(page.getByRole("region", { name: "Setup health" })).toContainText("Ready for sandbox test purchases");
 });
 
+test("bare project address opens Overview", async ({ page }) => {
+  const pid = await signIn(page);
+  await page.goto(`/projects/${pid}`);
+  await expect(page).toHaveURL(new RegExp(`/projects/${pid}/overview$`));
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+});
+
 test("overview: live cards match the API, periods and sandbox switch, transactions and setup health", async ({ page }) => {
   const pid = await signIn(page);
   const grid = page.getByRole("region", { name: "Key metrics" });
