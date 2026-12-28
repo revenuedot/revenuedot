@@ -31,7 +31,7 @@ import { ALL_WEBHOOK_EVENT_TYPES } from "./integrations.js";
 
 const Env = z.enum(["production", "sandbox"]).nullable().optional();
 const Names = z.partialRecord(z.enum(CONCEPTS as [string, ...string[]]), z.string().trim().max(100), {
-  error: (i) => (i.code === "unrecognized_keys" ? `unknown event ${i.keys.map((k) => `'${k}'`).join(", ")}. Use ${CONCEPTS.join(", ")}.` : undefined),
+  error: (i: z.core.$ZodRawIssue) => (i.code === "unrecognized_keys" ? `unknown event ${i.keys.map((k) => `'${k}'`).join(", ")}. Use ${CONCEPTS.join(", ")}.` : undefined),
 }) as unknown as z.ZodType<Record<string, string>>;
 const Create = z.object({
   type: z.enum(INTEGRATIONS.map((s) => s.kind) as [IntegrationKind, ...IntegrationKind[]]),

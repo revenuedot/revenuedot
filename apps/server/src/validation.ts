@@ -9,7 +9,7 @@ const quoted = (values: readonly unknown[]) => values.map((v) => (typeof v === "
 function received(v: unknown): string {
   if (v === null) return "null";
   if (Array.isArray(v)) return "array";
-  if (typeof v === "number" && Number.isNaN(v)) return "nan";
+  if (v === Infinity || v === -Infinity) return "infinity";
   return typeof v;
 }
 
@@ -48,5 +48,20 @@ export const apiMessage: z.core.$ZodErrorMap = (i) => {
   }
 };
 
+type Issue = z.core.$ZodIssue;
+/** An issue about the value (too long, bad format), not about its type or shape: the input was meant for this schema. */
+const aboutValue = (i: Issue) => !["invalid_type", "invalid_value", "unrecognized_keys", "invalid_union", "invalid_key"].includes(i.code) || (i.code === "invalid_type" && i.expected === "int");
+
+/** When one option of a union matches in shape, the issues inside it say more than "Invalid input" (as zod 3 did). */
+function unwrapUnions(issues: Issue[]): Issue[] {
+  return issues.flatMap((i) => {
+    const option = i.code === "invalid_union" ? i.errors.find((o) => o.length > 0 && o.every(aboutValue)) : undefined;
+    return option ? option.map((o) => ({ ...o, path: [...i.path, ...o.path] })) : [i];
+  });
+}
+
 /** `safeParse` for input whose error message is sent back to the client. */
-export const check = <T extends z.ZodType>(schema: T, input: unknown) => schema.safeParse(input, { error: apiMessage });
+export function check<T extends z.ZodType>(schema: T, input: unknown): { success: true; data: z.output<T> } | { success: false; error: { issues: Issue[] } } {
+  const r = schema.safeParse(input, { error: apiMessage });
+  return r.success ? { success: true, data: r.data } : { success: false, error: { issues: unwrapUnions(r.error.issues) } };
+}

@@ -36,6 +36,9 @@ describe("Customer Center retention offers", () => {
     // Turning an offer off removes it from the SDK config.
     const id = (cancel.status === 201 ? await cancel.json() as any : null).id;
     await h.fetch(`/v2/projects/proj1/retention_offers/${id}`, { method: "POST", key: h.ids.secretKey, json: { active: false } });
+    // An update changes only the fields it names: the subtitle stays, and a rename does not turn the offer back on.
+    const renamed = await h.fetch(`/v2/projects/proj1/retention_offers/${id}`, { method: "POST", key: h.ids.secretKey, json: { name: "Renamed" } });
+    expect(await renamed.json()).toMatchObject({ name: "Renamed", active: false, subtitle: "Three months at half price" });
     const after = (await (await h.fetch("/v1/customercenter/anyone")).json() as any).customer_center;
     expect(after.screens.MANAGEMENT.paths.find((p: any) => p.type === "CANCEL").promotional_offer.ios_offer_id).toBe("");
     const list = await (await h.fetch("/v2/projects/proj1/retention_offers", { key: h.ids.secretKey })).json() as any;

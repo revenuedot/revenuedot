@@ -276,7 +276,7 @@ export function authRoutes(deps: Deps) {
 
   // Password reset, step 2: new password, every session revoked, this browser signed in.
   r.post("/auth/password/reset", async (c) => {
-    const p = Reset.safeParse(await json(c));
+    const p = check(Reset, await json(c));
     if (!p.success) return bad(c, p.error.issues.find((i) => i.path[0] === "password")?.message ?? TOKEN_ERRORS.invalid);
     const now = deps.now();
     const t = await consumeToken(deps.db, "password_reset", p.data.token, now);

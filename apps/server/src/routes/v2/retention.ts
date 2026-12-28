@@ -11,12 +11,14 @@ import { storeSecretSet, withStoreSecrets } from "../../services/store-secrets.j
 
 /** Retention (RevenueDot extension; prd/lifecycle/PRD.md): Customer Center offers and Apple Retention Messaging per app. */
 
-const OfferIn = z.object({
-  trigger: z.enum(["cancel", "refund"]), name: z.string().trim().min(1).max(120), title: z.string().trim().min(1).max(120), subtitle: z.string().max(300).default(""),
+const OfferFields = z.object({
+  trigger: z.enum(["cancel", "refund"]), name: z.string().trim().min(1).max(120), title: z.string().trim().min(1).max(120), subtitle: z.string().max(300),
   store: z.enum(["app_store", "play_store"]), product_mapping: z.record(z.string().min(1).max(200), z.string().trim().min(1).max(200)).refine((m) => Object.keys(m).length > 0, "link at least one product"),
-  active: z.boolean().default(true),
+  active: z.boolean(),
 }).strict();
-const OfferUpdate = OfferIn.partial().strict();
+const OfferIn = OfferFields.extend({ subtitle: OfferFields.shape.subtitle.default(""), active: OfferFields.shape.active.default(true) });
+/** Built from the fields without defaults: zod 4 fills defaults in inside `.partial()`, which would overwrite what the caller left out. */
+const OfferUpdate = OfferFields.partial();
 
 const MessageIn = z.object({
   id: z.string(), kind: z.enum(["text", "switch_plan", "promotional_offer"]), header: z.string(), body: z.string(),

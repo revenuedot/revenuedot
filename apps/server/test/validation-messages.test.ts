@@ -58,11 +58,18 @@ describe("validation messages", () => {
     expect(first(z.object({ kind: z.enum(["a", "b"]) }), {})).toBe("kind: Required");
   });
 
+  it("a union names the field when one option matches in shape", () => {
+    const U = z.object({ x: z.union([z.object({ days: z.number().int().min(1) }).strict(), z.object({ until: z.number().int() }).strict()]) });
+    expect(first(U, { x: { days: 1.5 } })).toBe("x.days: Expected integer, received float");
+    expect(first(U, { x: { days: 0 } })).toBe("x.days: Number must be greater than or equal to 1");
+    expect(first(U, { x: { other: 1 } })).toBe("x: Invalid input");
+  });
+
   it("an oversized array stops at its length limit instead of recording an issue per element (GHSA-mrhx-c7xc-m3w5)", () => {
     const r = check(z.object({ rows: z.array(z.object({ id: z.string() })).max(200) }), { rows: Array(100_000).fill(1) });
-    expect(r.success).toBe(false);
-    expect(r.error!.issues.length).toBeLessThan(1_000);
-    expect(r.error!.issues[0]!.message).toBe("Array must contain at most 200 element(s)");
+    if (r.success) throw new Error("expected a validation error");
+    expect(r.error.issues.length).toBeLessThan(1_000);
+    expect(r.error.issues[0]!.message).toBe("Array must contain at most 200 element(s)");
   });
 });
 
