@@ -8,7 +8,7 @@ import type { Faq } from "../site";
 import { cloudBill, usd } from "../lib/pricing.ts";
 
 export const CHECKED = "December 2026";
-export const CHECKED_DAY = "2026-11-22";
+export const CHECKED_DAY = "2026-12-28";
 
 const src = (label: string, url: string): Source => ({ label, url });
 const link = (s: Source) => `[${s.label}](${s.url})`;
@@ -537,14 +537,16 @@ const SUPERWALL_PRICING: VendorPage = {
 // ---- /open-source-revenuecat ---------------------------------------------------------------------------------------
 /** GitHub numbers from `gh api repos/<owner>/<repo>` on CHECKED_DAY. */
 export const OSS_PROJECTS = [
-  { name: "RevenueDot", repo: "revenuedot/revenuedot", license: "AGPL-3.0 (server); SDKs MIT", stars: 24, pushed: "2026-11-16", stores: "App Store, Google Play, Amazon, Galaxy Store, Roku, Stripe, Paddle", rcSdk: "Yes, one proxy line", hosted: "Yes, RevenueDot Cloud", what: "A full purchase backend with paywalls, experiments, 43 charts, 36 integrations, web checkout and a RevenueCat importer." },
-  { name: "Wildberry", repo: "ProjWildBerry/wildberry", license: "MIT", stars: 212, pushed: "2025-03-18", stores: "App Store (Apple notifications in the code)", rcSdk: "No; RevenueCat API support is a TODO in its routes", hosted: "No", what: "A React dashboard and TypeScript backend for products, entitlements and offerings, set up with Docker." },
-  { name: "OpenIAP and IAPKit", repo: "hyodotdev/openiap", license: "MIT", stars: 171, pushed: "2026-11-21", stores: "App Store and Google Play", rcSdk: "No; its own client libraries", hosted: "Yes, IAPKit at kit.openiap.dev", what: "A standard purchase API with libraries for Expo, React Native, Flutter, KMP, .NET MAUI and Godot, plus IAPKit for validation and entitlements." },
-  { name: "Socketkit", repo: "anonrig/socketkit", license: "MPL-2.0", stars: 253, pushed: "2023-10-24", stores: "App Store (reads App Store Connect)", rcSdk: "No", hosted: "No", what: "Subscription analytics and competitor tracking for iOS apps; it reports revenue rather than granting access." },
-  { name: "onesub", repo: "jeonghwanko/onesub", license: "MIT", stars: 17, pushed: "2026-11-09", stores: "App Store and Google Play", rcSdk: "No; built for react-native-iap", hosted: "No; you run it", what: "Node middleware that validates receipts, handles store webhooks and tracks subscription state for react-native-iap apps." },
+  { name: "RevenueDot", repo: "revenuedot/revenuedot", license: "AGPL-3.0 (server); SDKs MIT", stars: 43, pushed: "2026-12-28", stores: "App Store, Google Play, Amazon, Galaxy Store, Roku, Stripe, Paddle", rcSdk: "Yes, 1-line proxy or MIT SDK forks with Ed25519 signing", hosted: "Yes, RevenueDot Cloud", what: "A full purchase backend with paywalls, experiments, Customer Center, 43 charts, 36 integrations, web checkout, a 39-tool MCP server and a RevenueCat importer; verified end to end on physical iPhone, Pixel 4a and Stripe." },
+  { name: "openpurr", repo: "openpurr/openpurr", license: "Apache-2.0", stars: 17, pushed: "2026-11-27", stores: "App Store and Google Play", rcSdk: "Yes, via proxyURL on stock SDKs", hosted: "No; self-host on Cloudflare Workers/D1 or Go/Postgres", what: "A self-hosted RevenueCat-compatible backend with 16 charts, webhooks, price experiments and an MCP server; its README marks paywalls, Customer Center, virtual currencies, web billing, Amazon and analytics integrations out of scope for now." },
+  { name: "SubTru", repo: "subtru/subtru", license: "Apache-2.0", stars: 9, pushed: "2026-12-06", stores: "App Store, Google Play and Stripe", rcSdk: "No; own REST API (no mobile purchase SDK)", hosted: "Yes, SubTru Cloud", what: "A self-hostable subscription-state REST API (`GET /access`) on Postgres; it does not ship a mobile purchase SDK, paywall builder or RevenueCat compatibility, and its README lists Apple Family Sharing and Google prepaid/installment plans as current limits." },
+  { name: "Wildberry", repo: "ProjWildBerry/wildberry", license: "MIT", stars: 213, pushed: "2025-03-18", stores: "App Store (Apple notifications in the code)", rcSdk: "No; RevenueCat API support is a TODO in its routes", hosted: "No", what: "A React dashboard and TypeScript backend for products, entitlements and offerings, set up with Docker." },
+  { name: "OpenIAP and IAPKit", repo: "hyodotdev/openiap", license: "MIT", stars: 180, pushed: "2026-12-28", stores: "App Store and Google Play", rcSdk: "No; its own client libraries", hosted: "Yes, IAPKit at kit.openiap.dev", what: "A standard purchase API with libraries for Expo, React Native, Flutter, KMP, .NET MAUI and Godot, plus IAPKit for validation and entitlements." },
+  { name: "Socketkit", repo: "anonrig/socketkit", license: "MPL-2.0", stars: 254, pushed: "2023-10-24", stores: "App Store (reads App Store Connect)", rcSdk: "No", hosted: "No", what: "Subscription analytics and competitor tracking for iOS apps; it reports revenue rather than granting access." },
+  { name: "onesub", repo: "jeonghwanko/onesub", license: "MIT", stars: 18, pushed: "2026-12-21", stores: "App Store and Google Play", rcSdk: "No; built for react-native-iap", hosted: "No; you run it", what: "Node middleware that validates receipts, handles store webhooks and tracks subscription state for react-native-iap apps." },
   { name: "OpenRevenue", repo: "pepicrft/openrevenue", license: "MIT", stars: 5, pushed: "2026-03-01", stores: "App Store and Google Play", rcSdk: "Yes, per its README (work in progress)", hosted: "No; deploy to Cloudflare Workers", what: "A Cloudflare Workers backend that answers the core RevenueCat SDK endpoints; its README marks it work in progress." },
   { name: "Rovenue", repo: "hshalab/rovenue", license: "AGPL-3.0", stars: 0, pushed: "2026-08-04", stores: "App Store, Google Play and Stripe", rcSdk: "No; its own SDKs", hosted: "No; you run it", what: "Self-hosted subscriptions and credits with funnels, experiments and feature flags." },
-  { name: "FreemiumKit", repo: "FlineDev/FreemiumKit", license: "Custom license; binary SDK, not open source", stars: 130, pushed: "2026-02-11", stores: "Apple platforms only", rcSdk: "No", hosted: "Yes, freemiumkit.app", what: "A closed StoreKit SDK with paywall screens for Apple platforms; the GitHub repo ships a binary under its own license." },
+  { name: "FreemiumKit", repo: "FlineDev/FreemiumKit", license: "Custom license; binary SDK, not open source", stars: 129, pushed: "2026-02-11", stores: "Apple platforms only", rcSdk: "No", hosted: "Yes, freemiumkit.app", what: "A closed StoreKit SDK with paywall screens for Apple platforms; the GitHub repo ships a binary under its own license." },
 ];
 const gh = (repo: string) => `https://github.com/${repo}`;
 
@@ -554,10 +556,10 @@ const OPEN_SOURCE: VendorPage = {
   label: `Open source · checked ${CHECKED_DAY}`,
   title: "Open-source RevenueCat alternatives, compared",
   metaTitle: "Open-Source RevenueCat Alternatives, Compared",
-  metaDescription: "Every open-source RevenueCat alternative on GitHub: license, stars, last commit, stores and whether the RevenueCat SDK works unchanged. Checked 2026-11-22.",
-  card: "Eight projects with license, stars, last commit, stores and RevenueCat SDK support, checked on GitHub.",
+  metaDescription: "Open-source RevenueCat alternatives on GitHub compared: RevenueDot, openpurr, SubTru, Wildberry and OpenIAP — license, stars, stores and SDK support.",
+  card: "Ten projects (including RevenueDot, openpurr and SubTru) with license, stars, last commit, stores and RevenueCat SDK support, checked on GitHub.",
   answer:
-    "RevenueCat's SDKs are open source under MIT, but its backend is not. We found **7 open-source projects on GitHub** that cover part of RevenueCat's job, plus one closed SDK people often list. Two of them answer the RevenueCat SDK unchanged: RevenueDot, with a hosted Cloud, and OpenRevenue, a work-in-progress Cloudflare Worker. RevenueDot is the only one that also imports a RevenueCat project and ships paywalls, charts and a hosted Cloud.",
+    "RevenueCat's SDKs are open source under MIT, but its backend is closed. We checked **9 open-source projects on GitHub** that cover part of RevenueCat's job (plus one closed SDK people often list). Three answer the RevenueCat SDK unchanged: RevenueDot, openpurr and OpenRevenue. RevenueDot is the only one that also ships paywalls, Customer Center, 43 charts, 36 integrations, web checkout, MIT SDK forks with Ed25519 response signing, a RevenueCat importer and a managed Cloud.",
   secondary: { href: "https://github.com/revenuedot/revenuedot", label: "RevenueDot on GitHub" },
   blocks: [
     {
@@ -579,15 +581,15 @@ const OPEN_SOURCE: VendorPage = {
       h2: "Which ones work with the RevenueCat SDK unchanged?",
       label: "Drop-in",
       paras: [
-        "Two. RevenueDot answers the same API the RevenueCat SDKs call, so an app on RevenueCat sets the SDK's proxy URL to `https://api.revenuedot.app` and changes nothing else. It also imports a RevenueCat project, runs beside RevenueCat while you compare, and has been in production next to RevenueCat since October 2, 2026.",
-        "OpenRevenue answers the core RevenueCat SDK endpoints on Cloudflare Workers, and its README marks it work in progress. Every other project needs its own SDK or a library such as react-native-iap, so moving to it means rewriting purchase code.",
+        "Three. RevenueDot answers 55 of 58 RevenueCat SDK calls, all 15 REST v1 endpoints and all 128 v2 operations, so an app on RevenueCat sets the SDK's proxy URL to `https://api.revenuedot.app` (or swaps in the MIT RevenueDot SDK fork to keep Ed25519 response-signature verification `VERIFIED`). It also imports a RevenueCat project in one command, runs beside RevenueCat while you compare, and has been verified end to end on physical iPhone, Pixel 4a and Stripe, running in production beside RevenueCat since October 2, 2026.",
+        "openpurr also answers the RevenueCat SDKs via `proxyURL` (Apache-2.0, self-hosted on Cloudflare Workers/D1 or Go/Postgres), with 16 charts and webhooks, while marking paywalls, Customer Center, virtual currencies, web billing, Amazon and analytics integrations out of scope for now. OpenRevenue answers the core RevenueCat SDK endpoints on Cloudflare Workers, and its README marks it work in progress. SubTru and every other project here require adopting their own API or client library instead of the RevenueCat SDK.",
       ],
     },
     {
       h2: "Is RevenueDot open source, and can I run it myself?",
       label: "License",
       paras: [
-        "Yes. The server and dashboard are AGPL-3.0, and the SDK forks, CLI and MCP server are MIT, all on [GitHub](https://github.com/revenuedot/revenuedot). You can run the server on your own servers; enterprise features there need an Enterprise license. See [running it yourself](/self-host).",
+        "Yes. The server and dashboard are AGPL-3.0, and the SDK forks, CLI and MCP server are MIT, all on [GitHub](https://github.com/revenuedot/revenuedot). You can run the server on your own servers with Docker and Postgres; enterprise features (`ee/`, such as SSO, SCIM and audit retention) on your own servers need an Enterprise license. See [running it yourself](/self-host).",
         "Most teams start on RevenueDot Cloud instead. Pro costs $0 until your apps make $10,000 a month, then 0.5% of revenue above $10,000, never more than $999 a month.",
       ],
     },
@@ -595,21 +597,21 @@ const OPEN_SOURCE: VendorPage = {
       h2: "Where is RevenueCat still stronger?",
       label: "Honest view",
       bullets: [
-        "**Enterprise compliance.** RevenueCat holds SOC 2 Type II and operates at large scale across the apps on its [homepage](https://www.revenuecat.com/).",
-        "**SOC 2 Type II**, per its [security page](https://www.revenuecat.com/security-and-compliance/). None of the open-source projects here list one.",
+        "**Enterprise compliance.** RevenueCat holds SOC 2 Type II and operates at large scale across the apps on its [homepage](https://www.revenuecat.com/). None of the open-source projects here publish a SOC 2 Type II report yet.",
+        "**Operational history.** RevenueCat has years of production traffic across hundreds of thousands of apps; RevenueDot launched in October 2026.",
         "**Stars.** Socketkit and Wildberry have more GitHub stars than RevenueDot today, though neither has had a push in 2026.",
       ],
     },
   ],
   faq: [
     { q: "Is RevenueCat open source?", a: "Its SDKs are, under the MIT license, but the backend that validates purchases and runs the dashboard is RevenueCat's closed hosted service." },
-    { q: "What is the best open-source RevenueCat alternative?", a: "RevenueDot is the only open-source project that works with the RevenueCat SDK unchanged and also ships paywalls, experiments, charts, integrations and a hosted Cloud. Its server is AGPL-3.0." },
-    { q: "Can I self-host a RevenueCat alternative?", a: "Yes. RevenueDot, Wildberry, onesub, OpenRevenue and Rovenue all run on your own servers. RevenueDot's enterprise features on your own servers need an Enterprise license." },
-    { q: "Is Wildberry still maintained?", a: "Its GitHub repository had its last push on March 18, 2025, as of November 22, 2026, and its RevenueCat API support is marked TODO in the code." },
+    { q: "What is the best open-source RevenueCat alternative?", a: "RevenueDot is the only open-source project that works with the RevenueCat SDK unchanged and also ships paywalls, experiments, Customer Center, 43 charts, 36 integrations, web checkout, MIT SDK forks with Ed25519 response signing and a hosted Cloud. Its server is AGPL-3.0. For a minimal self-hosted backend without paywalls or managed cloud, openpurr (Apache-2.0) and SubTru (Apache-2.0) are smaller alternatives." },
+    { q: "Can I self-host a RevenueCat alternative?", a: "Yes. RevenueDot, openpurr, SubTru, Wildberry, onesub, OpenRevenue and Rovenue all run on your own servers. RevenueDot's open-source server is AGPL-3.0 and deploys with Docker and Postgres; `ee/` enterprise features on your own servers need an Enterprise license." },
+    { q: "Is Wildberry still maintained?", a: "Its GitHub repository had its last push on March 18, 2025, as of December 28, 2026, and its RevenueCat API support is marked TODO in the code." },
     { q: "Is FreemiumKit open source?", a: "No. Its GitHub repository ships a binary SDK under FreemiumKit's own license, and the service runs at freemiumkit.app." },
   ],
   related: ["/revenuecat-alternative", "/self-host", "/revenuecat-alternatives", "/migrate-from-revenuecat", "/compare/revenuedot-vs-revenuecat", "/pricing"],
-  og: { cap: "RevenueCat SDK works unchanged", rows: [["RevenueDot", "Yes"], ["OpenRevenue", "Yes (WIP)"], ["Wildberry", "No"], ["OpenIAP", "No"]] },
+  og: { cap: "RevenueCat SDK works unchanged", rows: [["RevenueDot", "Yes (full stack)"], ["openpurr", "Yes (no paywalls)"], ["SubTru", "No (own API)"], ["OpenIAP", "No (own SDK)"]] },
 };
 
 export const VENDOR_PAGES: VendorPage[] = [OPEN_SOURCE, ADAPTY_ALT, SUPERWALL_ALT, QONVERSION_ALT, APPHUD_ALT, ADAPTY_PRICING, SUPERWALL_PRICING];

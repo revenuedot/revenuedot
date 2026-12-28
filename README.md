@@ -55,7 +55,7 @@ docker compose up -d
 # Dashboard: http://localhost:5173 · API: http://localhost:3000
 ```
 
-**3. Or connect Claude Code / Cursor / ChatGPT via MCP (38 tools, OAuth 2.1):**
+**3. Or connect Claude Code / Cursor / ChatGPT via MCP (39 tools, OAuth 2.1):**
 
 ```bash
 claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
@@ -91,7 +91,7 @@ claude mcp add --transport http revenuedot https://mcp.revenuedot.app/mcp
 
 ## The whole stack, open source
 
-RevenueDot is the only open-source product that ships every layer a subscription app needs, as of October 2026 ([comparisons with sources](https://revenuedot.app/compare)). RevenueCat, Superwall, Adapty, Qonversion and Apphud publish their SDKs and keep the server closed; the earlier open-source attempts cover one store or one feature.
+RevenueDot is the only open-source product that ships every layer a subscription app needs, as of December 2026 ([comparisons with sources](https://revenuedot.app/compare)). RevenueCat, Superwall, Adapty, Qonversion and Apphud publish their SDKs and keep the server closed; the earlier open-source attempts cover one store or one feature.
 
 | Layer | What ships |
 |---|---|
@@ -188,7 +188,7 @@ Unity: set the `proxyURL` field on the `Purchases` component. Cordova: `Purchase
 </details>
 
 > [!NOTE]
-> With the stock RevenueCat SDK, turn off its response-signature check (it would report every RevenueDot response as unverified), or use a [RevenueDot SDK fork](#sdks), which carries RevenueDot's signing key and keeps all SDK traffic on your server.
+> RevenueDot Cloud signs every API response with its own Ed25519 key ([`/.well-known/revenuedot-signing-key`](https://api.revenuedot.app/.well-known/revenuedot-signing-key)), and every [RevenueDot SDK fork](#sdks) (MIT, same imports) verifies those signatures (`VERIFIED`) out of the box and keeps all SDK traffic on your server. Only if you stay on the unmodified stock RevenueCat SDK in proxy mode do you turn off its response-signature check (because the stock SDK pins RevenueCat's public key).
 
 ## How it works
 
@@ -264,11 +264,11 @@ RevenueCat charges 1% of all tracked revenue once it passes $2,500 a month, befo
 | Keep the RevenueCat SDK | **Yes, one line** | Yes | Swap SDK | Swap SDK | Swap SDK | Swap SDK |
 | Paywalls, experiments, Customer Center | **Included** | Included | Paywalls are the product | Included | Included | Included |
 | Web checkout and web-to-app funnels | **Your Stripe account, no fee** | Web Billing, 1% | App-to-Web Checkout | Stripe and Paddle | Stripe and Paddle | Flows, Stripe and Paddle |
-| Price | **Free until $10K a month, then 0.5%, capped at $999** | Free to $2.5K, then 1% of all tracked revenue | Infrastructure free; paywalls 1% above $10K | Free to $5K, then 1% | Free to $7K, then 0.8% | Free to $10K; Pro $49 + $9.99 per extra $1K |
+| Price | **Free until $10K a month, then 0.5%, capped at $999** | Free to $2.5K, then 1% of all tracked revenue | Infrastructure free; paywalls 1% above $10K | Free to $5K, then 1% | Free to $7K, then 0.8% | Free to $10K; Pro 0.99% ($49 min) |
 | Data location | **Your cloud, your region** | Vendor cloud | Vendor cloud | Vendor cloud | Vendor cloud | Vendor cloud |
-| MCP server for AI agents | **Hosted and local, 38 tools** | Yes | Paywall editor MCP | Not in its docs | Yes | Yes |
+| MCP server for AI agents | **Hosted and local, 39 tools** | Yes | Paywall editor MCP | Not in its docs | Yes | Yes |
 
-<sub>Vendor facts from their public pricing and docs pages, checked October 2026, with a source on every row: [vs RevenueCat](https://revenuedot.app/compare/revenuedot-vs-revenuecat) · [vs Superwall](https://revenuedot.app/compare/revenuedot-vs-superwall) · [vs Adapty](https://revenuedot.app/compare/revenuedot-vs-adapty) · [vs Qonversion](https://revenuedot.app/compare/revenuedot-vs-qonversion) · [vs Apphud](https://revenuedot.app/compare/revenuedot-vs-apphud).</sub>
+<sub>Vendor facts from their public pricing and docs pages, checked December 2026, with a source on every row: [vs RevenueCat](https://revenuedot.app/compare/revenuedot-vs-revenuecat) · [vs Superwall](https://revenuedot.app/compare/revenuedot-vs-superwall) · [vs Adapty](https://revenuedot.app/compare/revenuedot-vs-adapty) · [vs Qonversion](https://revenuedot.app/compare/revenuedot-vs-qonversion) · [vs Apphud](https://revenuedot.app/compare/revenuedot-vs-apphud).</sub>
 
 ## Features
 
@@ -293,7 +293,7 @@ RevenueCat charges 1% of all tracked revenue once it passes $2,500 a month, befo
 | **Move and export** | `npx revenuedot move --from <old server> --to <new server>` or **Export and move** copies a project between self-host and Cloud with identical IDs, SDK keys and webhook secrets, plus full 70-table JSONL export with checksums ([guide](https://revenuedot.app/docs/guides/move-projects)) | Live on Cloud and self-host |
 | **Cloud billing** | Pro: $0 until an account's apps make $10,000 a month, then 0.5% above that, capped at $999 a month; Enterprise is custom. Building and testing are free with no card; add a card when you go live ([guide](https://revenuedot.app/docs/guides/cloud-billing)) | Live on RevenueDot Cloud |
 | **SDKs** | MIT forks of all ten RevenueCat SDKs with the same classes and methods | Released on npm, CocoaPods, Maven Central, OpenUPM and git tags |
-| **AI-native** | Hosted MCP server (38 tools, OAuth 2.1), agent skills plugin, free knowledge MCP server, `llms.txt` | Live at `mcp.revenuedot.app` and [`@revenuedot/mcp`](https://www.npmjs.com/package/@revenuedot/mcp) |
+| **AI-native** | Hosted MCP server (39 tools, OAuth 2.1, listed on Official MCP Registry `io.github.revenuedot/mcp`), agent skills plugin, free knowledge MCP server (`/kit/mcp`), `llms.txt` | Live at `mcp.revenuedot.app` and [`@revenuedot/mcp`](https://www.npmjs.com/package/@revenuedot/mcp) |
 | **Charts** | All 43 built-in charts (MRR, revenue, churn, retention, trial conversion, LTV, refunds, paywalls, ads) with filters, segments, customer drill-down, annotations, public share links, CSV, `/v2/.../charts` API and [published SQL](https://revenuedot.app/docs/guides/charts) | Live on Cloud and self-host |
 | **Attribution** | Captures media source, campaign, ad group, keyword, ad, creative, Apple Search Ads AdServices token, AppsFlyer, Adjust and Branch IDs; every chart segments by attribution; **Revenue by campaign** with day-0/7/30 ROAS ([guide](https://revenuedot.app/docs/guides/attribution)) | Live on Cloud and self-host |
 | **Benchmarks** | Opt-in anonymized percentile benchmarks on Cloud by category, platform and country ([guide](https://revenuedot.app/docs/guides/benchmarks)) | Live on Cloud |
@@ -518,7 +518,7 @@ revenuedot/
 | [revenuedot](https://github.com/revenuedot/revenuedot) | This repository: the server, dashboard, importer CLI, Docker, Helm and Terraform |
 | [docs](https://github.com/revenuedot/docs) | Every docs page, the API reference, the help center, the blog, `llms.txt` and `llms-full.txt`, rendered at [revenuedot.app/docs](https://revenuedot.app/docs) |
 | [examples](https://github.com/revenuedot/examples) | 36 sample apps, webhook backends and self-host recipes, every one built and run: SwiftUI, Jetpack Compose, Flutter, React Native and Expo, Next.js, Node, Python, Go, Rust, Ruby, Java, Kotlin, Deno, Cloudflare Workers, Supabase, AWS Lambda, Firebase |
-| [mcp](https://github.com/revenuedot/mcp) | The MCP server: 38 tools for Claude, ChatGPT, Cursor and other agents, hosted at `mcp.revenuedot.app` |
+| [mcp](https://github.com/revenuedot/mcp) | The MCP server: 39 tools for Claude, ChatGPT, Cursor and other agents, hosted at `mcp.revenuedot.app` |
 | [agent-skills](https://github.com/revenuedot/agent-skills) | The Claude, ChatGPT and Codex plugin, with skills that add subscriptions or migrate an app from RevenueCat |
 | [purchases-ios](https://github.com/revenuedot/purchases-ios) · [purchases-android](https://github.com/revenuedot/purchases-android) · [react-native-purchases](https://github.com/revenuedot/react-native-purchases) · [purchases-flutter](https://github.com/revenuedot/purchases-flutter) · [purchases-js](https://github.com/revenuedot/purchases-js) · [purchases-capacitor](https://github.com/revenuedot/purchases-capacitor) · [purchases-kmp](https://github.com/revenuedot/purchases-kmp) · [purchases-unity](https://github.com/revenuedot/purchases-unity) · [cordova-plugin-purchases](https://github.com/revenuedot/cordova-plugin-purchases) · [purchases-hybrid-common](https://github.com/revenuedot/purchases-hybrid-common) | The SDKs, MIT, kept in sync with upstream |
 
@@ -526,7 +526,7 @@ revenuedot/
 
 - **Tier 1 · switch in an afternoon:** SDK-compatible API, App Store and Google Play, entitlements, identity, catalog, webhooks, REST API, importer, dashboard, Docker self-host, cloud, all SDK forks, MCP and docs.
 - **Tier 2 · head to head:** full v2 API, all webhook events, top integrations, 43 charts, paywalls, experiments, targeting, Customer Center, virtual currencies, Amazon and Stripe (built), in-app AI agent.
-- **Tier 3 · enterprise:** organizations, custom roles, SSO (SAML and OpenID Connect), SCIM, data location, audit retention and signed compliance exports are built in `ee/`; still planned: high-availability self-host, an SLA, an EU Cloud region, the rest of revenue recovery (refund defense and win-back emails are built); web billing (hosted checkout, purchase links, funnels, redemption links, web discounts, custom domains) is built on your own Stripe account. Ads (overview, rewarded-ad verification, AdMob) and the full integration catalogue are built. Attribution (revenue by campaign, attribution chart segments), opt-in anonymized benchmarks on Cloud and weekly AI growth insights are built.
+- **Tier 3 · enterprise:** organizations, custom roles, SSO (SAML and OpenID Connect), SCIM, data location, audit retention, signed compliance exports and a 99.9% monthly uptime SLA (Enterprise) are live; still planned: high-availability self-host, an EU Cloud region, and the rest of revenue recovery (refund defense and win-back emails are built); web billing (hosted checkout, purchase links, funnels, redemption links, web discounts, custom domains) is built on your own Stripe account. Ads (overview, rewarded-ad verification, AdMob) and the full integration catalogue are built. Attribution (revenue by campaign, attribution chart segments), opt-in anonymized benchmarks on Cloud and weekly AI growth insights are built.
 
 Details and acceptance criteria: [prd/SCOPE.md](prd/SCOPE.md). Progress: [docs/STATUS.md](docs/STATUS.md).
 

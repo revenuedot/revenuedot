@@ -27,7 +27,7 @@ const faq = [
   faq={faq}
 >
   <div class="wrap">
-    <PageHead label="Self-host" title="Run your own purchase backend in three commands" lede="This page is for teams whose rules require their own server. One Docker image serves the RevenueCat-compatible API and the dashboard, next to your own Postgres.">
+    <PageHead label="Self-host" title="Run your own purchase backend in three commands" lede="This page is for teams whose rules require their own server. One AGPL-3.0 Docker image serves the RevenueCat-compatible API, paywalls, 43 charts and dashboard next to your own Postgres, paired with MIT SDKs (optional Enterprise license for ee/ SSO and SCIM).">
       <div class="btns"><a class="btn" href={SITE.signup}>{SIGNUP_CTA}</a></div>
     </PageHead>
   </div>
@@ -40,7 +40,7 @@ docker compose up -d        # API, dashboard and Postgres on http://localhost:87
       <div class="copy">
         <p class="muted">Open <code>http://localhost:8787</code>, create your account and project, and add your App Store and Google Play credentials. Then install the RevenueDot SDK in your app and set its proxy URL to your server before <code>configure</code>:</p>
         <Code title="Your app" label="Swift" code={`Purchases.proxyURL = URL(string: "https://iap.example.com")!`} />
-        <p class="tiny">Set entitlement verification to <code>disabled</code> on iOS and Android, because a self-hosted server signs responses with its own key. An app that already ships the RevenueCat SDK sets the same line. Set <code>REVENUEDOT_PORT</code> to change the host port. <a href="/migrate-from-revenuecat#switch">The line for every SDK</a>.</p>
+        <p class="tiny">On RevenueDot Cloud, the published MIT RevenueDot SDKs verify Ed25519 response signatures (<code>VERIFIED</code>) out of the box. Against a self-hosted server, either set entitlement verification to <code>disabled</code> on iOS and Android or build the MIT SDK forks with your own <code>REVENUEDOT_SIGNING_KEY</code> for <code>VERIFIED</code> signatures. Set <code>REVENUEDOT_PORT</code> to change the host port. <a href="/migrate-from-revenuecat#switch">The line for every SDK</a>.</p>
       </div>
     </div>
   </section>
