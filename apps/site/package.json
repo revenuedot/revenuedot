@@ -17,7 +17,7 @@
     "@astrojs/markdown-satteri": "0.4.2",
     "@fontsource-variable/manrope": "^5.3.0",
     "@fontsource/geist-mono": "^5.3.0",
-    "astro": "^7",
+    "astro": "^7.5.2",
     "libphonenumber-js": "^1"
   },
   "devDependencies": {
