@@ -1,4 +1,4 @@
-import { Route } from "react-router-dom";
+import { Navigate, Route, useParams } from "react-router-dom";
 import { Overview } from "./pages/Overview";
 import { Customers } from "./pages/Customers";
 import { CustomerDetail } from "./pages/CustomerDetail";
@@ -49,8 +49,14 @@ import { lazy, Suspense } from "react";
 const AssistantPage = lazy(() => import("./pages/ai/Assistant").then((m) => ({ default: m.AssistantPage })));
 const Assistant = () => <Suspense fallback={null}><AssistantPage /></Suspense>;
 
+const ProjectHome = () => {
+  const { projectId = "" } = useParams();
+  return <Navigate to={`/projects/${projectId}/overview`} replace />;
+};
+
 /** Project routes. URL paths mirror RevenueCat's dashboard so bookmarks and muscle memory carry over. */
 export const routes = [
+  <Route key="project-home" path="/projects/:projectId" element={<ProjectHome />} />,
   <Route key="overview" path="/projects/:projectId/overview" element={<Overview />} />,
   <Route key="ai" path="/projects/:projectId/ai" element={<Assistant />} />,
   <Route key="ai-conversation" path="/projects/:projectId/ai/:conversationId" element={<Assistant />} />,
